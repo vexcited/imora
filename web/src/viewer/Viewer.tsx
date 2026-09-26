@@ -19,6 +19,7 @@ import IconAlbumOff from "~icons/tabler/album-off";
 import IconCover from "~icons/tabler/photo-star";
 import IconText from "~icons/tabler/text-scan-2";
 import IconTrash from "~icons/tabler/trash";
+import IconTag from "~icons/tabler/face-id";
 
 import AlbumPicker from "../albums/AlbumPicker";
 import { albums, type Album } from "../albums/api";
@@ -29,9 +30,11 @@ import { originalUrl, sharedLinks, type ShareAuth } from "../sharing/api";
 import LinkDialog from "../sharing/LinkDialog";
 import { thumbnailUrl } from "../timeline/api";
 import { type Asset, assets, type AssetChanges, mediaUrl, type OcrBox, playbackUrl } from "./api";
+import { displayName, faces as faceApi, people, type AssetFace, type Person } from "../people/api";
+import PersonPicker from "../people/PersonPicker";
 import DetailPanel from "./DetailPanel";
 import { formatShortDay, formatTime, takenAt } from "./format";
-import PhotoView from "./PhotoView";
+import PhotoView, { type DrawnBox } from "./PhotoView";
 
 /** an asset next to the open one, with what its preview url needs. */
 export type Neighbor = { id: string; thumbhash: string | null };
@@ -99,6 +102,12 @@ export default function Viewer(props: ViewerProps) {
   const [picking, setPicking] = createSignal(false);
   const [linking, setLinking] = createSignal(false);
   const [chrome, setChrome] = createSignal(true);
+  // the face editor: the faces of the photo and the one being named.
+  const [tagging, setTagging] = createSignal(false);
+  const [assetFaces, setAssetFaces] = createSignal<AssetFace[]>([]);
+  const [naming, setNaming] = createSignal<
+    { face: AssetFace } | { box: DrawnBox; natural: { width: number; height: number } }
+  >();
 
   const shownId = () => stackPick() ?? props.id;
   const signedIn = () => !!props.me && !props.share;
@@ -196,6 +205,90 @@ export default function Viewer(props: ViewerProps) {
 
   const close = () => props.onClose(props.id);
 
+  const loadFaces = async () => {
+    const current = asset();
+    if (!current) return;
+    try {
+      setAssetFaces(await faceApi.forAsset(current.id));
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+
+  // the editor opens on the photo shown and closes when another one is.
+  createEffect(
+    () => (tagging() ? asset()?.id : undefined),
+    (id) => {
+      setAssetFaces([]);
+      if (id) void untrack(loadFaces);
+    },
+  );
+  createEffect(
+    () => shownId(),
+    () => {
+      setTagging(false);
+      setNaming(undefined);
+    },
+  );
+
+  const faceOverlays = createMemo(() =>
+    tagging()
+      ? assetFaces().map((face) => ({
+          id: face.id,
+          label: face.person ? displayName(face.person) : "Unknown",
+          x: face.boundingBoxX1 / face.imageWidth,
+          y: face.boundingBoxY1 / face.imageHeight,
+          width: (face.boundingBoxX2 - face.boundingBoxX1) / face.imageWidth,
+          height: (face.boundingBoxY2 - face.boundingBoxY1) / face.imageHeight,
+        }))
+      : undefined,
+  );
+
+  /** puts the face being named on `person`, drawing it first when it is new. */
+  const name = async (person: Person) => {
+    const pending = naming();
+    const current = asset();
+    setNaming(undefined);
+    if (!pending || !current) return;
+    try {
+      if ("face" in pending) {
+        await faceApi.reassign(pending.face.id, person.id);
+      } else {
+        const { box, natural } = pending;
+        await faceApi.create({
+          personId: person.id,
+          assetId: current.id,
+          imageWidth: natural.width,
+          imageHeight: natural.height,
+          x: Math.round(box.x * natural.width),
+          y: Math.round(box.y * natural.height),
+          width: Math.round(box.width * natural.width),
+          height: Math.round(box.height * natural.height),
+        });
+      }
+      toast(`Tagged ${displayName(person)}`);
+      await loadFaces();
+      const updated = await assets.get(current.id, props.share);
+      if (asset()?.id === updated.id) setAsset(updated);
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+
+  const removeFace = async () => {
+    const pending = naming();
+    setNaming(undefined);
+    if (!pending || !("face" in pending)) return;
+    try {
+      await faceApi.remove(pending.face.id);
+      await loadFaces();
+      const current = asset();
+      if (current) setAsset(await assets.get(current.id, props.share));
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+
   const toggleInfo = () => {
     const open = !info();
     setInfo(open);
@@ -286,7 +379,8 @@ export default function Viewer(props: ViewerProps) {
           break;
         case "Escape":
           if (document.querySelector(":popover-open")) return;
-          close();
+          if (tagging()) setTagging(false);
+          else close();
           break;
         case "i":
           toggleInfo();
@@ -373,6 +467,12 @@ export default function Viewer(props: ViewerProps) {
                     onDismiss={close}
                     onZoom={setZoomed}
                     onTap={() => setChrome((v) => !v)}
+                    faces={faceOverlays()}
+                    onFace={(id) => {
+                      const face = assetFaces().find((f) => f.id === id);
+                      if (face) setNaming({ face });
+                    }}
+                    onDraw={tagging() ? (box, natural) => setNaming({ box, natural }) : undefined}
                   />
                 }
               >
@@ -392,7 +492,7 @@ export default function Viewer(props: ViewerProps) {
 
           <header
             class={[
-              "absolute inset-x-0 top-0 z-2 flex items-center gap-1 bg-gradient-to-b from-black/70 to-transparent px-2 pb-8 pt-2 transition-opacity sm:px-4",
+              "viewer-bar absolute inset-x-0 top-0 z-2 flex items-center gap-1 bg-gradient-to-b from-black/70 to-transparent px-2 pb-8 pt-2 transition-opacity sm:px-4",
               chrome() || isVideo() ? "opacity-100" : "pointer-events-none opacity-0",
             ]}
           >
@@ -426,6 +526,16 @@ export default function Viewer(props: ViewerProps) {
                 onClick={() => setShowOcr((v) => !v)}
               >
                 <IconText class="size-5.5" />
+              </button>
+            </Show>
+            <Show when={owns() && !isVideo()}>
+              <button
+                class={[barButton, { "bg-white/20": tagging() }]}
+                aria-label="Tag people"
+                aria-pressed={tagging() ? "true" : "false"}
+                onClick={() => setTagging((v) => !v)}
+              >
+                <IconTag class="size-5.5" />
               </button>
             </Show>
             <Show when={owns()}>
@@ -555,6 +665,19 @@ export default function Viewer(props: ViewerProps) {
           </Show>
         </div>
 
+        <Show when={tagging()}>
+          <div class="absolute left-1/2 top-16 z-3 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center gap-3 rounded-2xl bg-black/75 px-4 py-3 text-sm text-white backdrop-blur">
+            <IconTag class="size-5 shrink-0 text-lavender" />
+            <span class="flex-1">Tap a face to change who it is, or drag across someone to tag them.</span>
+            <button
+              class="rounded-full bg-white/15 px-3 py-1 font-semibold transition hover:bg-white/25"
+              onClick={() => setTagging(false)}
+            >
+              Done
+            </button>
+          </div>
+        </Show>
+
         <Show when={info() && asset()}>
           <div class="absolute inset-0 z-3 sm:(static w-90 shrink-0 border-l border-hairline-dark)">
             <DetailPanel
@@ -590,6 +713,21 @@ export default function Viewer(props: ViewerProps) {
             toast(`Added to ${name || "a new album"}`);
             albums.list({ assetId: shownId() }).then(setInAlbums);
           }}
+        />
+        <PersonPicker
+          open={!!naming()}
+          title="Who is this?"
+          closestFaceId={(() => {
+            const pending = naming();
+            return pending && "face" in pending ? pending.face.id : undefined;
+          })()}
+          onClose={() => setNaming(undefined)}
+          onPick={([person]) => name(person)}
+          onCreate={async (text) => name(await people.create(text ? { name: text } : {}))}
+          onRemove={(() => {
+            const pending = naming();
+            return pending && "face" in pending ? removeFace : undefined;
+          })()}
         />
         <LinkDialog
           open={linking()}

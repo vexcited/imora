@@ -1,4 +1,4 @@
-// one photo on the stage: progressive loading, zoom, pan, pinch, swipes and the ocr overlay.
+// one photo on the stage: progressive loading, zoom, pan, pinch, swipes, the ocr overlay and the face editor.
 
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 
@@ -13,6 +13,11 @@ const SWIPE = 60;
 
 type Point = { x: number; y: number };
 
+/** a face drawn over the photo, its box in fractions of the photo. */
+export type FaceOverlay = { id: string; label: string; x: number; y: number; width: number; height: number };
+/** a box drawn by hand, in fractions of the photo. */
+export type DrawnBox = { x: number; y: number; width: number; height: number };
+
 export default function PhotoView(props: {
   asset: Asset;
   share?: ShareAuth;
@@ -26,6 +31,10 @@ export default function PhotoView(props: {
   onTap?: () => void;
   /** tells the viewer when the photo is zoomed, arrow keys then pan instead of navigating. */
   onZoom?: (zoomed: boolean) => void;
+  /** the face editor: boxes to pick, and dragging draws a new one instead of panning. */
+  faces?: FaceOverlay[];
+  onFace?: (id: string) => void;
+  onDraw?: (box: DrawnBox, natural: { width: number; height: number }) => void;
 }) {
   let stage!: HTMLDivElement;
   const [box, setBox] = createSignal({ width: 0, height: 0 });
@@ -38,6 +47,7 @@ export default function PhotoView(props: {
   const [drag, setDrag] = createSignal<Point>({ x: 0, y: 0 });
   const [animate, setAnimate] = createSignal(true);
   const [ocrHover, setOcrHover] = createSignal<string>();
+  const [drawing, setDrawing] = createSignal<{ from: Point; to: Point }>();
 
   const cache = () => props.asset.thumbhash;
   const exif = () => props.asset.exifInfo;
@@ -119,10 +129,27 @@ export default function PhotoView(props: {
     };
   };
 
+  /** a stage point as fractions of the photo, through the current zoom. */
+  const onPhoto = (point: Point): Point => {
+    const f = fitted();
+    const centre = { x: box().width / 2 + offset().x, y: box().height / 2 + offset().y };
+    const clampUnit = (n: number) => Math.min(1, Math.max(0, n));
+    return {
+      x: clampUnit((point.x - centre.x) / (f.width * scale()) + 0.5),
+      y: clampUnit((point.y - centre.y) / (f.height * scale()) + 0.5),
+    };
+  };
+
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0) return;
     // a mouse press would otherwise start the browser's own image drag or a text selection.
     if (event.pointerType === "mouse") event.preventDefault();
+    if (props.onDraw) {
+      stage.setPointerCapture(event.pointerId);
+      const at = onPhoto(local(event));
+      setDrawing({ from: at, to: at });
+      return;
+    }
     stage.setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, local(event));
     setAnimate(false);
@@ -130,6 +157,8 @@ export default function PhotoView(props: {
   };
 
   const onPointerMove = (event: PointerEvent) => {
+    const drawn = drawing();
+    if (drawn) return void setDrawing({ from: drawn.from, to: onPhoto(local(event)) });
     if (!pointers.has(event.pointerId) || !start) return;
     pointers.set(event.pointerId, local(event));
     const points = [...pointers.values()];
@@ -154,7 +183,22 @@ export default function PhotoView(props: {
     else setDrag(delta);
   };
 
+  const drawnBox = (): DrawnBox | undefined => {
+    const drawn = drawing();
+    if (!drawn) return undefined;
+    const x = Math.min(drawn.from.x, drawn.to.x);
+    const y = Math.min(drawn.from.y, drawn.to.y);
+    return { x, y, width: Math.abs(drawn.to.x - drawn.from.x), height: Math.abs(drawn.to.y - drawn.from.y) };
+  };
+
   const onPointerUp = (event: PointerEvent) => {
+    const drawn = drawnBox();
+    if (drawn) {
+      setDrawing(undefined);
+      // a tap is not a face.
+      if (drawn.width > 0.02 && drawn.height > 0.02) props.onDraw?.(drawn, shape());
+      return;
+    }
     if (!pointers.has(event.pointerId)) return;
     const moved = drag();
     const wasPinch = (start?.points.length ?? 0) > 1;
@@ -221,7 +265,7 @@ export default function PhotoView(props: {
       onPointerCancel={onPointerUp}
       onWheel={onWheel}
       onDragStart={(event) => event.preventDefault()}
-      style={{ cursor: scale() > 1 ? "grab" : "default" }}
+      style={{ cursor: props.onDraw ? "crosshair" : scale() > 1 ? "grab" : "default" }}
     >
       <div
         class={["absolute will-change-transform", { "transition-transform duration-200 ease-out": animate() }]}
@@ -275,6 +319,40 @@ export default function PhotoView(props: {
               muted
               playsinline
               onEnded={() => props.onMotionEnd?.()}
+            />
+          )}
+        </Show>
+
+        <For each={props.faces ?? []} keyed={(face) => face.id}>
+          {(face) => (
+            <button
+              class="group/face absolute cursor-pointer rounded-lg border-2 border-white/90 shadow-[0_0_0_1px_rgba(0,0,0,0.35)] transition hover:(border-lavender bg-lavender/15)"
+              style={{
+                left: `${face().x * 100}%`,
+                top: `${face().y * 100}%`,
+                width: `${face().width * 100}%`,
+                height: `${face().height * 100}%`,
+              }}
+              aria-label={`Change ${face().label}`}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => props.onFace?.(face().id)}
+            >
+              <span class="absolute left-1/2 top-full mt-1 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-2 py-0.5 text-xs font-medium text-white backdrop-blur">
+                {face().label}
+              </span>
+            </button>
+          )}
+        </For>
+        <Show when={drawnBox()}>
+          {(drawn) => (
+            <span
+              class="pointer-events-none absolute rounded-lg border-2 border-dashed border-lavender bg-lavender/15"
+              style={{
+                left: `${drawn().x * 100}%`,
+                top: `${drawn().y * 100}%`,
+                width: `${drawn().width * 100}%`,
+                height: `${drawn().height * 100}%`,
+              }}
             />
           )}
         </Show>

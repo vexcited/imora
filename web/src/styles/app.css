@@ -72,3 +72,16 @@
   right: 0.75rem;
   margin: 0;
 }
+
+/* the viewer's top bar only catches clicks on its controls, faces near the top stay reachable. */
+.viewer-bar {
+  pointer-events: none;
+}
+
+.viewer-bar > * {
+  pointer-events: auto;
+}
+
+.viewer-bar.pointer-events-none > * {
+  pointer-events: none;
+}

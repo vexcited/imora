@@ -5,6 +5,7 @@ import IconAlbum from "~icons/tabler/library-photo";
 import IconLink from "~icons/tabler/link";
 import IconPhoto from "~icons/tabler/photo";
 import IconSettings from "~icons/tabler/settings";
+import IconUsers from "~icons/tabler/users";
 
 import { auth, type User } from "../api";
 import { getMe } from "../queries";
@@ -102,9 +103,9 @@ function Header(props: { user: User }) {
             <IconAlbum class="size-4" />
             <span class="hidden sm:inline">Albums</span>
           </a>
-          <a class="nav-link" href="/user-settings" aria-label="Settings">
-            <IconSettings class="size-4" />
-            <span class="hidden sm:inline">Settings</span>
+          <a class="nav-link" href="/people" aria-label="People">
+            <IconUsers class="size-4" />
+            <span class="hidden sm:inline">People</span>
           </a>
         </nav>
         <AccountMenu user={props.user} />

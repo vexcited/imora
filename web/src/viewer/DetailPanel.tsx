@@ -160,18 +160,30 @@ export default function DetailPanel(props: {
             <div class="flex flex-wrap gap-3">
               <For each={people()} keyed={(person) => person.id}>
                 {(person) => (
-                  <div class="flex w-18 flex-col items-center gap-1.5 text-center">
-                    <img
-                      class="size-16 rounded-full bg-well object-cover dark:bg-panel-raised"
-                      src={personThumbnailUrl(person().id)}
-                      alt=""
-                      loading="lazy"
-                    />
+                  <a
+                    class="flex w-18 flex-col items-center gap-1.5 rounded-xl text-center transition hover:opacity-80"
+                    href={`/people/${person().id}`}
+                  >
+                    <Show
+                      when={person().thumbnailPath}
+                      fallback={
+                        <span class="grid size-16 place-items-center rounded-full bg-amethyst/15 text-2xl font-semibold text-grape dark:(bg-wisteria/15 text-wisteria)">
+                          {(person().name || "?").slice(0, 1).toUpperCase()}
+                        </span>
+                      }
+                    >
+                      <img
+                        class="size-16 rounded-full bg-well object-cover dark:bg-panel-raised"
+                        src={personThumbnailUrl(person().id)}
+                        alt=""
+                        loading="lazy"
+                      />
+                    </Show>
                     <span class="line-clamp-2 text-xs leading-tight">{person().name || "Unnamed"}</span>
                     <Show when={person().birthDate && ageAt(person().birthDate!, taken()) !== null}>
                       <span class="text-[11px] leading-none muted">Age {ageAt(person().birthDate!, taken())}</span>
                     </Show>
-                  </div>
+                  </a>
                 )}
               </For>
             </div>

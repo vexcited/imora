@@ -18,6 +18,8 @@ export const Router = createRouter({
         { path: ["/photos", "/photos/:assetId"], component: lazy(() => import("./pages/Photos")) },
         { path: "/albums", component: lazy(() => import("./pages/Albums")) },
         { path: ["/albums/:id", "/albums/:id/photos/:assetId"], component: lazy(() => import("./pages/Album")) },
+        { path: "/people", component: lazy(() => import("./pages/People")) },
+        { path: ["/people/:id", "/people/:id/photos/:assetId"], component: lazy(() => import("./pages/Person")) },
         { path: "/shared-links", component: lazy(() => import("./pages/SharedLinks")) },
         { path: "/user-settings", component: lazy(() => import("./pages/UserSettings")) },
       ],
