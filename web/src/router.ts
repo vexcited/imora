@@ -9,11 +9,16 @@ export const Router = createRouter({
   routes: [
     { path: "/", component: Index },
     { path: "/auth/login", component: lazy(() => import("./pages/Login")) },
+    { path: "/share/:key", component: lazy(() => import("./pages/Share")) },
+    { path: "/s/:slug", component: lazy(() => import("./pages/Share")) },
     {
       path: "/",
       component: AuthenticatedLayout,
       children: [
         { path: "/photos", component: lazy(() => import("./pages/Photos")) },
+        { path: "/albums", component: lazy(() => import("./pages/Albums")) },
+        { path: "/albums/:id", component: lazy(() => import("./pages/Album")) },
+        { path: "/shared-links", component: lazy(() => import("./pages/SharedLinks")) },
         { path: "/user-settings", component: lazy(() => import("./pages/UserSettings")) },
       ],
     },

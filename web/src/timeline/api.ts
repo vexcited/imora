@@ -63,5 +63,20 @@ export async function getBucket(options: TimelineOptions, timeBucket: string): P
   }));
 }
 
-export const thumbnailUrl = (asset: TimelineAsset) =>
-  `/api/assets/${asset.id}/thumbnail?size=thumbnail${asset.thumbhash ? `&c=${encodeURIComponent(asset.thumbhash)}` : ""}`;
+/** the thumbnail of an asset, `share` holds the key or slug of a shared link. */
+export function thumbnailUrl(
+  asset: { id: string; thumbhash: string | null },
+  share?: Record<string, string>,
+  size = "thumbnail",
+) {
+  const params = new URLSearchParams({ size, ...share });
+  if (asset.thumbhash) params.set("c", asset.thumbhash);
+  return `/api/assets/${asset.id}/thumbnail?${params}`;
+}
+
+/** the key or slug of a shared link among timeline options. */
+export function shareParams(options: TimelineOptions): Record<string, string> | undefined {
+  if (typeof options.key === "string") return { key: options.key };
+  if (typeof options.slug === "string") return { slug: options.slug };
+  return undefined;
+}

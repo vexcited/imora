@@ -1,6 +1,8 @@
 import { useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, Loading, Show, type ParentProps } from "solid-js";
 import IconLogout from "~icons/tabler/logout";
+import IconAlbum from "~icons/tabler/library-photo";
+import IconLink from "~icons/tabler/link";
 import IconPhoto from "~icons/tabler/photo";
 import IconSettings from "~icons/tabler/settings";
 
@@ -56,6 +58,14 @@ function AccountMenu(props: { user: User }) {
         <div class="my-1 h-px bg-hairline dark:bg-hairline-dark" />
         <a
           class="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition hover:bg-well dark:hover:bg-panel-raised"
+          href="/shared-links"
+          onClick={() => document.getElementById("account-menu")?.hidePopover()}
+        >
+          <IconLink class="size-4.5 muted" />
+          Shared links
+        </a>
+        <a
+          class="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition hover:bg-well dark:hover:bg-panel-raised"
           href="/user-settings"
           onClick={() => document.getElementById("account-menu")?.hidePopover()}
         >
@@ -87,6 +97,10 @@ function Header(props: { user: User }) {
           <a class="nav-link" href="/photos">
             <IconPhoto class="size-4" />
             Photos
+          </a>
+          <a class="nav-link" href="/albums" aria-label="Albums">
+            <IconAlbum class="size-4" />
+            <span class="hidden sm:inline">Albums</span>
           </a>
           <a class="nav-link" href="/user-settings" aria-label="Settings">
             <IconSettings class="size-4" />
