@@ -19,6 +19,7 @@ import IconAlbumOff from "~icons/tabler/album-off";
 import IconCover from "~icons/tabler/photo-star";
 import IconText from "~icons/tabler/text-scan-2";
 import IconTrash from "~icons/tabler/trash";
+import IconSimilar from "~icons/tabler/photo-search";
 import IconTag from "~icons/tabler/face-id";
 
 import AlbumPicker from "../albums/AlbumPicker";
@@ -28,6 +29,7 @@ import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
 import { originalUrl, sharedLinks, type ShareAuth } from "../sharing/api";
 import LinkDialog from "../sharing/LinkDialog";
+import { searchUrl } from "../search/terms";
 import { thumbnailUrl } from "../timeline/api";
 import { type Asset, assets, type AssetChanges, mediaUrl, type OcrBox, playbackUrl } from "./api";
 import { displayName, faces as faceApi, people, type AssetFace, type Person } from "../people/api";
@@ -581,6 +583,10 @@ export default function Viewer(props: ViewerProps) {
                   <IconAlbum class="size-4.5 muted" />
                   Add to album
                 </button>
+                <a class="menu-item" href={searchUrl({ queryAssetId: props.id })} onClick={() => closeMenu()}>
+                  <IconSimilar class="size-4.5 muted" />
+                  Show similar photos
+                </a>
                 <Show when={owns()}>
                   <button class="menu-item" onClick={() => (closeMenu(), setLinking(true))}>
                     <IconLink class="size-4.5 muted" />

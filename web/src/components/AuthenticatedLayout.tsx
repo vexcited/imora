@@ -1,6 +1,7 @@
 import { useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, Loading, Show, type ParentProps } from "solid-js";
 import IconLogout from "~icons/tabler/logout";
+import IconCompass from "~icons/tabler/compass";
 import IconAlbum from "~icons/tabler/library-photo";
 import IconLink from "~icons/tabler/link";
 import IconPhoto from "~icons/tabler/photo";
@@ -9,6 +10,7 @@ import IconUsers from "~icons/tabler/users";
 
 import { auth, type User } from "../api";
 import { getMe } from "../queries";
+import SearchPalette, { SearchTrigger, usePaletteShortcut } from "../search/SearchPalette";
 import Avatar from "./Avatar";
 import Logo from "./Logo";
 import Spinner from "./Spinner";
@@ -87,27 +89,36 @@ function AccountMenu(props: { user: User }) {
 }
 
 function Header(props: { user: User }) {
+  const [searching, setSearching] = createSignal(false);
+  usePaletteShortcut(() => setSearching(true));
+
   return (
     <header class="sticky top-0 z-10 border-b border-hairline/70 bg-canvas/75 backdrop-blur-xl backdrop-saturate-150 dark:(border-white/10 bg-night/70)">
-      <div class="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4 sm:px-6">
-        <a class="flex items-center gap-2 text-[15px] font-semibold" href="/photos">
+      <div class="mx-auto flex h-14 max-w-6xl items-center gap-2 px-3 sm:gap-4 sm:px-6">
+        <a class="flex shrink-0 items-center gap-2 text-[15px] font-semibold" href="/photos" aria-label="Imora">
           <Logo size={24} />
-          Imora
+          <span class="hidden sm:inline">Imora</span>
         </a>
-        <nav class="flex flex-1 justify-center gap-1">
-          <a class="nav-link" href="/photos">
+        <nav class="flex min-w-0 flex-1 justify-center gap-0.5 sm:gap-1">
+          <a class="nav-link" href="/photos" aria-label="Photos">
             <IconPhoto class="size-4" />
-            Photos
+            <span class="hidden md:inline">Photos</span>
           </a>
           <a class="nav-link" href="/albums" aria-label="Albums">
             <IconAlbum class="size-4" />
-            <span class="hidden sm:inline">Albums</span>
+            <span class="hidden md:inline">Albums</span>
           </a>
           <a class="nav-link" href="/people" aria-label="People">
             <IconUsers class="size-4" />
-            <span class="hidden sm:inline">People</span>
+            <span class="hidden md:inline">People</span>
+          </a>
+          <a class="nav-link" href="/explore" aria-label="Explore">
+            <IconCompass class="size-4" />
+            <span class="hidden md:inline">Explore</span>
           </a>
         </nav>
+        <SearchTrigger onOpen={() => setSearching(true)} />
+        <SearchPalette open={searching()} onClose={() => setSearching(false)} />
         <AccountMenu user={props.user} />
       </div>
     </header>

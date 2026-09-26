@@ -53,7 +53,7 @@ const formatDuration = (ms: number) => {
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
 };
 
-type PlacedTile = { asset: TimelineAsset; top: number; left: number; width: number; height: number };
+export type PlacedTile = { asset: TimelineAsset; top: number; left: number; width: number; height: number };
 type PlacedHeader = { key: string; top: number; text: string; kind: "month" | "day"; count?: number };
 
 /** which assets are picked, for pages that act on several assets at once. */
@@ -64,7 +64,7 @@ export type Selection = {
   active: () => boolean;
 };
 
-function Thumbnail(props: {
+export function Thumbnail(props: {
   tile: PlacedTile;
   selection?: Selection;
   share?: Record<string, string>;
