@@ -8,6 +8,8 @@ import { deflateSync } from "node:zlib";
 import type { SQL } from "bun";
 import { rgbaToThumbHash } from "thumbhash";
 
+import { photoEmbedding } from "./clip";
+
 // mulberry32, so every run produces the same library.
 function random(seed: number) {
   return () => {
@@ -314,7 +316,22 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
     await seedPeople(sql, { owner, ids, clusterGroupId, next: random(seed + 2), thumbnail });
   }
 
+  await seedSearch(sql, { ids, next: random(seed + 3) });
+
   return { assetIds: ids, albumId, tagIds: [parentTag, childTag], personIds };
+}
+
+/** clip embeddings for most photos, clustered by concept, and the text the ocr rows index. */
+async function seedSearch(sql: SQL, { ids, next }: { ids: string[]; next: () => number }) {
+  const embeddings = ids
+    .filter((_, i) => i % 10 !== 7)
+    .map((assetId, i) => ({ assetId, embedding: photoEmbedding(i % 4, next) }));
+  for (let i = 0; i < embeddings.length; i += 200) {
+    const chunk = embeddings.slice(i, i + 200);
+    await sql`insert into smart_search ${sql(chunk)}`;
+  }
+  const ocr = ids.slice(0, 8).map((assetId, i) => ({ assetId, text: `Café Imora Line ${i}` }));
+  await sql`insert into ocr_search ${sql(ocr)}`;
 }
 
 /**

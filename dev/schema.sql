@@ -1949,3 +1949,38 @@ ALTER TABLE ONLY public.face_repair_decline
 
 ALTER TABLE ONLY public.face_repair_decline
     ADD CONSTRAINT "face_repair_decline_suspectedOwnerId_fkey" FOREIGN KEY ("suspectedOwnerId") REFERENCES public.person_group(id) ON DELETE CASCADE;
+
+-- search: clip embeddings without vectorchord's index, and the reverse geocoding places.
+CREATE TABLE public.geodata_places (
+    id integer NOT NULL,
+    name character varying(200) NOT NULL,
+    longitude double precision NOT NULL,
+    latitude double precision NOT NULL,
+    "countryCode" character(2) NOT NULL,
+    "admin1Code" character varying(20),
+    "admin2Code" character varying(80),
+    "modificationDate" date NOT NULL,
+    "admin1Name" character varying,
+    "admin2Name" character varying,
+    "alternateNames" character varying
+);
+
+CREATE TABLE public.smart_search (
+    "assetId" uuid NOT NULL,
+    embedding public.vector(512) NOT NULL
+);
+
+ALTER TABLE ONLY public.geodata_places
+    ADD CONSTRAINT geodata_places_pkey PRIMARY KEY (id) WITH (fillfactor='100');
+
+ALTER TABLE ONLY public.smart_search
+    ADD CONSTRAINT smart_search_pkey PRIMARY KEY ("assetId");
+
+CREATE INDEX "IDX_geodata_gist_earthcoord" ON public.geodata_places USING gist (public.ll_to_earth_public(latitude, longitude));
+CREATE INDEX idx_geodata_places_admin1_name ON public.geodata_places USING gin (public.f_unaccent(("admin1Name")::text) public.gin_trgm_ops);
+CREATE INDEX idx_geodata_places_admin2_name ON public.geodata_places USING gin (public.f_unaccent(("admin2Name")::text) public.gin_trgm_ops);
+CREATE INDEX idx_geodata_places_alternate_names ON public.geodata_places USING gin (public.f_unaccent(("alternateNames")::text) public.gin_trgm_ops);
+CREATE INDEX idx_geodata_places_name ON public.geodata_places USING gin (public.f_unaccent((name)::text) public.gin_trgm_ops);
+
+ALTER TABLE ONLY public.smart_search
+    ADD CONSTRAINT "smart_search_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;

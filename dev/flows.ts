@@ -211,7 +211,10 @@ class Client {
     this.run.record(`${this.role} ${method} ${path}`, {
       status: response.status,
       body: isText
-        ? data
+        ? // random search picks with `random()`, only how many came back compares.
+          /^\/search\/random/.test(path) && Array.isArray(data)
+          ? `<${data.length} random assets>`
+          : data
         : bytes[0] === 0x50 && bytes[1] === 0x4b
           ? zipEntries(bytes)
           : // face crops are encoded on request, libvips and imora do not produce the same bytes.
@@ -276,6 +279,9 @@ async function restore(name: string) {
       await tx.unsafe(`insert into public."${table}" (${list}) overriding system value select ${list} from ${schema}."${table}"`);
     }
   });
+  // plans follow the statistics, left to autovacuum they differ between runs and so do the rows
+  // gallery's unordered queries pick. every table here is small enough to be read whole.
+  await sql.unsafe(`analyze ${all.map((t) => `public."${t}"`).join(", ")}`);
 }
 
 type Fixture = { adminKey: string; config: any; ids: Record<string, string> };
@@ -1873,6 +1879,179 @@ flow("person timeline", async ({ login, ids }) => {
   for (const bucket of Array.isArray(data) ? data.slice(0, 2) : []) {
     await other.get(`/timeline/bucket?userId=${ids.admin}&visibility=timeline&withSharedSpaces=true&personIds=person:${carol}&timeBucket=${bucket.timeBucket}`);
   }
+});
+
+// search. the mock provider answers clip text encoding like the machine learning server.
+
+const embeddedAssets = () =>
+  assetsOf(sql`select a.id from asset a join smart_search s on s."assetId" = a.id where a."deletedAt" is null and a.visibility = 'timeline' order by a.id limit 2`);
+const unembeddedAsset = async () =>
+  (await assetsOf(sql`select a.id from asset a left join smart_search s on s."assetId" = a.id where s."assetId" is null and a."deletedAt" is null and a.visibility = 'timeline' order by a.id limit 1`))[0];
+
+flow("search metadata", async ({ login, ids }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const [some] = await assetsOf(sql`select id from asset where "deletedAt" is null order by id limit 1`);
+  const hex = (await sql`select encode(checksum, 'hex') as id from asset where id = ${some}`)[0].id;
+  const carol = await personId("Carol");
+  for (const body of [
+    {}, { size: 5 }, { size: 5, page: 2 }, { size: 3, page: 999 }, { size: 4, order: "asc" },
+    { city: "Paris", withExif: true, size: 5 }, { city: null, size: 3 }, { city: "", size: 3 }, { country: "Japan", make: "FUJIFILM", rating: 3 },
+    { rating: null, size: 3, withExif: true }, { state: "Kyoto", model: "X-T5", lensModel: "XF18-55mmF2.8-4 R LM OIS", size: 3 },
+    { isFavorite: true, type: "VIDEO" }, { visibility: "archive" }, { visibility: "hidden", withDeleted: true, size: 5 },
+    { visibility: "locked" }, { trashedAfter: "2019-01-01T00:00:00Z" }, { trashedBefore: "2030-01-01T00:00:00.000+02:00", size: 3 },
+    { isOffline: false, size: 3 }, { isOffline: true },
+    { takenAfter: "2020-01-01T00:00:00Z", takenBefore: "2021-01-01T12:30:00.123456Z" }, { createdAfter: "2026-01-10T00:00:00Z", size: 3 },
+    { createdBefore: "2026-01-02T00:00:00Z" }, { updatedAfter: "2000-01-01T00:00:00Z", size: 2 }, { updatedBefore: "2000-01-01T00:00:00Z" },
+    { description: "café" }, { description: "100%" }, { description: "  fun_  " }, { originalFileName: "img_same", size: 5 },
+    { originalFileName: "_1" }, { originalPath: "fixtures", size: 2 }, { ocr: "imora café" }, { ocr: "line 3" },
+    { tagIds: [ids.parentTag] }, { tagIds: [ids.childTag] }, { tagIds: [ids.parentTag, ids.childTag] }, { tagIds: null, size: 3 }, { tagIds: [] , size: 2 },
+    { albumIds: [ids.fixtureAlbum], size: 5 }, { albumIds: [ids.fixtureAlbum, ids.album] }, { albumIds: [ids.admin] },
+    { personIds: [ids.personA], size: 5 }, { personIds: [ids.personA, ids.personB] }, { personIds: [ids.personA, ids.personA] },
+    { personIds: [`person:${carol}`], size: 5 }, { personIds: [ids.personA], withSharedSpaces: true, size: 5 },
+    { personIds: [`person:${ids.admin}`] }, { personIds: [`space-person:${carol}`] },
+    { withPeople: true, size: 3 }, { withStacked: false, size: 5 }, { isMotion: true }, { isMotion: false, size: 2 },
+    { isEncoded: false, size: 2 }, { isEncoded: true }, { isNotInAlbum: true, size: 3 }, { isInAlbum: true, size: 3 },
+    { isNotInAlbum: true, albumIds: [ids.fixtureAlbum], size: 3 },
+    { checksum: hex }, { checksum: `${hex.slice(0, 7)}zz` }, { checksum: "AAECAwQFBgcICQoLDA0ODxAREhM=" }, { checksum: "" },
+    { id: some }, { libraryId: null, size: 2 }, { libraryId: ids.admin }, { ownerId: ids.user, size: 3 }, { encodedVideoPath: "x" },
+    { spaceId: ids.admin }, { spacePersonIds: [ids.admin] }, { spaceId: ids.admin, withSharedSpaces: true },
+    { withDeleted: true, withSharedSpaces: true }, { withSharedSpaces: true, size: 3 },
+    { filter: {} }, { filter: { isFavorite: { eq: true } } }, { orderBy: { field: "rating" } }, { cursor: "abc" },
+    { filter: {}, city: "Paris" }, { size: 0 }, { page: 0 }, { type: "x" },
+  ]) {
+    await admin.post("/search/metadata", body);
+  }
+  await other.post("/search/metadata", { withExif: true, withPeople: true, size: 10, page: 3 });
+  const user = await login(users.user, "password", "other");
+  await user.post("/search/metadata", { size: 5 });
+  await user.post("/search/metadata", { albumIds: [ids.fixtureAlbum], size: 5 });
+  await user.post("/search/metadata", { visibility: "locked" });
+});
+
+flow("search statistics and random", async ({ login, ids, client }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  for (const body of [
+    {}, { isFavorite: true }, { visibility: "locked" }, { visibility: "hidden" }, { albumIds: [ids.fixtureAlbum] }, { personIds: [ids.personA] },
+    { description: "café" }, { withDeleted: true }, { trashedAfter: "2000-01-01T00:00:00Z" }, { tagIds: null }, { filter: {} }, { size: 3 },
+    { spaceId: ids.admin }, { city: "Kyoto", rating: 2 },
+  ]) {
+    await other.post("/search/statistics", body);
+  }
+  for (const body of [{}, { size: 3 }, { size: 5, city: "Paris" }, { size: 1000, visibility: "archive" }, { visibility: "locked" }, { filter: {} },
+    { albumIds: [ids.fixtureAlbum], size: 4 }, { withPeople: true, size: 2 }, { size: 1001 }, { personIds: [ids.personA] }]) {
+    await admin.post("/search/random", body);
+  }
+  const { data } = await admin.post("/api-keys", { name: "reader", permissions: ["asset.read"] });
+  const reader = client().apiKey(data.secret);
+  await reader.post("/search/statistics", {});
+  await reader.swap().post("/search/random", { size: 1 });
+});
+
+flow("search large assets", async ({ login, ids }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  for (const query of ["", "?size=3", "?size=3&minFileSize=12000", "?minFileSize=999999999", "?size=0", "?size=1001", "?size=abc",
+    "?minFileSize=-1", "?minFileSize=1.5", "?isFavorite=true", "?city=Paris&size=2", "?city=Paris&city=Kyoto", "?visibility=archive&size=2",
+    "?visibility=locked", `?ownerId=${ids.user}&size=2`, "?personIds=x", "?withExif=true", `?libraryId=${ids.admin}`]) {
+    await other.post(`/search/large-assets${query}`);
+  }
+  await admin.post("/search/large-assets?size=2", { size: 900 });
+});
+
+flow("smart search", async ({ login, ids, config }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const [embedded] = await embeddedAssets();
+  const missing = await unembeddedAsset();
+  const carol = await personId("Carol");
+  for (const body of [
+    { query: "beach" }, { query: "a cat on a mountain", size: 5 }, { query: "  city lights  ", size: 3, page: 2 }, { query: "beach", size: 4, page: 400 },
+    { query: "mountain", order: "asc", size: 5 }, { query: "mountain", order: "desc", size: 5, page: 2 }, { query: "cat", withExif: true, size: 2 },
+    { query: "beach", city: "Paris", rating: 2, size: 5 }, { query: "beach", rating: null, size: 3 }, { query: "beach", tagIds: null, size: 3 },
+    { query: "beach", tagIds: [ids.parentTag] }, { query: "cat", personIds: [ids.personA, ids.personB] }, { query: "cat", personIds: [`person:${carol}`] },
+    { query: "cat", personIds: [`person:${ids.admin}`] }, { query: "city", albumIds: [ids.fixtureAlbum], size: 5 }, { query: "city", albumIds: [ids.admin] },
+    { query: "beach", visibility: "archive" }, { query: "beach", visibility: "locked" }, { query: "beach", language: "fr", size: 2 },
+    { query: "beach", isFavorite: true, type: "IMAGE", size: 3 }, { query: "beach", takenAfter: "2022-01-01T00:00:00Z", size: 3 },
+    { query: "beach", isNotInAlbum: true, size: 2 }, { query: "beach", withSharedSpaces: true, size: 2 }, { query: "beach", spaceId: ids.admin },
+    { query: "beach", withDeleted: true, withSharedSpaces: true }, { query: "beach", spacePersonIds: [ids.admin] },
+    { queryAssetId: embedded, size: 5 }, { queryAssetId: missing }, { queryAssetId: ids.admin }, { query: "" }, {}, { query: "   " },
+    { query: "beach", filter: {} }, { query: "beach", size: 0 },
+  ]) {
+    await admin.post("/search/smart", body);
+  }
+  await other.post("/search/smart", { query: "beach", withExif: true, size: 10 });
+  await config((c) => (c.machineLearning.clip.maxDistance = 0.9));
+  await admin.post("/search/smart", { query: "beach", size: 5 });
+  await admin.post("/search/smart", { query: "beach", order: "asc", size: 5 });
+  await config((c) => (c.machineLearning.clip.enabled = false));
+  await other.post("/search/smart", { query: "beach" });
+});
+
+flow("smart search facets", async ({ login, ids, config }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const [embedded] = await embeddedAssets();
+  const carol = await personId("Carol");
+  for (const body of [
+    { query: "beach" }, { query: "cat", country: "France" }, { query: "cat", country: "France", city: "Paris" }, { query: "cat", country: null },
+    { query: "mountain", make: "Apple", model: "iPhone 16 Pro" }, { query: "mountain", rating: 3 }, { query: "mountain", rating: null },
+    { query: "beach", type: "VIDEO" }, { query: "beach", isFavorite: false }, { query: "beach", isInAlbum: true }, { query: "beach", isNotInAlbum: true },
+    { query: "beach", takenAfter: "2021-01-01T00:00:00Z", takenBefore: "2024-01-01T00:00:00Z" }, { query: "beach", personIds: [ids.personA] },
+    { query: "beach", personIds: [`person:${carol}`] }, { query: "beach", tagIds: [ids.parentTag] }, { query: "beach", tagIds: null },
+    { query: "beach", albumIds: [ids.fixtureAlbum] }, { queryAssetId: embedded }, { query: "beach", personIds: [`person:${ids.admin}`] },
+    { query: "beach", spaceId: ids.admin }, { query: "beach", withSharedSpaces: true }, {}, { query: "beach", visibility: "locked" },
+  ]) {
+    await admin.post("/search/smart/facets", body);
+  }
+  await config((c) => (c.machineLearning.clip.maxDistance = 0.9));
+  await other.post("/search/smart/facets", { query: "cat" });
+});
+
+flow("explore and places", async ({ login }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  await admin.get("/search/explore");
+  await other.get("/search/cities");
+  for (const query of ["?name=paris", "?name=PARÍS", "?name=kyo", "?name=reykjavik", "?name=", "", "?name=a&name=b", "?name=zzzzzz"]) {
+    await admin.get(`/search/places${query}`);
+  }
+  const user = await login(users.user, "password", "other");
+  await user.get("/search/explore");
+  await user.get("/search/cities");
+});
+
+flow("search suggestions", async ({ login, ids }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const carol = await personId("Carol");
+  for (const query of [
+    "?type=country", "?type=country&includeNull=true", "?type=state&country=France", "?type=city", "?type=city&country=Japan",
+    "?type=city&state=Kyoto", "?type=camera-make", "?type=camera-model&make=Apple", "?type=camera-lens-model&model=X-T5",
+    "?type=camera-make&isFavorite=true", "?type=city&rating=3", `?type=country&personIds=${ids.personA}`, `?type=country&personIds=person:${carol}`,
+    `?type=country&tagIds=${ids.parentTag}`, "?type=country&mediaType=VIDEO", "?type=country&takenAfter=2022-01-01T00:00:00Z",
+    "?type=country&takenBefore=2021-01-01T00:00:00Z", `?type=city&albumId=${ids.fixtureAlbum}`, `?type=city&albumId=${ids.admin}`,
+    "?type=country&isNotInAlbum=true", "?type=country&isInAlbum=true", `?type=make&ownerId=${ids.user}`, `?type=country&ownerId=${ids.user}`,
+    "?type=country&withSharedSpaces=true", `?type=country&spaceId=${ids.admin}`, "?type=nope", "",
+  ]) {
+    await admin.get(`/search/suggestions${query}`);
+  }
+  for (const query of ["", "?takenAfter=2022-01-01T00:00:00Z", "?takenBefore=2021-01-01T00:00:00Z", "?withSharedSpaces=true", `?spaceId=${ids.admin}`]) {
+    await other.get(`/search/suggestions/tags${query}`);
+  }
+  for (const query of [
+    "", "?country=France", "?country=France&city=Paris", "?make=Apple", `?personIds=${ids.personA}`, `?personIds=person:${carol}`,
+    `?tagIds=${ids.childTag}`, "?rating=4", "?mediaType=IMAGE", "?isFavorite=true", "?isFavorite=false", "?isInAlbum=true", "?isNotInAlbum=true",
+    `?albumId=${ids.fixtureAlbum}`, `?albumId=${ids.fixtureAlbum}&country=Japan`, "?takenAfter=2023-01-01T00:00:00Z",
+    `?ownerId=${ids.user}`, "?withSharedSpaces=true", `?spaceId=${ids.admin}`, "?rating=0",
+  ]) {
+    await admin.get(`/search/suggestions/filters${query}`);
+  }
+  const user = await login(users.user, "password", "other");
+  await user.get("/search/suggestions?type=country");
+  await user.get(`/search/suggestions/filters?albumId=${ids.fixtureAlbum}`);
+  await user.get("/search/suggestions/tags");
 });
 
 // runner.

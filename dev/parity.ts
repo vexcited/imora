@@ -88,6 +88,13 @@ const cases: Case[] = [
   { method: "GET", path: "/search/person?name=a" },
   { method: "POST", path: "/people/merge", ...json({ ids: [] }) },
 
+  // search, none of these get past authentication.
+  { method: "POST", path: "/search/metadata", ...json({}) },
+  { method: "POST", path: "/search/smart", ...json({ query: "x" }) },
+  { method: "GET", path: "/search/explore" },
+  { method: "GET", path: "/search/suggestions?type=country" },
+  { method: "GET", path: "/search/places?name=paris" },
+
   // authenticated reads and requests rejected by validation.
   { auth: true, method: "GET", path: "/users/me" },
   { auth: true, method: "GET", path: "/auth/status" },
@@ -115,6 +122,16 @@ const cases: Case[] = [
   { auth: true, method: "PUT", path: "/auth/pin-code", ...json({ pinCode: "abc", password: false }) },
   { auth: true, method: "POST", path: "/auth/session/unlock", ...json({}) },
   { auth: true, method: "POST", path: "/auth/session/lock" },
+  { auth: true, method: "POST", path: "/search/metadata", ...json({ size: 5, withExif: true, city: "Paris" }) },
+  { auth: true, method: "POST", path: "/search/statistics", ...json({ isFavorite: true }) },
+  { auth: true, method: "POST", path: "/search/metadata", ...json({ size: 0, filter: {} }) },
+  { auth: true, method: "GET", path: "/search/explore" },
+  { auth: true, method: "GET", path: "/search/cities" },
+  { auth: true, method: "GET", path: "/search/places?name=paris" },
+  { auth: true, method: "GET", path: "/search/suggestions?type=country&includeNull=true" },
+  { auth: true, method: "GET", path: "/search/suggestions/tags" },
+  { auth: true, method: "GET", path: "/search/suggestions/filters?withSharedSpaces=true" },
+  { auth: true, method: "GET", path: "/search/suggestions?type=nope" },
   { auth: true, method: "GET", path: "/people?withSharedSpaces=true&withHidden=true&size=5" },
   { auth: true, method: "GET", path: "/people?size=5&type=pet" },
   { auth: true, method: "GET", path: "/people/statistics?withSharedSpaces=true" },

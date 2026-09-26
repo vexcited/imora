@@ -1,6 +1,9 @@
 // a tiny openid connect provider for local development and e2e tests.
 // it approves every authorization request for the user named by `login_hint`.
+// it also stands in for the machine learning server's text encoder, at `/predict`.
 // usage: bun dev/mock-oidc.ts [port] [host]
+
+import { textEmbedding } from "./clip";
 
 const port = Number(process.argv[2] ?? 9999);
 const host = process.argv[3] ?? "localhost";
@@ -85,6 +88,15 @@ Bun.serve({
     }
 
     switch (url.pathname) {
+      case "/ping":
+        return new Response("pong");
+      case "/predict": {
+        const form = await request.formData();
+        const entries = JSON.parse(String(form.get("entries")));
+        const text = form.get("text");
+        if (!entries.clip?.textual || typeof text !== "string") return json({ detail: "unsupported" }, 422);
+        return json({ clip: textEmbedding(text) });
+      }
       case "/.well-known/openid-configuration":
         return json({
           issuer,
