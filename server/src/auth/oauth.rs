@@ -1,12 +1,7 @@
 //! a minimal openid connect relying party: discovery, authorization code flow
 //! with pkce, id token verification and back-channel logout tokens.
 
-use std::{
-    collections::HashMap,
-    str::FromStr,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, str::FromStr, sync::Arc, time::Duration};
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use serde::Deserialize;
@@ -16,13 +11,16 @@ use url::Url;
 use super::crypto;
 use crate::system_config::OAuthConfig;
 
-const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 
 #[derive(Debug, thiserror::Error)]
 pub enum OAuthError {
     #[error("{0}")]
     Invalid(String),
+    /// the provider metadata could not be fetched, gallery reports these apart.
+    /// the text is what `${error}` prints for the error openid-client throws.
+    #[error("{0}")]
+    Discovery(String),
     #[error("request to {url} failed: {source}")]
     Http { url: String, source: reqwest::Error },
     #[error("jwt validation failed: {0}")]
@@ -35,9 +33,10 @@ fn invalid(message: impl Into<String>) -> OAuthError {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProviderMetadata {
+    #[serde(default)]
     pub issuer: String,
-    pub authorization_endpoint: String,
-    pub token_endpoint: String,
+    pub authorization_endpoint: Option<String>,
+    pub token_endpoint: Option<String>,
     pub userinfo_endpoint: Option<String>,
     pub jwks_uri: Option<String>,
     pub end_session_endpoint: Option<String>,
@@ -90,30 +89,63 @@ pub struct LogoutClaims {
     pub sid: Option<String>,
 }
 
-struct Cached<T> {
-    value: Arc<T>,
-    fetched_at: Instant,
-}
-
-impl<T> Cached<T> {
-    fn fresh(&self) -> Option<Arc<T>> {
-        (self.fetched_at.elapsed() < CACHE_TTL).then(|| self.value.clone())
-    }
-}
-
-#[derive(Default)]
 pub struct OAuthClient {
     http: reqwest::Client,
-    discovery: Mutex<HashMap<String, Cached<ProviderMetadata>>>,
-    jwks: Mutex<HashMap<String, Cached<JwkSet>>>,
 }
 
-fn discovery_url(issuer_url: &str) -> String {
-    if issuer_url.contains("/.well-known/") {
-        issuer_url.to_string()
-    } else {
-        format!("{}/.well-known/openid-configuration", issuer_url.trim_end_matches('/'))
+impl Default for OAuthClient {
+    fn default() -> Self {
+        // openid-client sends every request with `redirect: "manual"`.
+        let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("http client");
+        Self { http }
     }
+}
+
+/// gallery passes its timeout in milliseconds, openid-client reads it as seconds.
+fn timeout(config: &OAuthConfig) -> Duration {
+    Duration::from_secs(config.timeout)
+}
+
+/// the error openid-client reports for a failed request, as `${error}` prints it.
+fn fetch_error(error: &reqwest::Error) -> String {
+    if error.is_timeout() { "ClientError: operation timed out".into() } else { "TypeError: fetch failed".into() }
+}
+
+/// `url.pathname = `${url.pathname}/${suffix}`.replace('//', '/')` from oauth4webapi.
+fn append_well_known(url: &mut Url) {
+    let path = format!("{}/.well-known/openid-configuration", url.path()).replacen("//", "/", 1);
+    url.set_path(&path);
+}
+
+/// the url and the `ClientError` / `OperationProcessingError` wording openid-client
+/// uses when the issuer url is refused before any request is made.
+fn check_protocol(url: &Url, enforce_https: bool, wrapped: bool) -> Result<(), String> {
+    let (https, protocol) = if wrapped {
+        ("ClientError: only requests to HTTPS are allowed", "ClientError: only requests to HTTP or HTTPS are allowed")
+    } else {
+        (
+            "OperationProcessingError: only requests to HTTPS are allowed",
+            "OperationProcessingError: only HTTP and HTTPS requests are allowed",
+        )
+    };
+    if enforce_https && url.scheme() != "https" {
+        return Err(https.into());
+    }
+    if url.scheme() != "https" && url.scheme() != "http" {
+        return Err(protocol.into());
+    }
+    Ok(())
+}
+
+/// an endpoint from the provider metadata, checked when it is used like openid-client does.
+fn endpoint(config: &OAuthConfig, value: Option<&str>, name: &str) -> Result<Url, OAuthError> {
+    let url = value
+        .and_then(|v| Url::parse(v).ok())
+        .ok_or_else(|| invalid(format!("authorization server metadata does not contain a valid \"as.{name}\"")))?;
+    if !config.allow_insecure_requests && url.scheme() != "https" {
+        return Err(invalid("only requests to HTTPS are allowed"));
+    }
+    Ok(url)
 }
 
 impl OAuthClient {
@@ -123,7 +155,7 @@ impl OAuthClient {
 
         self.http
             .get(url)
-            .timeout(Duration::from_millis(config.timeout))
+            .timeout(timeout(config))
             .header("accept", "application/json")
             .send()
             .await
@@ -144,29 +176,73 @@ impl OAuthClient {
         Ok(())
     }
 
+    /// provider discovery as openid-client 6 does it, fetched again on every call
+    /// like gallery, which builds a new client for each request.
     pub async fn metadata(&self, config: &OAuthConfig) -> Result<Arc<ProviderMetadata>, OAuthError> {
-        let url = discovery_url(&config.issuer_url);
-        if let Some(metadata) = self.discovery.lock().unwrap().get(&url).and_then(Cached::fresh) {
-            return Ok(metadata);
-        }
-
-        let metadata = Arc::new(self.get_json::<ProviderMetadata>(config, &url).await?);
-        self.discovery.lock().unwrap().insert(url, Cached { value: metadata.clone(), fetched_at: Instant::now() });
-
-        Ok(metadata)
+        self.discover(config).await.map(Arc::new).map_err(OAuthError::Discovery)
     }
 
-    async fn jwks(&self, config: &OAuthConfig, uri: &str, refresh: bool) -> Result<Arc<JwkSet>, OAuthError> {
-        if !refresh {
-            if let Some(jwks) = self.jwks.lock().unwrap().get(uri).and_then(Cached::fresh) {
-                return Ok(jwks);
+    async fn discover(&self, config: &OAuthConfig) -> Result<ProviderMetadata, String> {
+        let server = Url::parse(&config.issuer_url).map_err(|_| "TypeError: Invalid URL".to_string())?;
+        let resolve = !server.as_str().contains("/.well-known/");
+
+        check_protocol(&server, !config.allow_insecure_requests, resolve)?;
+        let mut url = server.clone();
+        if resolve {
+            append_well_known(&mut url);
+        }
+
+        let response = self
+            .http
+            .get(url)
+            .timeout(timeout(config))
+            .header("accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| fetch_error(&e))?;
+
+        if response.status() != reqwest::StatusCode::OK {
+            return Err("ClientError: unexpected HTTP response status code".into());
+        }
+
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.split(';').next().unwrap_or_default().to_string());
+        let body = response.bytes().await.map_err(|e| fetch_error(&e))?;
+        let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body);
+
+        let json: Value = serde_json::from_slice(body).map_err(|_| {
+            if content_type.as_deref() == Some("application/json") {
+                "ClientError: parsing error occured".to_string()
+            } else {
+                "ClientError: unexpected response content-type".to_string()
+            }
+        })?;
+
+        let invalid_response = || "ClientError: invalid response encountered".to_string();
+        let issuer = match &json {
+            Value::Object(object) => object.get("issuer").and_then(Value::as_str).filter(|i| !i.is_empty()),
+            _ => None,
+        }
+        .ok_or_else(invalid_response)?;
+
+        if resolve {
+            let issuer = Url::parse(issuer).map_err(|_| "TypeError: Invalid URL".to_string())?;
+            // openid-client accepts any issuer from microsoft entra and azure b2c.
+            let exempt = server.origin().ascii_serialization() == "https://login.microsoftonline.com"
+                || server.host_str().is_some_and(|host| host.ends_with(".b2clogin.com"));
+            if issuer.as_str() != server.as_str() && !exempt {
+                return Err("ClientError: discovered metadata issuer does not match the expected issuer".into());
             }
         }
 
-        let jwks = Arc::new(self.get_json::<JwkSet>(config, uri).await?);
-        self.jwks.lock().unwrap().insert(uri.to_string(), Cached { value: jwks.clone(), fetched_at: Instant::now() });
+        serde_json::from_value(json).map_err(|_| invalid_response())
+    }
 
-        Ok(jwks)
+    async fn jwks(&self, config: &OAuthConfig, uri: &str) -> Result<JwkSet, OAuthError> {
+        self.get_json(config, uri).await
     }
 
     pub async fn authorize(
@@ -189,13 +265,11 @@ impl OAuthClient {
             }
         };
 
-        let mut url = Url::parse(&metadata.authorization_endpoint)
-            .map_err(|e| invalid(format!("invalid authorization endpoint: {e}")))?;
+        let mut url = endpoint(config, metadata.authorization_endpoint.as_deref(), "authorization_endpoint")?;
         {
+            // same parameter order as openid-client, the client fields come last.
             let mut query = url.query_pairs_mut();
             query
-                .append_pair("client_id", &config.client_id)
-                .append_pair("response_type", "code")
                 .append_pair("redirect_uri", redirect_uri)
                 .append_pair("scope", &config.scope)
                 .append_pair("state", &state);
@@ -207,6 +281,8 @@ impl OAuthClient {
             if metadata.supports_pkce() {
                 query.append_pair("code_challenge", &code_challenge).append_pair("code_challenge_method", "S256");
             }
+
+            query.append_pair("client_id", &config.client_id).append_pair("response_type", "code");
         }
 
         Ok(Authorization { url: url.into(), state, code_verifier })
@@ -259,8 +335,8 @@ impl OAuthClient {
             form.push(("code_verifier", code_verifier.to_string()));
         }
 
-        self.check_url(config, &metadata.token_endpoint)?;
-        let mut request = self.http.post(&metadata.token_endpoint).timeout(Duration::from_millis(config.timeout));
+        let token_endpoint = endpoint(config, metadata.token_endpoint.as_deref(), "token_endpoint")?;
+        let mut request = self.http.post(token_endpoint.clone()).timeout(timeout(config));
 
         match (config.client_secret.as_str(), config.token_endpoint_auth_method.as_str()) {
             ("", _) => form.push(("client_id", config.client_id.clone())),
@@ -274,7 +350,7 @@ impl OAuthClient {
             }
         }
 
-        let http_error = |source| OAuthError::Http { url: metadata.token_endpoint.clone(), source };
+        let http_error = |source| OAuthError::Http { url: token_endpoint.to_string(), source };
         let response = request.form(&form).send().await.map_err(http_error)?;
         if !response.status().is_success() {
             let status = response.status();
@@ -316,23 +392,40 @@ impl OAuthClient {
         let response = self
             .http
             .get(endpoint)
-            .timeout(Duration::from_millis(config.timeout))
+            .timeout(timeout(config))
             .bearer_auth(access_token)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(http_error)?;
 
+        // oauth4webapi compares the media type exactly, parameters aside.
         let is_jwt = response
             .headers()
             .get("content-type")
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("application/jwt"));
+            .is_some_and(|v| v.split(';').next() == Some("application/jwt"));
+        let expects_jwt = config.profile_signing_algorithm != "none";
 
         if is_jwt {
+            if !expects_jwt {
+                return Err(invalid(
+                    "missing client or server configuration to verify used JWT \"alg\" header parameter",
+                ));
+            }
             let token = response.text().await.map_err(http_error)?;
             let algorithm = parse_algorithm(&config.profile_signing_algorithm)?;
-            return self.verify_jwt(config, metadata, &token, algorithm, |_| {}).await;
+            // userinfo jwts may omit every registered claim, audience and issuer are checked when present.
+            let claims = self
+                .verify_jwt(config, metadata, &token, algorithm, |validation| {
+                    validation.required_spec_claims.clear();
+                })
+                .await?;
+            return Ok(claims);
+        }
+
+        if expects_jwt {
+            return Err(invalid("JWT UserInfo Response expected"));
         }
 
         response.json().await.map_err(http_error)
@@ -403,11 +496,7 @@ impl OAuthClient {
             }
             _ => {
                 let uri = metadata.jwks_uri.as_deref().ok_or_else(|| invalid("unable to get JWKS URI"))?;
-                let mut jwks = self.jwks(config, uri, false).await?;
-                if find_key(&jwks, header.kid.as_deref()).is_none() {
-                    // the provider may have rotated its keys since we cached them.
-                    jwks = self.jwks(config, uri, true).await?;
-                }
+                let jwks = self.jwks(config, uri).await?;
                 let jwk = find_key(&jwks, header.kid.as_deref()).ok_or_else(|| invalid("no matching key in JWKS"))?;
                 DecodingKey::from_jwk(jwk)?
             }
@@ -439,11 +528,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_discovery_url() {
+    fn appends_the_well_known_path_like_oauth4webapi() {
+        let resolve = |issuer: &str| {
+            let mut url = Url::parse(issuer).unwrap();
+            append_well_known(&mut url);
+            url.to_string()
+        };
+        assert_eq!(resolve("https://id.example.com"), "https://id.example.com/.well-known/openid-configuration");
+        assert_eq!(resolve("https://id.example.com/"), "https://id.example.com/.well-known/openid-configuration");
         assert_eq!(
-            discovery_url("https://id.example.com/.well-known/openid-configuration"),
-            "https://id.example.com/.well-known/openid-configuration"
+            resolve("https://id.example.com/realm"),
+            "https://id.example.com/realm/.well-known/openid-configuration"
         );
-        assert_eq!(discovery_url("https://id.example.com/"), "https://id.example.com/.well-known/openid-configuration");
+        assert_eq!(
+            resolve("https://id.example.com/realm/"),
+            "https://id.example.com/realm/.well-known/openid-configuration"
+        );
     }
 }

@@ -1,19 +1,27 @@
 use axum::{
-    Form, Json, Router,
+    Json, Router,
     extract::{OriginalUri, State},
     http::StatusCode,
-    response::Redirect,
+    http::header,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use axum_extra::extract::CookieJar;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    auth::{Auth, LoginDetails, cookies, oauth::Profile},
+    auth::oauth::OAuthError,
+    auth::{
+        Auth, LoginDetails,
+        cookies::{self, SetCookies},
+        oauth::Profile,
+    },
     db::{Session, User},
     dto::{LoginResponse, UserAdminResponse},
-    error::{ApiError, ApiResult, Body, ok},
+    error::{ApiError, ApiResult, ok},
+    http::{Body, Dto, Validator},
+    profile_image,
     state::AppState,
     system_config::{OAuthConfig, SystemConfig},
     users::{self, NewSession, NewUser},
@@ -40,8 +48,51 @@ async fn oauth_config(db: &mut toasty::Db) -> ApiResult<OAuthConfig> {
     Ok(config.oauth)
 }
 
-async fn mobile_redirect(OriginalUri(uri): OriginalUri) -> Redirect {
-    Redirect::temporary(&format!("{MOBILE_REDIRECT}?{}", uri.query().unwrap_or_default()))
+/// `encodeurl`: percent-encodes characters that are not valid in a url, keeping
+/// existing escapes.
+fn encode_url(url: &str) -> String {
+    let bytes = url.as_bytes();
+    let mut output = String::with_capacity(url.len());
+    for (index, c) in url.char_indices() {
+        let allowed = matches!(c as u32, 0x21 | 0x23..=0x3b | 0x3d | 0x3f..=0x5f | 0x61..=0x7a | 0x7c | 0x7e);
+        let escape = c == '%'
+            && bytes.get(index + 1).is_some_and(u8::is_ascii_hexdigit)
+            && bytes.get(index + 2).is_some_and(u8::is_ascii_hexdigit);
+        if (allowed && c != '%') || escape {
+            output.push(c);
+        } else {
+            let mut buffer = [0u8; 4];
+            for byte in c.encode_utf8(&mut buffer).bytes() {
+                output.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    output
+}
+
+/// `url.split('?', 2)[1]`: only the text between the first and second `?` is kept.
+async fn mobile_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    let query = uri.to_string().split('?').nth(1).unwrap_or_default().to_string();
+    let location = encode_url(&format!("{MOBILE_REDIRECT}?{query}"));
+    let body = format!("Temporary Redirect. Redirecting to {location}");
+
+    (
+        axum::http::StatusCode::TEMPORARY_REDIRECT,
+        [(header::LOCATION, location), (header::CONTENT_TYPE, "text/plain; charset=utf-8".into())],
+        body,
+    )
+        .into_response()
+}
+
+/// discovery failures are http errors in gallery, everything else is unexpected.
+fn oauth_error(error: OAuthError) -> ApiError {
+    match error {
+        OAuthError::Discovery(error) => {
+            tracing::error!("error in oauth discovery: {error}");
+            ApiError::server_error(format!("Error in OAuth discovery: {error}"))
+        }
+        error => ApiError::internal(format_args!("oauth login failed: {error}")),
+    }
 }
 
 /// swaps a custom scheme `.../oauth-callback` uri for the configured mobile
@@ -73,12 +124,20 @@ fn resolve_redirect_uri(config: &OAuthConfig, url: &str) -> String {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct AuthorizeRequest {
     redirect_uri: String,
     state: Option<String>,
     code_challenge: Option<String>,
+}
+
+impl Dto for AuthorizeRequest {
+    fn validate(v: &mut Validator) -> Self {
+        Self {
+            redirect_uri: v.string("redirectUri"),
+            state: v.optional_string("state"),
+            code_challenge: v.optional_string("codeChallenge"),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -89,34 +148,39 @@ struct AuthorizeResponse {
 async fn authorize(
     State(state): State<AppState>,
     details: LoginDetails,
-    jar: CookieJar,
     Body(body): Body<AuthorizeRequest>,
-) -> ApiResult<(StatusCode, CookieJar, Json<AuthorizeResponse>)> {
+) -> ApiResult<(StatusCode, SetCookies, Json<AuthorizeResponse>)> {
     let mut db = state.db();
     let config = oauth_config(&mut db).await?;
     let redirect_uri = resolve_redirect_uri(&config, &body.redirect_uri);
 
-    let authorization = state
-        .oauth
-        .authorize(&config, &redirect_uri, body.state, body.code_challenge)
-        .await
-        .map_err(|error| ApiError::internal(format_args!("error in oauth discovery: {error}")))?;
+    let authorization =
+        state.oauth.authorize(&config, &redirect_uri, body.state, body.code_challenge).await.map_err(oauth_error)?;
 
-    let jar = cookies::set(jar, cookies::OAUTH_STATE, authorization.state, details.is_secure);
-    let jar = match authorization.code_verifier {
-        Some(verifier) => cookies::set(jar, cookies::OAUTH_CODE_VERIFIER, verifier, details.is_secure),
-        None => jar,
-    };
+    // a client provided challenge leaves no verifier, which express writes as `null`.
+    let cookies = SetCookies::default().set(cookies::OAUTH_STATE, Some(&authorization.state), details.is_secure).set(
+        cookies::OAUTH_CODE_VERIFIER,
+        authorization.code_verifier.as_deref(),
+        details.is_secure,
+    );
 
-    Ok((StatusCode::CREATED, jar, Json(AuthorizeResponse { url: authorization.url })))
+    Ok((StatusCode::CREATED, cookies, Json(AuthorizeResponse { url: authorization.url })))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct CallbackRequest {
     url: String,
     state: Option<String>,
     code_verifier: Option<String>,
+}
+
+impl Dto for CallbackRequest {
+    fn validate(v: &mut Validator) -> Self {
+        Self {
+            url: v.string_min("url", 1),
+            state: v.optional_string("state"),
+            code_verifier: v.optional_string("codeVerifier"),
+        }
+    }
 }
 
 /// runs the code exchange shared by login and account linking.
@@ -125,6 +189,7 @@ async fn exchange(
     config: &OAuthConfig,
     jar: &CookieJar,
     body: &CallbackRequest,
+    for_login: bool,
 ) -> ApiResult<Profile> {
     let cookie = |name| jar.get(name).map(|c| c.value().to_string());
 
@@ -138,11 +203,9 @@ async fn exchange(
         return Err(ApiError::bad_request("OAuth code verifier is missing"));
     }
 
-    let url = resolve_redirect_uri(config, &body.url);
-    state.oauth.callback(config, &url, &expected_state, &code_verifier).await.map_err(|error| {
-        tracing::error!("oauth login failed: {error}");
-        ApiError::bad_request("OAuth login failed")
-    })
+    // gallery only swaps mobile redirects when logging in, not when linking.
+    let url = if for_login { resolve_redirect_uri(config, &body.url) } else { body.url.clone() };
+    state.oauth.callback(config, &url, &expected_state, &code_verifier).await.map_err(oauth_error)
 }
 
 fn role_claim(profile: &Profile, claim: &str) -> Option<bool> {
@@ -191,10 +254,10 @@ async fn callback(
     details: LoginDetails,
     jar: CookieJar,
     Body(body): Body<CallbackRequest>,
-) -> ApiResult<(StatusCode, CookieJar, Json<LoginResponse>)> {
+) -> ApiResult<(StatusCode, SetCookies, Json<LoginResponse>)> {
     let mut db = state.db();
     let config = oauth_config(&mut db).await?;
-    let profile = exchange(&state, &config, &jar, &body).await?;
+    let profile = exchange(&state, &config, &jar, &body, true).await?;
 
     let sub = profile.sub().to_string();
     let email = profile.claim_str("email").map(users::normalize_email).filter(|e| !e.is_empty());
@@ -220,7 +283,7 @@ async fn callback(
         }
     }
 
-    let user = match user {
+    let mut user = match user {
         Some(user) => user,
         None => {
             if !config.auto_register {
@@ -249,15 +312,25 @@ async fn callback(
         }
     };
 
-    // todo: sync the provider profile picture once profile images are supported.
+    if let Some(picture) = profile.claim_str("picture").filter(|_| user.profile_image_path.is_empty()) {
+        let thumbnail = SystemConfig::load(&mut db).await?.image.thumbnail;
+        if let Err(error) = profile_image::sync_from_url(&state, &mut db, &mut user, picture, &thumbnail).await {
+            tracing::warn!("unable to sync the oauth profile picture: {error}");
+        }
+        // gallery answers with the user as it was loaded, before the picture was stored.
+        user.profile_image_path = String::new();
+    }
 
     let session = NewSession { device: &details.device, oauth_sid: profile.sid, oauth_bearer_token: profile.id_token };
     let response = users::login(&mut db, &user, session).await?;
 
-    let jar = cookies::clear(jar, &[cookies::OAUTH_STATE, cookies::OAUTH_CODE_VERIFIER]);
-    let jar = cookies::login(jar, &response.access_token, cookies::AUTH_TYPE_OAUTH, details.is_secure);
+    let cookies = SetCookies::default().clear(&[cookies::OAUTH_STATE, cookies::OAUTH_CODE_VERIFIER]).login(
+        &response.access_token,
+        cookies::AUTH_TYPE_OAUTH,
+        details.is_secure,
+    );
 
-    Ok((StatusCode::CREATED, jar, Json(response)))
+    Ok((StatusCode::CREATED, cookies, Json(response)))
 }
 
 async fn link(
@@ -267,8 +340,9 @@ async fn link(
     Body(body): Body<CallbackRequest>,
 ) -> ApiResult<Json<UserAdminResponse>> {
     let mut db = state.db();
-    let config = oauth_config(&mut db).await?;
-    let profile = exchange(&state, &config, &jar, &body).await?;
+    // unlike login, linking does not check that oauth is enabled.
+    let config = SystemConfig::load(&mut db).await?.oauth;
+    let profile = exchange(&state, &config, &jar, &body, false).await?;
     let sub = profile.sub().to_string();
 
     if let Some(duplicate) = users::find_by_oauth_id(&mut db, &sub).await? {
@@ -315,14 +389,19 @@ async fn unlink(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Use
     ok(UserAdminResponse::new(&user, license))
 }
 
-#[derive(Deserialize)]
 struct BackchannelLogout {
     logout_token: String,
 }
 
+impl Dto for BackchannelLogout {
+    fn validate(v: &mut Validator) -> Self {
+        Self { logout_token: v.string("logout_token") }
+    }
+}
+
 async fn backchannel_logout(
     State(state): State<AppState>,
-    Form(body): Form<BackchannelLogout>,
+    Body(body): Body<BackchannelLogout>,
 ) -> ApiResult<StatusCode> {
     let mut db = state.db();
     let config = SystemConfig::load(&mut db).await?;
