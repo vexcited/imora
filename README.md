@@ -10,8 +10,8 @@ a running instance.
 | path      | what                                                                       |
 | --------- | -------------------------------------------------------------------------- |
 | `server/` | the api server: Tokio, axum, and Toasty models mapped onto the Immich schema |
-| `web/`    | the web app: Solid 2, `@solidjs/router`, Vite, built with Bun             |
-| `dev/`    | local database scripts, a mock OpenID provider and the e2e checks         |
+| `web/`    | the web app: Solid 2, `@solidjs/router`, `@solidjs/meta`, UnoCSS, unplugin-icons, Vite, Bun |
+| `dev/`    | local database, mock OpenID provider, e2e and parity checks, Gallery API contract |
 | `deploy/` | systemd unit and deploy script for the Proxmox container                  |
 
 ## Implemented so far
@@ -21,9 +21,33 @@ a running instance.
   back-channel logout, RP initiated logout with `id_token_hint`
 - sessions (cookies, bearer, `x-immich-*` headers), child sessions, PIN code and locked sessions
 - API keys with permission checks
-- `/server/{ping,version,config,features,about}` and `/users/me`
+- `/server/{ping,version,config,features,about}`, `/users/me` and `/users/:id/profile-image`,
+  OAuth logins import the provider `picture` claim as a thumbnail in the configured format when
+  the user has no profile picture
 
-Shared links are not supported yet, so shared link keys are rejected.
+Shared link keys and slugs are validated, but no shared link route exists yet.
+
+## API compatibility
+
+Imora answers exactly like Noodle Gallery 5.7.0 on the routes it implements: status codes,
+bodies, validation errors (zod issues), json syntax errors (v8 messages), cookies, ETags,
+the helmet and correlation id headers, and the express 404 page. Tokens, API keys, PIN codes and
+passwords are stored the same way, so a session or key made by one server works on the other.
+Four tools keep it that way:
+
+- `dev/flows.ts` replays full auth flows (sign up, login, sessions, PIN codes, API keys, OAuth
+  with every provider failure mode, back-channel logout...) against a throwaway Gallery and Imora
+  sharing an empty database, and diffs every response and the rows left behind. Each flow runs
+  twice with the servers swapped, so tokens minted by Gallery are used on Imora and the reverse.
+  `dev/parity-env.sh up` sets that pair up on the Gallery container (own database, redis and mock
+  provider, nothing touches the real instance), `run [filter]` runs the flows, `down` removes it.
+- `bun dev/parity.ts` sends the same requests to Gallery and Imora and diffs the responses.
+  Both share one database, so it only sends requests that read or get rejected before writing.
+  Set `PARITY_API_KEY` to an API key to include authenticated requests.
+- `bun dev/e2e.ts` checks every successful response against Gallery's OpenAPI document
+  (`dev/gallery-openapi.json`) and compares validation errors with the ones zod 4.4.3 produces
+  for Gallery's schemas (`dev/contract.ts`).
+- `server/tests/v8_json_errors.json` holds `JSON.parse` messages recorded from node.
 
 ## Development
 
@@ -44,8 +68,11 @@ The mock provider logs in as the admin unless the authorize url carries `login_h
 Checks:
 
 ```sh
+(cd dev && bun install)                     # tooling for the checks below
 cargo test                                  # unit tests
-dev/db.sh reset && bun dev/e2e.ts           # end to end auth checks, restart the server after a reset
+dev/db.sh reset && bun dev/e2e.ts           # end to end checks, restart the server after a reset
+bun dev/parity.ts                           # compare with gallery, after deploying
+dev/parity-env.sh up && dev/parity-env.sh run  # full flows against an isolated gallery, then `down`
 cd web && bun run build                     # type check and build
 ```
 
