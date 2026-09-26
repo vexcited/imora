@@ -135,6 +135,7 @@ pub mod perm {
       UserProfileImageRead => Some("userProfileImage.read");
       ServerAbout => Some("server.about");
       AssetRead => Some("asset.read");
+      AssetStatistics => Some("asset.statistics");
       AlbumRead => Some("album.read");
       AlbumCreate => Some("album.create");
       AlbumStatistics => Some("album.statistics");

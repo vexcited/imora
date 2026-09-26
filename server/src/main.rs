@@ -15,6 +15,7 @@ mod notifications;
 mod people;
 mod profile_image;
 mod routes;
+mod search;
 mod shared_links;
 mod state;
 mod system_config;

@@ -125,14 +125,14 @@ const DATE_COLUMNS: [&str; 6] =
     ["createdAt", "updatedAt", "deletedAt", "fileCreatedAt", "fileModifiedAt", "localDateTime"];
 
 /// `asset.*` with the dates a javascript `Date` would print, under `iso:` keys.
-fn asset_columns() -> String {
+pub fn asset_columns() -> String {
     let dates: Vec<String> =
         DATE_COLUMNS.iter().map(|c| format!(r#"{} as "iso:{c}""#, iso(&format!(r#""asset"."{c}""#)))).collect();
     format!(r#""asset".*, {}"#, dates.join(", "))
 }
 
 /// swaps the postgres json dates of the asset row for their javascript form.
-fn use_iso_dates(asset: &mut Value) {
+pub fn use_iso_dates(asset: &mut Value) {
     for column in DATE_COLUMNS {
         if let Some(value) = asset.as_object_mut().and_then(|a| a.shift_remove(&format!("iso:{column}"))) {
             asset[column] = value;

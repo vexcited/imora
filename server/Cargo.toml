@@ -20,7 +20,7 @@ jiff = { version = "0.2", features = ["serde"] }
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 rand = "0.10"
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha1 = "0.11"
@@ -38,3 +38,4 @@ webp = { version = "0.3", default-features = false }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 crc32fast = "1.5.2"
 futures-util = "0.3.34"
+icu_collator = "2.3.1"

@@ -49,8 +49,12 @@ fn defaults() -> Value {
       "notifications": { "smtp": { "enabled": false } },
       "ffmpeg": { "realtime": { "enabled": false } },
       "machineLearning": {
-        "enabled": true,
-        "clip": { "enabled": true, "maxDistance": 0 },
+        "enabled": std::env::var("IMMICH_MACHINE_LEARNING_ENABLED").map_or(true, |v| v != "false"),
+        "urls": [std::env::var("IMMICH_MACHINE_LEARNING_URL")
+          .ok()
+          .filter(|url| !url.is_empty())
+          .unwrap_or_else(|| "http://immich-machine-learning:3003".into())],
+        "clip": { "enabled": true, "modelName": "ViT-B-32__openai", "maxDistance": 0 },
         "duplicateDetection": { "enabled": true },
         "facialRecognition": { "enabled": true, "maxDistance": 0.5, "minFaces": 3, "suggestions": { "enabled": true, "maxDistance": 0.7 } },
         "ocr": { "enabled": true }
@@ -187,6 +191,7 @@ pub struct FfmpegConfig {
 #[serde(rename_all = "camelCase")]
 pub struct MachineLearningConfig {
     pub enabled: bool,
+    pub urls: Vec<String>,
     pub clip: ClipConfig,
     pub duplicate_detection: Toggle,
     pub facial_recognition: FacialRecognitionConfig,
@@ -197,6 +202,7 @@ pub struct MachineLearningConfig {
 #[serde(rename_all = "camelCase")]
 pub struct ClipConfig {
     pub enabled: bool,
+    pub model_name: String,
     pub max_distance: f64,
 }
 

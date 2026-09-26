@@ -22,9 +22,9 @@ const ORDER_BYS: [&str; 2] = ["takenAt", "createdAt"];
 const VISIBILITIES: [&str; 4] = ["archive", "timeline", "hidden", "locked"];
 
 const UUID: &str = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
-static PERSON_TOKEN: LazyLock<Regex> =
+pub static PERSON_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("^(?:{UUID}|person:{UUID}|space-person:{UUID})$")).unwrap());
-static PERSON_TOKEN_PATTERN: LazyLock<String> =
+pub static PERSON_TOKEN_PATTERN: LazyLock<String> =
     LazyLock::new(|| format!("/^(?:{UUID}|person:{UUID}|space-person:{UUID})$/"));
 
 /// `TimeBucketDto`, fields in the order gallery declares them.
@@ -227,7 +227,7 @@ async fn checks(db: &mut toasty::Db, auth: &AuthContext, dto: &mut TimeBucketQue
     Ok(())
 }
 
-async fn partner_ids(db: &mut toasty::Db, user: Uuid) -> ApiResult<Vec<Uuid>> {
+pub async fn partner_ids(db: &mut toasty::Db, user: Uuid) -> ApiResult<Vec<Uuid>> {
     let mut sql = Sql::default();
     let user = sql.param(user);
     sql.push(&format!(
