@@ -2,7 +2,7 @@ use std::{ops::Deref, sync::Arc};
 
 use axum::http::{HeaderName, HeaderValue};
 
-use crate::{auth::oauth::OAuthClient, config::Config, http::middleware::helmet_headers};
+use crate::{auth::oauth::OAuthClient, config::Config, http::middleware::helmet_headers, notifications::Notifier};
 
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
@@ -12,12 +12,13 @@ pub struct Inner {
     pub config: Config,
     pub oauth: OAuthClient,
     pub helmet: Vec<(HeaderName, HeaderValue)>,
+    pub notifier: Notifier,
 }
 
 impl AppState {
     pub fn new(db: toasty::Db, config: Config) -> Self {
         let helmet = helmet_headers(config.helmet.as_ref());
-        Self(Arc::new(Inner { db, config, oauth: OAuthClient::default(), helmet }))
+        Self(Arc::new(Inner { db, config, oauth: OAuthClient::default(), helmet, notifier: Notifier::default() }))
     }
 
     /// a database handle for a request, cloning only shares the pool.
