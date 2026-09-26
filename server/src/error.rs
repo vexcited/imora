@@ -43,6 +43,10 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, "Not Found")
     }
 
+    pub fn not_found_message(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
     pub fn validation(issues: Vec<serde_json::Value>) -> Self {
         Self { errors: Some(issues.into()), ..Self::bad_request("Validation failed") }
     }
