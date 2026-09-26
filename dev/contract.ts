@@ -137,7 +137,75 @@ const timeBucketQuery = z.object({
   bbox: bbox.optional(),
 });
 
+const albumUserRole = specEnum("AlbumUserRole");
+const isoDatetime = z.iso.datetime({
+  error: (iss) => `Invalid input: expected ISO 8601 datetime string, received ${typeof iss.input}`,
+  offset: true,
+});
+const albumDescription = z
+  .string()
+  .nullable()
+  .transform((value) => (value === "" ? null : value))
+  .optional();
+const reactionType = specEnum("ReactionType");
+
 export const schemas = {
+  createAlbum: z.object({
+    albumName: z.string(),
+    description: albumDescription,
+    albumUsers: z.array(z.object({ userId: z.uuidv4(), role: albumUserRole })).optional(),
+    assetIds: z.array(z.uuidv4()).optional(),
+  }),
+  updateAlbum: z.object({
+    albumName: z.string().optional(),
+    description: albumDescription,
+    createdAt: isoDatetime.optional(),
+    albumThumbnailAssetId: z.uuidv4().optional(),
+    isActivityEnabled: z.boolean().optional(),
+    order: specEnum("AssetOrder").optional(),
+  }),
+  getAlbums: z.object({
+    id: z.uuidv4().optional(),
+    name: z.string().optional(),
+    isOwned: stringToBool.optional(),
+    isShared: stringToBool.optional(),
+    assetId: z.uuidv4().optional(),
+  }),
+  addUsers: z.object({
+    albumUsers: z.array(z.object({ userId: z.uuidv4(), role: albumUserRole.default("editor").optional() })).min(1),
+  }),
+  albumsAddAssets: z.object({ albumIds: z.array(z.uuidv4()), assetIds: z.array(z.uuidv4()) }),
+  bulkIds: z.object({ ids: z.array(z.uuidv4()) }),
+  updateAlbumUser: z.object({ role: albumUserRole }),
+  albumUserParam: z.object({
+    id: z.uuidv4(),
+    userId: z.string().refine((value) => value === "me" || z.uuidv4().safeParse(value).success, {
+      error: 'Must be a UUID v4 or "me"',
+    }),
+  }),
+  activity: z.object({ albumId: z.uuidv4(), assetId: z.uuidv4().optional() }),
+  activitySearch: z.object({
+    albumId: z.uuidv4(),
+    assetId: z.uuidv4().optional(),
+    type: reactionType.optional(),
+    level: specEnum("ReactionLevel").optional(),
+    userId: z.uuidv4().optional(),
+  }),
+  activityCreate: z
+    .object({
+      albumId: z.uuidv4(),
+      assetId: z.uuidv4().optional(),
+      type: reactionType,
+      comment: z.string().optional(),
+    })
+    .refine((data) => data.type !== "comment" || (data.comment && data.comment.trim() !== ""), {
+      error: "Comment is required when type is COMMENT",
+      path: ["comment"],
+    })
+    .refine((data) => data.type === "comment" || !data.comment, {
+      error: "Comment must not be provided when type is not COMMENT",
+      path: ["comment"],
+    }),
   timeBuckets: timeBucketQuery,
   timeBucket: timeBucketQuery.extend({ timeBucket: z.string() }),
   assetMedia: z.object({ size: specEnum("AssetMediaSize").optional(), edited: stringToBool.default(false).optional() }),
@@ -162,6 +230,57 @@ export const schemas = {
   apiKeyCreate: z.object({ name: z.string().optional(), permissions: z.array(permission).min(1) }),
   apiKeyUpdate: z.object({ name: z.string().optional(), permissions: z.array(permission).min(1).optional() }),
   uuidParam: z.object({ id: z.uuidv4() }),
+  sharedLinkSearch: z.object({ albumId: z.uuidv4().optional(), id: z.uuidv4().optional() }),
+  sharedLinkCreate: z
+    .object({
+      type: specEnum("SharedLinkType"),
+      assetIds: z.array(z.uuidv4()).optional(),
+      albumId: z.uuidv4().optional(),
+      description: z.string().nullable().optional(),
+      password: z.string().nullable().optional(),
+      slug: z.string().nullable().optional(),
+      expiresAt: isoDatetime.nullable().default(null).optional(),
+      allowUpload: z.boolean().optional(),
+      allowDownload: z.boolean().default(true).optional(),
+      showMetadata: z.boolean().default(true).optional(),
+      spaceId: z.uuidv4().optional(),
+    })
+    .superRefine(({ type, albumId, assetIds }, ctx) => {
+      if (type === "ALBUM") {
+        if (!albumId) ctx.addIssue("albumId is required for type ALBUM");
+        if (assetIds && assetIds.length > 0) ctx.addIssue("assetIds can only be used with type INDIVIDUAL");
+      } else if (type === "INDIVIDUAL") {
+        if (!assetIds || assetIds.length === 0) ctx.addIssue("assetIds are required for type INDIVIDUAL");
+        if (albumId) ctx.addIssue("albumId can only be used with type ALBUM");
+      }
+    }),
+  sharedLinkEdit: z.object({
+    description: z.string().nullable().optional(),
+    password: z.string().nullable().optional(),
+    slug: z.string().nullable().optional(),
+    expiresAt: isoDatetime.nullish(),
+    allowUpload: z.boolean().optional(),
+    allowDownload: z.boolean().optional(),
+    showMetadata: z.boolean().optional(),
+  }),
+  sharedLinkLogin: z.object({ password: z.string() }),
+  assetIds: z.object({ assetIds: z.array(z.uuidv4()) }),
+  downloadInfo: z.object({
+    assetIds: z.array(z.uuidv4()).optional(),
+    albumId: z.uuidv4().optional(),
+    userId: z.uuidv4().optional(),
+    spaceId: z.uuidv4().optional(),
+    archiveSize: z.int().min(1).optional(),
+  }),
+  downloadArchive: z.object({
+    assetIds: z.preprocess((v) => (typeof v === "string" ? v.split(",") : v), z.array(z.uuidv4())).nonoptional(),
+    edited: z.preprocess((v) => (v === "true" ? true : v === "false" ? false : v), z.boolean()).optional(),
+    archiveName: z.string().optional(),
+  }),
+  assetDownloadOriginal: z.object({
+    edited: stringToBool.default(false).optional(),
+    download: stringToBool.default(false).optional(),
+  }),
 };
 
 // the exact body gallery sends when `input` fails `schema`.

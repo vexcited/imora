@@ -160,12 +160,17 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
     const thumbHeight = ratio >= 1 ? 250 : Math.round(250 / ratio);
     writeFileSync(thumbPath, png(thumbWidth, thumbHeight, from, to), { mode: 0o644 });
     writeFileSync(previewPath, png(thumbWidth * 2, thumbHeight * 2, from, to), { mode: 0o644 });
+    // originals are small but distinct, some share a file name to exercise archive renaming.
+    const fileName = i % 13 === 5 ? `IMG_SAME.${name.split(".")[1]}` : name;
+    const originalPath = join(mediaDir, `${id}-original.${name.split(".")[1]}`);
+    const original = png(thumbWidth, thumbHeight, to, from);
+    writeFileSync(originalPath, original, { mode: 0o644 });
 
     assets.push({
       id,
       ownerId,
       type: isVideo ? "VIDEO" : "IMAGE",
-      originalPath: join(mediaDir, name),
+      originalPath,
       fileCreatedAt: taken,
       fileModifiedAt: taken,
       localDateTime: local,
@@ -173,7 +178,7 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
       duration: isVideo ? 1000 + Math.floor(next() * 59_000) : null,
       checksum: Buffer.from(id.replaceAll("-", ""), "hex"),
       checksumAlgorithm: "sha1",
-      originalFileName: name,
+      originalFileName: fileName,
       thumbhash: next() < 0.9 ? thumbhash(from, to, ratio) : null,
       deletedAt: trashed ? new Date(taken.getTime() + 86_400_000) : null,
       status: trashed ? "trashed" : "active",
@@ -199,6 +204,7 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
       rating: next() < 0.3 ? 1 + Math.floor(next() * 5) : null,
       description: next() < 0.1 ? pick(["Café au lait", "Sunset over the bay", "100% fun_times"]) : "",
       projectionType: next() < 0.03 ? "EQUIRECTANGULAR" : null,
+      fileSizeInByte: i % 11 === 3 ? null : original.length,
     });
     files.push({ assetId: id, type: "thumbnail", path: thumbPath }, { assetId: id, type: "preview", path: previewPath });
   }

@@ -35,6 +35,10 @@ const isoDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})
 const jwt = /eyJ[\w-]+\.[\w-]+\.[\w-]+/g;
 const random = /(?<![\w/+-])[A-Za-z0-9+/_-]{32,}={0,2}(?![\w/+-])/g;
 
+// keeps how a timestamp is written, javascript `toISOString` or postgres json, not its value.
+const dateShape = (value: string) =>
+  /\.\d{3}Z$/.test(value) ? "<date>" : value.endsWith("Z") ? "<date without ms>" : "<date with offset>";
+
 class Normalizer {
   ids = new Map<string, string>();
 
@@ -51,7 +55,7 @@ class Normalizer {
 
   value(value: unknown): unknown {
     if (value instanceof Date) return "<date>";
-    if (typeof value === "string") return isoDate.test(value) ? "<date>" : this.text(value);
+    if (typeof value === "string") return isoDate.test(value) ? dateShape(value) : this.text(value);
     if (Array.isArray(value)) return value.map((item) => this.value(item));
     if (value instanceof Uint8Array) return `<bytes ${value.length}>`;
     if (value && typeof value === "object") {
@@ -82,7 +86,27 @@ class Run {
   }
 }
 
-const HEADERS = ["content-type", "location", "cache-control", "content-disposition", "etag"];
+const HEADERS = ["content-type", "location", "cache-control", "content-disposition", "etag", "content-range"];
+
+// the entries of a zip from its central directory, archive bytes carry timestamps.
+function zipEntries(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) return { zip: "unreadable", length: bytes.length };
+  const count = view.getUint16(end + 10, true);
+  let offset = view.getUint32(end + 16, true);
+  const entries = [];
+  for (let i = 0; i < count; i++) {
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const name = new TextDecoder().decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+    entries.push({ name, crc: view.getUint32(offset + 16, true), size: view.getUint32(offset + 24, true), method: view.getUint16(offset + 10, true) });
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return { zip: entries };
+}
 
 type Response = { status: number; data: any; text: string; headers: Headers };
 
@@ -149,13 +173,17 @@ class Client {
     const isText = /json|text|html/.test(response.headers.get("content-type") ?? "");
     this.run.record(`${this.role} ${method} ${path}`, {
       status: response.status,
-      body: isText ? data : `<${bytes.length} bytes ${Bun.hash(bytes).toString(16)}>`,
+      body: isText ? data : bytes[0] === 0x50 && bytes[1] === 0x4b ? zipEntries(bytes) : `<${bytes.length} bytes ${Bun.hash(bytes).toString(16)}>`,
       headers: Object.fromEntries(
         HEADERS.map((name) => [name, response.headers.get(name)]).filter(([name, value]) => value !== null && name !== "etag"),
       ),
       // etags hash the raw body, so they only compare when nothing in it is random.
       ...(response.headers.get("etag") ? { etag: new Normalizer().text(text) === text && !/\d{4}-\d{2}-\d{2}T/.test(text) ? response.headers.get("etag") : "<etag>" } : {}),
-      cookies: setCookies.map((cookie) => cookie.replace(/Expires=[^;]+/, "Expires=<date>")),
+      cookies: setCookies.map((cookie) => {
+        const [pair, ...rest] = cookie.replace(/Expires=[^;]+/, "Expires=<date>").split(";");
+        const [key, value] = pair.split(/=(.*)/s);
+        return [`${key}=${decodeURIComponent(value ?? "")}`, ...rest].join(";");
+      }),
     });
 
     return { status: response.status, data, text, headers: response.headers };
@@ -1004,6 +1032,384 @@ flow("asset thumbnails", async ({ login, client, ids }) => {
   const { data } = await admin.post("/api-keys", { name: "reader", permissions: ["asset.read"] });
   await client("other").apiKey(data.secret).get(`/assets/${rows[1].id}/thumbnail`);
   await client().get(`/assets/${rows[1].id}/thumbnail`);
+});
+
+// gallery writes notifications from its job worker, a moment after the request.
+const notificationRows = async () => {
+  await Bun.sleep(1500);
+  return sql`select "userId", type, level, title, description, data from notification order by "createdAt", title`;
+};
+const albumRows = () =>
+  sql`select a."albumName", a.description, a."albumThumbnailAssetId", a."isActivityEnabled", a."order", a."deletedAt",
+        (select json_agg(json_build_object('user', u."userId", 'role', u.role) order by u."userId") from album_user u where u."albumId" = a.id) as users,
+        (select count(*) from album_asset aa where aa."albumId" = a.id)::int as assets
+      from album a order by a."albumName", a."createdAt"`;
+
+flow("album lists", async ({ login, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  for (const query of ["", "?isOwned=true", "?isOwned=false", "?isShared=true", "?isShared=false", "?isOwned=true&isShared=false", `?id=${ids.fixtureAlbum}`, "?name=parity", "?name=nope", `?assetId=${ids.admin}`, "?isOwned=yes&id=x&assetId=y"]) {
+    await admin.get(`/albums${query}`);
+    await user.get(`/albums${query}`);
+  }
+  const [{ id: asset }] = await sql`select "assetId" as id from album_asset where "albumId" = ${ids.fixtureAlbum} limit 1`;
+  await admin.swap().get(`/albums?assetId=${asset}`);
+  await user.swap().get(`/albums?assetId=${asset}`);
+  await admin.get("/albums/statistics");
+  await user.get("/albums/statistics");
+  await admin.swap().get("/albums/names");
+  await user.swap().get("/albums/names");
+  await admin.get(`/albums/${ids.fixtureAlbum}`);
+  await user.get(`/albums/${ids.fixtureAlbum}`);
+  await user.swap().get(`/albums/${ids.album}`);
+  await admin.get("/albums/nope");
+  await admin.get("/albums/00000000-0000-4000-8000-000000000000");
+  await admin.swap().get(`/albums/${ids.fixtureAlbum}/map-markers`);
+  await user.get(`/albums/${ids.fixtureAlbum}/map-markers`);
+  await user.get(`/albums/${ids.album}/map-markers`);
+  await admin.get("/users");
+  await user.swap().get("/users");
+});
+
+flow("album create", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const mine = await sql`select id from asset where "ownerId" = ${ids.admin} order by id limit 6`;
+  const [{ id: locked }] = await sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'locked' limit 1`;
+  const theirs = await sql`select id from asset where "ownerId" = ${ids.user} order by id limit 2`;
+  await admin.post("/albums", {});
+  await other.post("/albums", { albumName: 5, description: 5, albumUsers: [{ userId: "x", role: "boss" }, "nope"], assetIds: ["x"] });
+  await admin.post("/albums", { albumName: "Empty" });
+  await other.post("/albums", { albumName: "Described", description: "hello" });
+  await admin.post("/albums", { albumName: "Blank", description: "" });
+  await other.post("/albums", { albumName: "Null", description: null });
+  await admin.post("/albums", {
+    albumName: "Full",
+    albumUsers: [{ userId: ids.user, role: "viewer" }, { userId: ids.admin, role: "editor" }],
+    assetIds: [...mine.map((a: { id: string }) => a.id), locked, ...theirs.map((a: { id: string }) => a.id), mine[0].id],
+  });
+  await other.post("/albums", { albumName: "Nobody", albumUsers: [{ userId: "00000000-0000-4000-8000-000000000000", role: "editor" }] });
+  await admin.post("/albums", { albumName: "Twice", albumUsers: [{ userId: ids.user, role: "editor" }, { userId: ids.user, role: "viewer" }] });
+  await admin.post("/albums", { albumName: "Form" }, { "content-type": "application/x-www-form-urlencoded" });
+  const user = await login(users.user, "password", "other");
+  await user.post("/albums", { albumName: "Partner", assetIds: mine.map((a: { id: string }) => a.id) });
+  await db("albums", albumRows());
+  await db("notifications", notificationRows());
+});
+
+flow("album update and delete", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const album = ids.fixtureAlbum;
+  const [{ id: inAlbum }] = await sql`select "assetId" as id from album_asset where "albumId" = ${album} order by "assetId" limit 1`;
+  const [{ id: notInAlbum }] = await sql`select id from asset where id not in (select "assetId" from album_asset) order by id limit 1`;
+  await admin.patch(`/albums/${album}`, { albumName: 5, createdAt: "2024-01-01", order: "up", isActivityEnabled: "yes" });
+  await admin.swap().patch(`/albums/${album}`, { createdAt: "2024-01-01T00:00:00" });
+  await admin.patch(`/albums/${album}`, { albumName: "Renamed", description: "About", createdAt: "2020-02-29T12:00:00+02:00", order: "asc" });
+  await admin.swap().patch(`/albums/${album}`, { description: "" });
+  await admin.patch(`/albums/${album}`, { description: null, isActivityEnabled: false });
+  await admin.patch(`/albums/${album}`, { albumThumbnailAssetId: notInAlbum });
+  await admin.swap().patch(`/albums/${album}`, { albumThumbnailAssetId: inAlbum });
+  await admin.patch(`/albums/${album}`, {});
+  await user.patch(`/albums/${album}`, { albumName: "Viewer" });
+  await user.swap().delete(`/albums/${album}`);
+  await admin.patch("/albums/nope", {});
+  await db("albums", albumRows());
+  await admin.delete(`/albums/${ids.album}`);
+  await admin.swap().get(`/albums/${ids.album}`);
+  await admin.delete(`/albums/${ids.album}`);
+  await db("albums", albumRows());
+});
+
+flow("album assets", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const album = ids.fixtureAlbum;
+  const inAlbum = (await sql`select "assetId" as id from album_asset where "albumId" = ${album} order by "assetId" limit 2`).map((r: { id: string }) => r.id);
+  const mine = (await sql`select id from asset where "ownerId" = ${ids.admin} and id not in (select "assetId" from album_asset) and visibility = 'timeline' order by id limit 3`).map((r: { id: string }) => r.id);
+  const theirs = (await sql`select id from asset where "ownerId" = ${ids.user} and id not in (select "assetId" from album_asset) order by id limit 2`).map((r: { id: string }) => r.id);
+  await admin.put(`/albums/${album}/assets`, { ids: "x" });
+  await admin.swap().put(`/albums/${album}/assets`, { ids: ["x", 5] });
+  await admin.put(`/albums/${album}/assets`, { ids: [...inAlbum, ...mine, ...theirs, mine[0], "00000000-0000-4000-8000-000000000000"] });
+  await user.put(`/albums/${album}/assets`, { ids: theirs });
+  await admin.swap().put("/albums/00000000-0000-4000-8000-000000000000/assets", { ids: mine });
+  await admin.put(`/albums/${ids.album}/assets`, { ids: [] });
+  await db("albums", albumRows());
+
+  await admin.put("/albums/assets", { albumIds: "x", assetIds: [5] });
+  await admin.swap().put("/albums/assets", { albumIds: [album, ids.album], assetIds: [...mine, ...theirs] });
+  await admin.put("/albums/assets", { albumIds: [album, ids.album], assetIds: mine });
+  await user.put("/albums/assets", { albumIds: [album], assetIds: theirs });
+  await user.swap().put("/albums/assets", { albumIds: [ids.album], assetIds: theirs });
+  await db("albums", albumRows());
+
+  await admin.delete(`/albums/${album}/assets`, { ids: "x" });
+  await admin.swap().delete("/albums/nope/assets", { ids: ["y"] });
+  await user.delete(`/albums/${album}/assets`, { ids: inAlbum });
+  await admin.delete(`/albums/${album}/assets`, { ids: [...inAlbum, mine[1], theirs[0], "00000000-0000-4000-8000-000000000000"] });
+  await admin.swap().get(`/albums/${album}`);
+  await db("albums", albumRows());
+});
+
+flow("album users", async ({ login, ids, db, client }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const album = ids.album;
+  await admin.put(`/albums/${album}/users`, { albumUsers: [] });
+  await admin.swap().put(`/albums/${album}/users`, { albumUsers: [{ userId: "x" }, 5] });
+  await admin.put(`/albums/${album}/users`, { albumUsers: [{ userId: ids.user, role: "owner" }] });
+  await admin.put(`/albums/${album}/users`, { albumUsers: [{ userId: "00000000-0000-4000-8000-000000000000" }] });
+  await admin.swap().put(`/albums/${album}/users`, { albumUsers: [{ userId: ids.user }] });
+  await admin.put(`/albums/${album}/users`, { albumUsers: [{ userId: ids.user, role: "viewer" }, { userId: ids.admin }] });
+  await user.get(`/albums/${album}`);
+  await user.put(`/albums/${album}/users`, { albumUsers: [{ userId: ids.fresh }] });
+  await admin.put(`/albums/${album}/user/${ids.user}`, { role: "boss" });
+  await admin.put(`/albums/${album}/user/nope`, { role: "viewer" });
+  await admin.swap().put(`/albums/${album}/user/${ids.user}`, { role: "viewer" });
+  await admin.put(`/albums/${album}/user/${ids.admin}`, { role: "viewer" });
+  await admin.put(`/albums/${album}/user/me`, { role: "viewer" });
+  await user.put(`/albums/${album}/user/${ids.user}`, { role: "editor" });
+  await admin.put(`/albums/${album}/user/${ids.fresh}`, { role: "editor" });
+  await db("albums", albumRows());
+  await user.put(`/albums/${album}/users`, { albumUsers: [{ userId: ids.fresh, role: "viewer" }] });
+  await admin.delete(`/albums/${album}/user/${ids.admin}`);
+  await admin.swap().delete(`/albums/${album}/user/00000000-0000-4000-8000-000000000000`);
+  await user.delete(`/albums/${album}/user/${ids.fresh}`);
+  const fresh = await login(users.fresh);
+  await fresh.get(`/albums/${album}`);
+  await fresh.swap().delete(`/albums/${album}/user/me`);
+  await fresh.get(`/albums/${album}`);
+  await admin.delete(`/albums/${album}/user/${ids.user}`);
+  await user.get(`/albums/${album}`);
+  await admin.delete(`/albums/${album}/user/x`);
+  await db("albums", albumRows());
+  await db("notifications", notificationRows());
+  await client().get(`/albums/${album}`);
+});
+
+flow("album activities", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const album = ids.fixtureAlbum;
+  const [{ id: asset }] = await sql`select "assetId" as id from album_asset where "albumId" = ${album} order by "assetId" limit 1`;
+  await admin.post("/activities", {});
+  await admin.swap().post("/activities", { albumId: album, type: "comment" });
+  await admin.post("/activities", { albumId: album, type: "like", comment: "hi" });
+  await admin.post("/activities", { albumId: "x", type: "comment", comment: "  " });
+  await admin.post("/activities", { albumId: album, type: "comment", comment: 5 });
+  const comment = await admin.post("/activities", { albumId: album, type: "comment", comment: "First!" });
+  await user.post("/activities", { albumId: album, type: "comment", comment: "Nice", assetId: asset });
+  await admin.swap().post("/activities", { albumId: album, type: "like" });
+  await admin.post("/activities", { albumId: album, type: "like" });
+  const like = await user.post("/activities", { albumId: album, type: "like", assetId: asset });
+  await user.swap().post("/activities", { albumId: album, type: "like", assetId: asset });
+  await user.post("/activities", { albumId: ids.album, type: "like" });
+  for (const query of ["", "&type=like", "&type=comment", "&level=album", "&level=asset", `&assetId=${asset}`, `&userId=${ids.user}`, "&type=love"]) {
+    await admin.get(`/activities?albumId=${album}${query}`);
+    await user.swap().get(`/activities?albumId=${album}${query}`);
+  }
+  await admin.get("/activities");
+  await admin.get(`/activities/statistics?albumId=${album}`);
+  await user.swap().get(`/activities/statistics?albumId=${album}&assetId=${asset}`);
+  await user.get(`/activities/statistics?albumId=${ids.album}`);
+  await user.delete(`/activities/${comment.data.id}`);
+  await admin.swap().delete(`/activities/${like.data.id}`);
+  await admin.delete("/activities/nope");
+  await admin.patch(`/albums/${album}`, { isActivityEnabled: false });
+  await user.post("/activities", { albumId: album, type: "comment", comment: "Closed" });
+  await db("activities", sql`select "userId", "assetId", comment, "isLiked" from activity order by "createdAt"`);
+});
+
+const linkRows = () =>
+  sql`select l.type, l.description, l.password, l."userId", l."albumId", l."allowUpload", l."allowDownload", l."showExif", l.slug,
+        l."expiresAt" is not null as expires, length(l.key) as "keyLength",
+        (select json_agg(a."assetId" order by a."assetId") from shared_link_asset a where a."sharedLinkId" = l.id) as assets
+      from shared_link l order by l.slug nulls last, l.description nulls last, l.type`;
+
+const assetsOf = async (query: Promise<{ id: string }[]>) => (await query).map((row) => row.id);
+
+flow("shared link management", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'timeline' and "deletedAt" is null order by id limit 4`);
+  const [locked] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'locked' order by id limit 1`);
+  const [partner] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and visibility = 'timeline' and "deletedAt" is null order by id limit 1`);
+  const zero = "00000000-0000-4000-8000-000000000000";
+
+  await admin.post("/shared-links", {});
+  await other.post("/shared-links", { type: "ALBUM" });
+  await admin.post("/shared-links", { type: "ALBUM", assetIds: ["x"], albumId: "y" });
+  await other.post("/shared-links", { type: "INDIVIDUAL", albumId: ids.fixtureAlbum, description: 5, expiresAt: "2024-01-01" });
+  await admin.post("/shared-links", { type: "INDIVIDUAL", assetIds: [], allowDownload: "yes", spaceId: zero });
+  await admin.post("/shared-links", { type: "ALBUM", albumId: zero });
+  await other.post("/shared-links", { type: "INDIVIDUAL", assetIds: [mine[0], locked] });
+  await admin.post("/shared-links", { type: "INDIVIDUAL", assetIds: [zero] });
+  await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, spaceId: zero });
+  const album = await admin.post("/shared-links", {
+    type: "ALBUM",
+    albumId: ids.fixtureAlbum,
+    description: "Holidays",
+    slug: "holidays",
+    expiresAt: "2099-01-01T12:30:00.123456+02:00",
+  });
+  await other.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, slug: "holidays" });
+  await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, description: "", password: "", slug: "", showMetadata: false, allowUpload: false });
+  const single = await other.post("/shared-links", { type: "INDIVIDUAL", assetIds: [mine[0], partner], password: "secret", allowDownload: false });
+  await admin.post("/shared-links", { type: "INDIVIDUAL", assetIds: [mine[1], mine[1]] });
+
+  for (const query of ["", `?albumId=${ids.fixtureAlbum}`, `?id=${single.data.id}`, "?albumId=x", `?albumId=${zero}`]) {
+    await admin.get(`/shared-links${query}`);
+    await other.get(`/shared-links${query}`);
+  }
+  await admin.get(`/shared-links/${album.data.id}`);
+  await other.get(`/shared-links/${single.data.id}`);
+  await admin.get("/shared-links/nope");
+  await admin.get(`/shared-links/${zero}`);
+  const user = await login(users.user, "password", "other");
+  await user.get(`/shared-links/${album.data.id}`);
+  await user.get("/shared-links");
+
+  await admin.patch(`/shared-links/${album.data.id}`, { expiresAt: "x", slug: 1 });
+  await other.patch(`/shared-links/${album.data.id}`, { description: null, password: "pw" });
+  await admin.patch(`/shared-links/${album.data.id}`, { slug: "holidays", expiresAt: null, showMetadata: false, allowUpload: true });
+  await admin.patch(`/shared-links/${single.data.id}`, { slug: "holidays" });
+  await other.patch(`/shared-links/${single.data.id}`, { description: "", password: null, expiresAt: "2030-05-05T05:05Z" });
+  await user.patch(`/shared-links/${album.data.id}`, {});
+  await db("links", linkRows());
+
+  await admin.put(`/shared-links/${album.data.id}/assets`, { assetIds: [mine[2]] });
+  await admin.put(`/shared-links/${single.data.id}/assets`, { assetIds: "x" });
+  await other.put(`/shared-links/${single.data.id}/assets`, { assetIds: [mine[0], mine[2], locked, partner, zero, mine[3]] });
+  await admin.put(`/shared-links/${single.data.id}/assets`, { assetIds: [] });
+  await admin.get(`/shared-links/${single.data.id}`);
+  await other.delete(`/shared-links/${single.data.id}/assets`, { assetIds: [mine[2], zero, mine[2]] });
+  await admin.delete(`/shared-links/${single.data.id}/assets`, { assetIds: [] });
+  await admin.delete(`/shared-links/${album.data.id}/assets`, { assetIds: [mine[0]] });
+  await db("links", linkRows());
+
+  await user.delete(`/shared-links/${album.data.id}`);
+  await other.delete(`/shared-links/${album.data.id}`);
+  await admin.delete(`/shared-links/${album.data.id}`);
+  await admin.delete("/shared-links/nope");
+  await db("links", linkRows());
+});
+
+flow("shared link visitors", async ({ login, ids, client }) => {
+  const admin = await login(users.admin);
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'timeline' and "deletedAt" is null and id in (select "assetId" from asset_file) order by id limit 3`);
+  const [inAlbum] = await assetsOf(sql`select a.id from asset a join album_asset aa on aa."assetId" = a.id where aa."albumId" = ${ids.fixtureAlbum} and a.visibility = 'timeline' and a."deletedAt" is null order by a.id limit 1`);
+  const [outside] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and id not in (select "assetId" from album_asset) and visibility = 'timeline' order by id limit 1`);
+  const open = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, slug: "visit-open" });
+  const hidden = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, showMetadata: false });
+  const locked = await admin.post("/shared-links", { type: "INDIVIDUAL", assetIds: mine, password: "secret" });
+  const expired = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, expiresAt: "2099-01-01T00:00:00Z" });
+  await sql`update shared_link set "expiresAt" = now() - interval '1 hour' where id = ${expired.data.id}`;
+
+  const visitor = client();
+  const key = (link: { data: { key: string } }) => `key=${link.data.key}`;
+  await visitor.get(`/shared-links/me?${key(open)}`);
+  await visitor.swap().get("/shared-links/me", { "x-immich-share-slug": "visit-open" });
+  await visitor.get("/shared-links/me?slug=nope");
+  await visitor.get(`/shared-links/me?${key(expired)}`);
+  await visitor.get("/shared-links/me?key=AAAA");
+  await visitor.get("/shared-links/me");
+  await admin.get("/shared-links/me");
+  await visitor.get(`/users/me?${key(open)}`);
+  await visitor.get(`/albums?${key(open)}`);
+  await visitor.post(`/shared-links/login?${key(open)}`, { password: "x" });
+  await visitor.get(`/shared-links/me?${key(hidden)}`);
+
+  await visitor.get(`/shared-links/me?${key(locked)}`);
+  await visitor.post(`/shared-links/login?${key(locked)}`, {});
+  await visitor.post(`/shared-links/login?${key(locked)}`, { password: "wrong" });
+  await visitor.post(`/shared-links/login?${key(locked)}`, { password: "secret" });
+  await visitor.swap().get(`/shared-links/me?${key(locked)}`);
+  await visitor.swap().post(`/shared-links/login?${key(locked)}`, { password: "secret" });
+  await visitor.get(`/shared-links/me?${key(locked)}`);
+
+  for (const link of [open, hidden]) {
+    await visitor.get(`/albums/${ids.fixtureAlbum}?${key(link)}`);
+    await visitor.swap().get(`/albums/${ids.album}?${key(link)}`);
+    await visitor.get(`/albums/${ids.fixtureAlbum}/map-markers?${key(link)}`);
+    await visitor.get(`/timeline/buckets?albumId=${ids.fixtureAlbum}&${key(link)}`);
+    const buckets = await visitor.swap().get(`/timeline/buckets?albumId=${ids.fixtureAlbum}&withCoordinates=true&${key(link)}`);
+    const first = buckets.data?.[0]?.timeBucket;
+    if (first) await visitor.get(`/timeline/bucket?albumId=${ids.fixtureAlbum}&timeBucket=${first}&withCoordinates=true&${key(link)}`);
+    await visitor.get(`/timeline/buckets?${key(link)}`);
+    await visitor.get(`/assets/${inAlbum}/thumbnail?${key(link)}`);
+    await visitor.swap().get(`/assets/${outside}/thumbnail?${key(link)}`);
+    await visitor.get(`/assets/${inAlbum}/thumbnail?size=preview&${key(link)}`);
+    await visitor.get(`/assets/${inAlbum}/original?${key(link)}`);
+  }
+  await visitor.get(`/assets/${mine[0]}/thumbnail?${key(locked)}`);
+  await visitor.get(`/assets/${inAlbum}/thumbnail?${key(locked)}`);
+  await visitor.get(`/timeline/buckets?${key(locked)}`);
+});
+
+flow("downloads", async ({ login, ids, client }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'timeline' and "deletedAt" is null order by id limit 5`);
+  const [live] = await assetsOf(sql`select id from asset where "livePhotoVideoId" is not null limit 1`);
+  const [locked] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'locked' limit 1`);
+  const [partner] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and visibility = 'timeline' and "deletedAt" is null order by id limit 1`);
+  const zero = "00000000-0000-4000-8000-000000000000";
+
+  await admin.post("/download/info", {});
+  await other.post("/download/info", { archiveSize: 0, assetIds: "x" });
+  await admin.post("/download/info", { archiveSize: 1.5, albumId: "y" });
+  await admin.post("/download/info", { assetIds: [] });
+  await other.post("/download/info", { assetIds: [...mine, live] });
+  await admin.post("/download/info", { assetIds: [...mine, live], archiveSize: 900 });
+  await admin.post("/download/info", { assetIds: [locked] });
+  await admin.post("/download/info", { assetIds: [partner, zero] });
+  await admin.post("/download/info", { assetIds: [partner] });
+  await other.post("/download/info", { albumId: ids.fixtureAlbum });
+  await admin.post("/download/info", { albumId: ids.fixtureAlbum, archiveSize: 20000 });
+  await user.post("/download/info", { albumId: ids.fixtureAlbum });
+  await user.post("/download/info", { albumId: ids.album });
+  await admin.post("/download/info", { userId: ids.admin, archiveSize: 50000 });
+  await other.post("/download/info", { userId: ids.user });
+  await admin.post("/download/info", { spaceId: zero });
+
+  await admin.post("/download/archive", {});
+  await other.post("/download/archive", { assetIds: "a,b", edited: "yes" });
+  await admin.post("/download/archive", { assetIds: [...mine, live], archiveName: "photos" });
+  await other.post("/download/archive", { assetIds: [mine[0], mine[0]] });
+  const same = await assetsOf(sql`select id from asset where "originalFileName" like 'IMG_SAME.%' and "ownerId" = ${ids.admin} and "deletedAt" is null order by id limit 4`);
+  await admin.post("/download/archive", { assetIds: same, edited: true, archiveName: "même nom (1)" });
+  await other.post("/download/archive", `assetIds=${mine.slice(0, 3).join(",")}&archiveName=form&edited=true`, { "content-type": "application/x-www-form-urlencoded" });
+  await admin.post("/download/archive", { assetIds: [partner] });
+  await admin.post("/download/archive", { assetIds: [locked] });
+  await admin.post("/download/archive", { assetIds: [] });
+
+  await admin.get(`/assets/${mine[0]}/original`);
+  await other.get(`/assets/${mine[0]}/original?download=true`);
+  await admin.get(`/assets/${mine[1]}/original?edited=true&download=false`);
+  await admin.get(`/assets/${mine[1]}/original?download=yes`);
+  await other.get(`/assets/${mine[1]}/original`, { range: "bytes=0-9" });
+  await admin.get(`/assets/${partner}/original`);
+  await admin.get(`/assets/${locked}/original`);
+  await user.get(`/assets/${mine[0]}/original`);
+  await admin.get("/assets/nope/original");
+
+  const link = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum });
+  const blocked = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, allowDownload: false });
+  const visitor = client();
+  await visitor.post(`/download/info?key=${link.data.key}`, { albumId: ids.fixtureAlbum, archiveSize: 30000 });
+  await visitor.swap().post(`/download/info?key=${blocked.data.key}`, { albumId: ids.fixtureAlbum });
+  await visitor.post(`/download/info?key=${link.data.key}`, { albumId: ids.album });
+  await visitor.post(`/download/info?key=${link.data.key}`, { userId: ids.admin });
+  const info = await visitor.post(`/download/info?key=${link.data.key}`, { albumId: ids.fixtureAlbum });
+  const archive = info.data?.archives?.[0]?.assetIds ?? [];
+  await visitor.swap().post(`/download/archive?key=${link.data.key}`, { assetIds: archive.slice(0, 6), archiveName: "shared" });
+  await visitor.post(`/download/archive?key=${blocked.data.key}`, { assetIds: archive.slice(0, 2) });
+  await visitor.post(`/download/archive?key=${link.data.key}`, { assetIds: [mine.find((id: string) => !archive.includes(id))] });
+
+  await sql`insert into user_metadata ("userId", key, value) values (${ids.admin}, 'preferences', ${{ download: { includeEmbeddedVideos: true } }})
+    on conflict ("userId", key) do update set value = excluded.value`;
+  await admin.post("/download/info", { assetIds: [live] });
 });
 
 // runner.

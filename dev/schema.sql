@@ -1397,3 +1397,89 @@ ALTER TABLE ONLY public.tag
 
 ALTER TABLE ONLY public.tag
     ADD CONSTRAINT "tag_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+-- activity and notifications, used by albums.
+CREATE TABLE public.activity (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "albumId" uuid NOT NULL,
+    "userId" uuid NOT NULL,
+    "assetId" uuid,
+    comment text,
+    "isLiked" boolean DEFAULT false NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    CONSTRAINT activity_like_check CHECK ((((comment IS NULL) AND ("isLiked" = true)) OR ((comment IS NOT NULL) AND ("isLiked" = false))))
+);
+
+CREATE TABLE public.notification (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "deletedAt" timestamp with time zone,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "userId" uuid,
+    level character varying DEFAULT 'info'::character varying NOT NULL,
+    type character varying DEFAULT 'info'::character varying NOT NULL,
+    data jsonb,
+    title character varying NOT NULL,
+    description text,
+    "readAt" timestamp with time zone
+);
+
+ALTER TABLE ONLY public.activity
+    ADD CONSTRAINT activity_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.notification
+    ADD CONSTRAINT notification_pkey PRIMARY KEY (id);
+
+CREATE INDEX "activity_albumId_assetId_idx" ON public.activity USING btree ("albumId", "assetId");
+
+CREATE INDEX "activity_albumId_idx" ON public.activity USING btree ("albumId");
+
+CREATE INDEX "activity_assetId_idx" ON public.activity USING btree ("assetId");
+
+CREATE UNIQUE INDEX activity_like_idx ON public.activity USING btree ("assetId", "userId", "albumId") WHERE ("isLiked" = true);
+
+CREATE INDEX "activity_updateId_idx" ON public.activity USING btree ("updateId");
+
+CREATE INDEX "activity_userId_idx" ON public.activity USING btree ("userId");
+
+CREATE INDEX "notification_updateId_idx" ON public.notification USING btree ("updateId");
+
+CREATE INDEX "notification_userId_idx" ON public.notification USING btree ("userId");
+
+ALTER TABLE ONLY public.activity
+    ADD CONSTRAINT "activity_albumId_assetId_fkey" FOREIGN KEY ("albumId", "assetId") REFERENCES public.album_asset("albumId", "assetId") ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.activity
+    ADD CONSTRAINT "activity_albumId_fkey" FOREIGN KEY ("albumId") REFERENCES public.album(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.activity
+    ADD CONSTRAINT "activity_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.activity
+    ADD CONSTRAINT "activity_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.notification
+    ADD CONSTRAINT "notification_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+-- shared_link_asset, the assets of individual shared links.
+
+CREATE TABLE public.shared_link_asset (
+    "assetId" uuid NOT NULL,
+    "sharedLinkId" uuid NOT NULL
+);
+
+ALTER TABLE ONLY public.shared_link_asset
+    ADD CONSTRAINT shared_link_asset_pkey PRIMARY KEY ("assetId", "sharedLinkId");
+
+CREATE INDEX "shared_link_asset_assetId_idx" ON public.shared_link_asset USING btree ("assetId");
+
+CREATE INDEX "shared_link_asset_sharedLinkId_idx" ON public.shared_link_asset USING btree ("sharedLinkId");
+
+ALTER TABLE ONLY public.shared_link_asset
+    ADD CONSTRAINT "shared_link_asset_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_link_asset
+    ADD CONSTRAINT "shared_link_asset_sharedLinkId_fkey" FOREIGN KEY ("sharedLinkId") REFERENCES public.shared_link(id) ON UPDATE CASCADE ON DELETE CASCADE;
