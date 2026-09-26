@@ -2,11 +2,14 @@
 // the database is mutated, run `dev/db.sh reset` first.
 // usage: bun dev/e2e.ts [server url] [mock oidc url]
 
+import { checkResponse, schemas, validationBody } from "./contract";
+
 const base = process.argv[2] ?? "http://localhost:2284";
 const oidc = process.argv[3] ?? "http://localhost:9999";
 const web = "http://localhost:5173";
 
 let failures = 0;
+const contractViolations = new Set<string>();
 function check(name: string, condition: unknown, detail?: unknown) {
   console.log(`${condition ? "ok  " : "FAIL"} ${name}${condition ? "" : ` ${JSON.stringify(detail)}`}`);
   if (!condition) failures++;
@@ -33,6 +36,8 @@ class Client {
       else this.cookies.delete(key);
     }
     const text = await response.text();
+    const violation = checkResponse(method, path, response.status, text);
+    if (violation) contractViolations.add(violation);
     let data: any = text;
     try {
       data = JSON.parse(text);
@@ -176,6 +181,10 @@ const admin = await passwordLogin("admin@imora.local");
   const created = await oauthLogin("new");
   check("oauth auto registers", created.status === 201 && created.data.isAdmin === false, created.data);
   check("new user named from profile", created.data.name === "New Person", created.data);
+  const picture = await created.client.get(`/users/${created.data.userId}/profile-image`);
+  check("oauth picture synced", picture.status === 200 && picture.response.headers.get("content-type") === "image/webp", picture.status);
+  const missing = await login.client.get(`/users/${login.data.userId}/profile-image`);
+  check("missing profile image", missing.status === 404, missing.data);
 
   const unlinked = await login.client.post("/oauth/unlink");
   check("oauth unlink", unlinked.status === 200 && unlinked.data.oauthId === "", unlinked.data);
@@ -225,6 +234,52 @@ const admin = await passwordLogin("admin@imora.local");
   check("password logout", logout.data.redirectUri === "/auth/login?autoLaunch=0", logout.data);
   check("cookies cleared", !first.client.cookies.has("immich_access_token"));
 }
+
+// validation errors, compared byte for byte with what gallery's zod schemas produce.
+{
+  const admin = await passwordLogin("admin@imora.local");
+  const c = admin.client;
+  const zero = "00000000-0000-4000-8000-000000000000";
+  const cases: [string, string, unknown, typeof schemas.login, unknown?][] = [
+    ["POST", "/auth/change-password", { password: 1, newPassword: "short" }, schemas.changePassword],
+    ["POST", "/auth/pin-code", { pinCode: "12" }, schemas.pinCodeSetup],
+    ["PUT", "/auth/pin-code", { pinCode: "abc", password: false }, schemas.pinCodeChange],
+    ["DELETE", "/auth/pin-code", { pinCode: 5 }, schemas.pinCodeReset],
+    ["POST", "/auth/session/unlock", { pinCode: "x" }, schemas.pinCodeReset],
+    ["POST", "/sessions", { duration: 0, deviceOS: 1 }, schemas.sessionCreate],
+    ["POST", "/sessions", { duration: 1.5 }, schemas.sessionCreate],
+    ["POST", "/sessions", { duration: 0.5 }, schemas.sessionCreate],
+    ["POST", "/sessions", { duration: 1e300 }, schemas.sessionCreate],
+    ["POST", "/sessions", { duration: -1e300 }, schemas.sessionCreate],
+    ["POST", "/sessions", { duration: "1", deviceType: [] }, schemas.sessionCreate],
+    ["PUT", "/sessions/nope", {}, schemas.uuidParam, { id: "nope" }],
+    ["DELETE", "/sessions/0000", undefined, schemas.uuidParam, { id: "0000" }],
+    ["PATCH", `/sessions/${zero}`, { isPendingSyncReset: "yes" }, schemas.sessionUpdate],
+    ["POST", "/api-keys", { permissions: [] }, schemas.apiKeyCreate],
+    ["POST", "/api-keys", { name: null, permissions: ["nope", 1, "all"] }, schemas.apiKeyCreate],
+    ["POST", "/api-keys", { permissions: "all" }, schemas.apiKeyCreate],
+    ["PUT", `/api-keys/${zero}`, { permissions: [] }, schemas.apiKeyUpdate],
+    ["GET", "/users/abc/profile-image", undefined, schemas.uuidParam, { id: "abc" }],
+    ["POST", "/oauth/authorize", { redirectUri: 5, codeChallenge: null }, schemas.oauthConfig],
+    ["POST", "/oauth/callback", { url: "", state: 1 }, schemas.oauthCallback],
+    ["POST", "/auth/login", { email: "Not An Email", password: "x" }, schemas.login],
+    ["POST", "/auth/login", { email: [] }, schemas.login],
+  ];
+
+  for (const [method, path, body, schema, input] of cases) {
+    const response = await c.call(method, path, body);
+    const expected = validationBody(schema, input ?? body);
+    check(`validation ${method} ${path} ${JSON.stringify(body)}`, response.status === 400 && JSON.stringify(response.data) === expected, {
+      expected,
+      actual: response.data,
+    });
+  }
+
+  const setup = await c.post("/auth/admin-sign-up", {});
+  check("admin setup unavailable before validation", setup.status === 400 && setup.data.message === "Admin setup is not available", setup.data);
+}
+
+for (const violation of contractViolations) check(`contract: ${violation}`, false);
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

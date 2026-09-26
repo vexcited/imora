@@ -1,0 +1,15 @@
+{
+  "name": "@imora/dev",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "oidc": "bun mock-oidc.ts",
+    "e2e": "bun e2e.ts",
+    "parity": "bun parity.ts"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "zod": "4.4.3"
+  }
+}

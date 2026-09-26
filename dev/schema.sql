@@ -546,3 +546,188 @@ ALTER TABLE ONLY public.user_metadata
 
 \unrestrict 6MUR5a6cCVra41otmn2D7LLlTUC1RuTFO27apFCDbo0D3d5qB3AX0fothpPSFgV
 
+
+-- album and shared_link, without foreign keys to tables imora does not mirror.
+--
+-- PostgreSQL database dump
+--
+
+\restrict Ncgs2cxrk1FP9hXGEZfU9Tr44zSd7ZOFYVDIEQq0pbZ2rl1imUy1XOa9VhTESrj
+
+-- Dumped from database version 16.15 (Debian 16.15-1.pgdg13+2)
+-- Dumped by pg_dump version 16.15 (Debian 16.15-1.pgdg13+2)
+
+
+
+
+--
+-- Name: album; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.album (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "albumName" character varying DEFAULT 'Untitled Album'::character varying NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "albumThumbnailAssetId" uuid,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    description text,
+    "deletedAt" timestamp with time zone,
+    "isActivityEnabled" boolean DEFAULT true NOT NULL,
+    "order" character varying DEFAULT 'desc'::character varying NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+
+--
+-- Name: COLUMN album."albumThumbnailAssetId"; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.album."albumThumbnailAssetId" IS 'Asset ID to be used as thumbnail';
+
+
+--
+-- Name: shared_link; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.shared_link (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    description character varying,
+    "userId" uuid NOT NULL,
+    key bytea NOT NULL,
+    type character varying NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "expiresAt" timestamp with time zone,
+    "allowUpload" boolean DEFAULT false NOT NULL,
+    "albumId" uuid,
+    "allowDownload" boolean DEFAULT true NOT NULL,
+    "showExif" boolean DEFAULT true NOT NULL,
+    password character varying,
+    slug character varying,
+    "spaceId" uuid
+);
+
+
+--
+-- Name: album album_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.album
+    ADD CONSTRAINT album_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: shared_link shared_link_key_uq; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.shared_link
+    ADD CONSTRAINT shared_link_key_uq UNIQUE (key);
+
+
+--
+-- Name: shared_link shared_link_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.shared_link
+    ADD CONSTRAINT shared_link_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: shared_link shared_link_slug_uq; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.shared_link
+    ADD CONSTRAINT shared_link_slug_uq UNIQUE (slug);
+
+
+--
+-- Name: album_albumThumbnailAssetId_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "album_albumThumbnailAssetId_idx" ON public.album USING btree ("albumThumbnailAssetId");
+
+
+--
+-- Name: album_updateId_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "album_updateId_idx" ON public.album USING btree ("updateId");
+
+
+--
+-- Name: shared_link_albumId_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "shared_link_albumId_idx" ON public.shared_link USING btree ("albumId");
+
+
+--
+-- Name: shared_link_key_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX shared_link_key_idx ON public.shared_link USING btree (key);
+
+
+--
+-- Name: shared_link_spaceId_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "shared_link_spaceId_idx" ON public.shared_link USING btree ("spaceId");
+
+
+--
+-- Name: shared_link_userId_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "shared_link_userId_idx" ON public.shared_link USING btree ("userId");
+
+
+--
+-- Name: album album_soft_delete_shared_space_album; Type: TRIGGER; Schema: public; Owner: -
+--
+
+
+
+
+--
+-- Name: album album_updatedAt; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER "album_updatedAt" BEFORE UPDATE ON public.album FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+
+--
+-- Name: album album_albumThumbnailAssetId_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+
+
+
+--
+-- Name: shared_link shared_link_albumId_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.shared_link
+    ADD CONSTRAINT "shared_link_albumId_fkey" FOREIGN KEY ("albumId") REFERENCES public.album(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+
+--
+-- Name: shared_link shared_link_spaceId_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+
+
+
+--
+-- Name: shared_link shared_link_userId_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.shared_link
+    ADD CONSTRAINT "shared_link_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict Ncgs2cxrk1FP9hXGEZfU9Tr44zSd7ZOFYVDIEQq0pbZ2rl1imUy1XOa9VhTESrj
+
