@@ -89,15 +89,21 @@ pub struct LogoutClaims {
     pub sid: Option<String>,
 }
 
+/// how long jose's `createRemoteJWKSet` trusts keys, and waits before refetching for an unknown key id.
+const JWKS_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(600);
+const JWKS_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub struct OAuthClient {
     http: reqwest::Client,
+    /// logout tokens are checked against keys gallery keeps per jwks address for the process lifetime.
+    logout_keys: std::sync::Mutex<std::collections::HashMap<String, (JwkSet, std::time::Instant)>>,
 }
 
 impl Default for OAuthClient {
     fn default() -> Self {
         // openid-client sends every request with `redirect: "manual"`.
         let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("http client");
-        Self { http }
+        Self { http, logout_keys: Default::default() }
     }
 }
 
@@ -243,6 +249,35 @@ impl OAuthClient {
 
     async fn jwks(&self, config: &OAuthConfig, uri: &str) -> Result<JwkSet, OAuthError> {
         self.get_json(config, uri).await
+    }
+
+    async fn fetch_logout_keys(&self, config: &OAuthConfig, uri: &str) -> Result<JwkSet, OAuthError> {
+        let jwks = self.jwks(config, uri).await?;
+        self.logout_keys.lock().unwrap().insert(uri.to_string(), (jwks.clone(), std::time::Instant::now()));
+        Ok(jwks)
+    }
+
+    /// the key for a logout token like jose's remote key set: cached, refreshed once stale or
+    /// when the key id is unknown and the last fetch is older than the cooldown.
+    async fn logout_key(
+        &self,
+        config: &OAuthConfig,
+        uri: &str,
+        kid: Option<&str>,
+    ) -> Result<jsonwebtoken::jwk::Jwk, OAuthError> {
+        let cached = self.logout_keys.lock().unwrap().get(uri).cloned();
+        let (jwks, fetched) = match cached {
+            Some((jwks, fetched)) if fetched.elapsed() < JWKS_MAX_AGE => (jwks, fetched),
+            _ => (self.fetch_logout_keys(config, uri).await?, std::time::Instant::now()),
+        };
+        if let Some(jwk) = find_key(&jwks, kid) {
+            return Ok(jwk.clone());
+        }
+        if fetched.elapsed() < JWKS_COOLDOWN {
+            return Err(invalid("no matching key in JWKS"));
+        }
+        let jwks = self.fetch_logout_keys(config, uri).await?;
+        find_key(&jwks, kid).cloned().ok_or_else(|| invalid("no matching key in JWKS"))
     }
 
     pub async fn authorize(
@@ -417,7 +452,7 @@ impl OAuthClient {
             let algorithm = parse_algorithm(&config.profile_signing_algorithm)?;
             // userinfo jwts may omit every registered claim, audience and issuer are checked when present.
             let claims = self
-                .verify_jwt(config, metadata, &token, algorithm, |validation| {
+                .verify_jwt(config, metadata, &token, algorithm, false, |validation| {
                     validation.required_spec_claims.clear();
                 })
                 .await?;
@@ -438,7 +473,7 @@ impl OAuthClient {
         token: &str,
     ) -> Result<Map<String, Value>, OAuthError> {
         let algorithm = parse_algorithm(&config.signing_algorithm)?;
-        self.verify_jwt(config, metadata, token, algorithm, |validation| {
+        self.verify_jwt(config, metadata, token, algorithm, false, |validation| {
             validation.set_required_spec_claims(&["exp", "iat", "iss", "aud", "sub"]);
         })
         .await
@@ -449,7 +484,7 @@ impl OAuthClient {
         let algorithm = parse_algorithm(&config.signing_algorithm)?;
 
         let claims = self
-            .verify_jwt(config, &metadata, token, algorithm, |validation| {
+            .verify_jwt(config, &metadata, token, algorithm, true, |validation| {
                 validation.set_required_spec_claims(&["iat", "iss", "aud"]);
                 validation.validate_exp = false;
                 validation.leeway = 5;
@@ -483,6 +518,7 @@ impl OAuthClient {
         metadata: &ProviderMetadata,
         token: &str,
         algorithm: Algorithm,
+        cached_keys: bool,
         customize: impl FnOnce(&mut Validation),
     ) -> Result<Map<String, Value>, OAuthError> {
         let header = jsonwebtoken::decode_header(token)?;
@@ -496,9 +532,13 @@ impl OAuthClient {
             }
             _ => {
                 let uri = metadata.jwks_uri.as_deref().ok_or_else(|| invalid("unable to get JWKS URI"))?;
-                let jwks = self.jwks(config, uri).await?;
-                let jwk = find_key(&jwks, header.kid.as_deref()).ok_or_else(|| invalid("no matching key in JWKS"))?;
-                DecodingKey::from_jwk(jwk)?
+                let jwk = if cached_keys {
+                    self.logout_key(config, uri, header.kid.as_deref()).await?
+                } else {
+                    let jwks = self.jwks(config, uri).await?;
+                    find_key(&jwks, header.kid.as_deref()).cloned().ok_or_else(|| invalid("no matching key in JWKS"))?
+                };
+                DecodingKey::from_jwk(&jwk)?
             }
         };
 
