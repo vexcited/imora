@@ -34,9 +34,17 @@ fn var(key: &str) -> Option<String> {
     env::var(key).ok().filter(|v| !v.is_empty())
 }
 
+/// gallery's driver opens every session in utc with iso dates, so text dates without an offset
+/// and date casts read the same on both servers.
+const SESSION_OPTIONS: &str = "-c TimeZone=UTC -c DateStyle=ISO";
+
 fn database_url() -> anyhow::Result<String> {
     if let Some(url) = var("DB_URL") {
-        return Ok(url);
+        let mut url = Url::parse(&url)?;
+        if !url.query_pairs().any(|(key, _)| key == "options") {
+            url.query_pairs_mut().append_pair("options", SESSION_OPTIONS);
+        }
+        return Ok(url.into());
     }
 
     let mut url = Url::parse("postgresql://localhost")?;
@@ -48,7 +56,10 @@ fn database_url() -> anyhow::Result<String> {
     url.set_password(Some(&var("DB_PASSWORD").unwrap_or_else(|| "postgres".into())))
         .map_err(|_| anyhow::anyhow!("invalid DB_PASSWORD"))?;
     url.set_path(&var("DB_DATABASE_NAME").unwrap_or_else(|| "immich".into()));
-    url.query_pairs_mut().append_pair("application_name", "imora").append_pair("sslmode", "disable");
+    url.query_pairs_mut()
+        .append_pair("application_name", "imora")
+        .append_pair("sslmode", "disable")
+        .append_pair("options", SESSION_OPTIONS);
 
     Ok(url.into())
 }
