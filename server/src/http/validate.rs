@@ -651,6 +651,122 @@ impl Validator<'_> {
         }
     }
 
+    /// an object `.refine(check, { message })`, reported on the object itself.
+    pub fn refine_root(&mut self, valid: bool, message: &str) {
+        if !valid {
+            let path = self.path_to(&[]);
+            self.issues.push(custom(path, message));
+        }
+    }
+
+    /// whether any issue was reported, a `pipe` only continues once everything passed.
+    pub fn has_issues(&self) -> bool {
+        !self.issues.is_empty()
+    }
+
+    /// `z.number().min(min).max(max).optional()`.
+    pub fn optional_number_range(&mut self, key: &str, min: f64, max: f64) -> Option<f64> {
+        let value = self.field(key)?;
+        let path = self.path(key);
+        let Some(number) = value.as_f64() else {
+            self.issues.push(invalid_type("number", path, Some(value)));
+            return None;
+        };
+        if number < min {
+            self.issues.push(too_small("number", min as i64, path));
+        } else if number > max {
+            self.issues.push(json!({
+                "origin": "number",
+                "code": "too_big",
+                "maximum": max as i64,
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected number to be <={max}"),
+            }));
+        }
+        Some(number)
+    }
+
+    /// the checks of `z.int()` with optional bounds, `None` when the value is not an integer.
+    fn int_value(&mut self, key: &str, value: &Value, min: Option<i64>, max: Option<i64>) -> Option<i64> {
+        let path = self.path(key);
+        let Some(number) = value.as_f64() else {
+            self.issues.push(invalid_type("number", path, Some(value)));
+            return None;
+        };
+        if number.fract() != 0.0 {
+            self.issues.push(json!({
+                "expected": "int",
+                "format": "safeint",
+                "code": "invalid_type",
+                "path": path,
+                "message": "Invalid input: expected int, received number",
+            }));
+            return None;
+        }
+        let safe = MAX_SAFE_INTEGER as i64;
+        if number > MAX_SAFE_INTEGER {
+            self.issues.push(json!({
+                "code": "too_big",
+                "maximum": safe,
+                "note": "Integers must be within the safe integer range.",
+                "origin": "int",
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected int to be <={safe}"),
+            }));
+        } else if number < -MAX_SAFE_INTEGER {
+            self.issues.push(json!({
+                "code": "too_small",
+                "minimum": -safe,
+                "note": "Integers must be within the safe integer range.",
+                "origin": "int",
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too small: expected int to be >=-{safe}"),
+            }));
+        }
+        if let Some(min) = min.filter(|min| number < *min as f64) {
+            self.issues.push(too_small("number", min, path.clone()));
+        }
+        if let Some(max) = max.filter(|max| number > *max as f64) {
+            self.issues.push(json!({
+                "origin": "number",
+                "code": "too_big",
+                "maximum": max,
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected number to be <={max}"),
+            }));
+        }
+        Some(number as i64)
+    }
+
+    /// `z.int().optional()`.
+    pub fn optional_int(&mut self, key: &str) -> Option<i64> {
+        let value = self.field(key)?;
+        self.int_value(key, value, None, None)
+    }
+
+    /// `z.int().min(min).max(max).nullish()`, the outer option is presence.
+    pub fn optional_nullable_int_range(&mut self, key: &str, min: i64, max: i64) -> Option<Option<i64>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            value => self.int_value(key, value, Some(min), Some(max)).map(Some),
+        }
+    }
+
+    /// `z.uuidv4().nullish()`, the outer option is presence.
+    pub fn optional_nullable_uuid(&mut self, key: &str) -> Option<Option<Uuid>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            value => {
+                let path = self.path(key);
+                self.uuid_value(Some(value), path).map(Some)
+            }
+        }
+    }
+
     /// the raw value of a field, for refinements that look at the input.
     pub fn raw(&self, key: &str) -> Option<&Value> {
         self.field(key)
@@ -793,10 +909,10 @@ pub fn parse<T: Dto>(input: Option<&Value>) -> Result<T, ApiError> {
 
 /// validates a `:id` path parameter like gallery's `UUIDParamDto`.
 pub fn uuid_param(value: &str) -> Result<uuid::Uuid, ApiError> {
-    if UUID_V4.is_match(value) {
-        if let Ok(id) = value.parse() {
-            return Ok(id);
-        }
+    if UUID_V4.is_match(value)
+        && let Ok(id) = value.parse()
+    {
+        return Ok(id);
     }
 
     Err(failed(vec![invalid_format("uuid", UUID_V4_PATTERN, json!(["id"]), "Invalid UUID".into())]))

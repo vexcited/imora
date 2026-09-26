@@ -1,24 +1,109 @@
 use axum::{
-    Router,
-    extract::{OriginalUri, Request, State},
+    Json, Router,
+    extract::{OriginalUri, RawQuery, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, put},
 };
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
     access::{self, Permission},
+    assets::{self, BulkDelete, BulkUpdate, UpdateAsset},
     auth::{Auth, Shared, perm},
     db::raw::Sql,
     error::{ApiError, ApiResult},
-    http::{Dto, Id, Query, Validator},
+    http::{Body, Dto, Id, Query, Validator},
     media::{self, PRIVATE_WITH_CACHE, SendFile, send_file},
     state::AppState,
 };
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/{id}/original", get(original)).route("/{id}/thumbnail", get(thumbnail))
+    Router::new()
+        .route("/", put(update_all).patch(update_all).delete(delete_all))
+        .route("/{id}", get(get_one).put(update).patch(update))
+        .route("/{id}/ocr", get(ocr))
+        .route("/{id}/original", get(original))
+        .route("/{id}/thumbnail", get(thumbnail))
+        .route("/{id}/video/playback", get(playback))
+}
+
+/// `getAssetInfo`, `spaceId` is read raw like `@Query('spaceId')`.
+async fn get_one(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetRead>>,
+    Id(id): Id,
+    RawQuery(query): RawQuery,
+) -> ApiResult<Json<Value>> {
+    let space = query.as_deref().and_then(|q| {
+        url::form_urlencoded::parse(q.as_bytes()).find(|(key, _)| key == "spaceId").map(|(_, value)| value.into_owned())
+    });
+    Ok(Json(assets::get(&mut state.db(), &auth, id, space.as_deref()).await?))
+}
+
+async fn update(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetUpdate>,
+    Id(id): Id,
+    Body(dto): Body<UpdateAsset>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(assets::update(&state, &auth, id, dto).await?))
+}
+
+async fn update_all(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetUpdate>,
+    Body(dto): Body<BulkUpdate>,
+) -> ApiResult<StatusCode> {
+    assets::update_all(&state, &auth, dto).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_all(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetDelete>,
+    Body(dto): Body<BulkDelete>,
+) -> ApiResult<StatusCode> {
+    assets::delete_all(&state, &auth, dto).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ocr(State(state): State<AppState>, auth: Auth<perm::AssetRead>, Id(id): Id) -> ApiResult<Response> {
+    let body = assets::ocr(&mut state.db(), &auth, id).await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+/// `playbackVideo`: the transcoded video when there is one, the original otherwise.
+async fn playback(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetView>>,
+    Id(id): Id,
+    request: Request,
+) -> ApiResult<Response> {
+    let mut db = state.db();
+    access::require(&mut db, &auth, Permission::AssetView, &[id]).await?;
+    let mut sql = Sql::default();
+    let asset = sql.param(id);
+    sql.push(&format!(
+        r#"select "asset"."originalPath", (select "asset_file"."path" from "asset_file" where "asset_file"."assetId" = "asset"."id"
+          and "asset_file"."type" = 'encoded_video' order by "asset_file"."isEdited" desc limit 1) as "encodedVideoPath"
+        from "asset" where "asset"."id" = {asset}::uuid and "asset"."type" = 'VIDEO'"#
+    ));
+    let row = sql.text_rows(&mut db).await?.into_iter().next();
+    let Some(row) = row else {
+        return Err(ApiError::not_found_message("Asset not found or asset is not a video"));
+    };
+    let mut columns = row.into_iter();
+    let original = columns.next().flatten().unwrap_or_default();
+    let path = columns.next().flatten().filter(|p| !p.is_empty()).unwrap_or(original);
+    let options = SendFile {
+        content_type: Some(media::lookup(&path)),
+        cache_control: PRIVATE_WITH_CACHE,
+        file_name: None,
+        disposition: "inline",
+    };
+    send_file(std::path::Path::new(&path), request, options).await
 }
 
 const SIZES: [&str; 4] = ["original", "fullsize", "preview", "thumbnail"];

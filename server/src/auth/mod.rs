@@ -151,6 +151,10 @@ pub mod perm {
       ActivityDelete => Some("activity.delete");
       AssetView => Some("asset.view");
       AssetDownload => Some("asset.download");
+      AssetUpdate => Some("asset.update");
+      AssetDelete => Some("asset.delete");
+      StackRead => Some("stack.read");
+      PersonRead => Some("person.read");
       SharedLinkRead => Some("sharedLink.read");
       SharedLinkCreate => Some("sharedLink.create");
       SharedLinkUpdate => Some("sharedLink.update");

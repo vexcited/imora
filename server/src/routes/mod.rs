@@ -5,10 +5,13 @@ mod assets;
 mod auth;
 mod download;
 mod oauth;
+mod people;
 mod server;
 mod sessions;
 mod shared_links;
+mod stacks;
 mod timeline;
+mod trash;
 mod users;
 
 use axum::{Router, http::Method, middleware::from_fn};
@@ -32,6 +35,13 @@ pub fn api() -> Router<AppState> {
         .nest("/activities", activities::router())
         .nest("/shared-links", shared_links::router())
         .nest("/download", download::router())
+        .nest("/trash", trash::router())
+        .nest("/stacks", stacks::router())
+        .nest("/people", people::router())
+        // a panic in a handler is an unexpected error, answered like gallery's `Failed to <handler>`.
+        .route_layer(tower_http::catch_panic::CatchPanicLayer::custom(|_| {
+            axum::response::IntoResponse::into_response(crate::error::ApiError::internal("handler panicked"))
+        }))
         .route_layer(from_fn(middleware::route_errors))
         .method_not_allowed_fallback(middleware::not_found)
         .fallback(middleware::not_found)
@@ -104,6 +114,17 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("DELETE", "/activities/{id}") => "deleteActivity",
         ("GET", "/users") => "searchUsers",
         ("GET", "/assets/{id}/original") => "downloadAsset",
+        ("GET", "/assets/{id}") => "getAssetInfo",
+        ("PUT", "/assets/{id}") => "updateAsset",
+        ("PATCH", "/assets/{id}") => "updateAssetV3",
+        ("PUT", "/assets") => "updateAssets",
+        ("PATCH", "/assets") => "updateAssetsV3",
+        ("DELETE", "/assets") => "deleteAssets",
+        ("GET", "/assets/{id}/ocr") => "getAssetOcr",
+        ("GET", "/assets/{id}/video/playback") => "playAssetVideo",
+        ("POST", "/trash/restore/assets") => "restoreAssets",
+        ("GET", "/stacks/{id}") => "getStack",
+        ("GET", "/people/{id}/thumbnail") => "getPersonThumbnail",
         ("GET", "/shared-links") => "getAllSharedLinks",
         ("POST", "/shared-links") => "createSharedLink",
         ("POST", "/shared-links/login") => "sharedLinkLogin",

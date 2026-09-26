@@ -62,13 +62,93 @@ fn map_fields(exif: &Map<String, Value>, size: Option<Value>) -> Value {
     Value::Object(out)
 }
 
+#[derive(Default)]
 pub struct MapOptions {
     pub strip_metadata: bool,
     /// deletes `ownerId`, for the links an anonymous visitor reads.
     pub redact_owner: bool,
+    /// the auth user, favorites only show for the owner.
+    pub viewer: Option<uuid::Uuid>,
+    pub with_stack: bool,
 }
 
-/// `mapAsset` without an auth user, so `isFavorite` is always false.
+/// `mapUser` on a user read from a json column.
+pub fn map_user(user: &Value) -> Value {
+    let email = user["email"].as_str().unwrap_or_default();
+    let color =
+        user["avatarColor"].as_str().map_or_else(|| crate::dto::email_avatar_color(email).to_string(), str::to_string);
+    json!({
+        "id": user["id"],
+        "email": email,
+        "name": user["name"],
+        "profileImagePath": user["profileImagePath"],
+        "avatarColor": color,
+        "profileChangedAt": user["profileChangedAt"],
+    })
+}
+
+/// `mapTag`, the last path segment is the name.
+fn map_tag(tag: &Value) -> Value {
+    let value = tag["value"].as_str().unwrap_or_default();
+    let mut out = Map::new();
+    out.insert("id".into(), tag["id"].clone());
+    if !tag["parentId"].is_null() {
+        out.insert("parentId".into(), tag["parentId"].clone());
+    }
+    out.insert("name".into(), value.rsplit('/').next().unwrap_or_default().into());
+    out.insert("value".into(), value.into());
+    out.insert("createdAt".into(), tag["createdAt"].clone());
+    out.insert("updatedAt".into(), tag["updatedAt"].clone());
+    if !tag["color"].is_null() {
+        out.insert("color".into(), tag["color"].clone());
+    }
+    Value::Object(out)
+}
+
+/// `mapPerson`, the group is the person's id.
+pub fn map_person(person: &Value) -> Value {
+    let mut out = Map::new();
+    out.insert("id".into(), person["personGroupId"].clone());
+    out.insert("name".into(), person["name"].clone());
+    out.insert("birthDate".into(), person["birthDate"].clone());
+    out.insert("thumbnailPath".into(), person["thumbnailPath"].clone());
+    out.insert("isHidden".into(), person["isHidden"].clone());
+    out.insert("isFavorite".into(), person["isFavorite"].clone());
+    if !person["color"].is_null() {
+        out.insert("color".into(), person["color"].clone());
+    }
+    out.insert("updatedAt".into(), person["updatedAt"].clone());
+    out.insert("type".into(), person["type"].clone());
+    out.insert("species".into(), person.get("species").cloned().unwrap_or(Value::Null));
+    Value::Object(out)
+}
+
+/// `peopleFromFaces`: one entry per person group, in face order.
+fn people_from_faces(faces: Option<&Value>) -> Vec<Value> {
+    let mut seen = Vec::new();
+    let mut people = Vec::new();
+    for face in faces.and_then(Value::as_array).into_iter().flatten() {
+        let person = &face["person"];
+        let Some(group) = person["personGroupId"].as_str() else { continue };
+        if !seen.contains(&group) {
+            seen.push(group);
+            people.push(map_person(person));
+        }
+    }
+    people
+}
+
+/// `mapStack` of an asset: the stack, with the primary counted in.
+fn map_stack(stack: &Value) -> Value {
+    if !stack.is_object() {
+        return Value::Null;
+    }
+    let count =
+        stack["assetCount"].as_i64().unwrap_or_else(|| stack["assets"].as_array().map_or(0, Vec::len) as i64 + 1);
+    json!({ "id": stack["id"], "primaryAssetId": stack["primaryAssetId"], "assetCount": count })
+}
+
+/// `mapAsset`, keys gallery leaves `undefined` are left out.
 pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     let field = |key: &str| asset.get(key).cloned().unwrap_or(Value::Null);
     let name = asset["originalFileName"].as_str().unwrap_or_default();
@@ -95,6 +175,9 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     if !options.redact_owner {
         out.insert("ownerId".into(), field("ownerId"));
     }
+    if asset["owner"].is_object() {
+        out.insert("owner".into(), map_user(&asset["owner"]));
+    }
     out.insert("libraryId".into(), field("libraryId"));
     out.insert("type".into(), field("type"));
     out.insert("originalPath".into(), field("originalPath"));
@@ -104,7 +187,8 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     for key in ["fileCreatedAt", "fileModifiedAt", "localDateTime", "updatedAt"] {
         out.insert(key.into(), field(key));
     }
-    out.insert("isFavorite".into(), false.into());
+    let owned = options.viewer.is_some_and(|viewer| asset["ownerId"].as_str() == Some(&viewer.to_string()));
+    out.insert("isFavorite".into(), (owned && asset["isFavorite"] == true).into());
     out.insert("isArchived".into(), (asset["visibility"] == "archive").into());
     out.insert("isTrashed".into(), (!asset["deletedAt"].is_null()).into());
     out.insert("visibility".into(), field("visibility"));
@@ -113,8 +197,14 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
         out.insert("exifInfo".into(), map_exif(exif));
     }
     out.insert("livePhotoVideoId".into(), field("livePhotoVideoId"));
-    out.insert("people".into(), json!([]));
+    if let Some(tags) = asset["tags"].as_array() {
+        out.insert("tags".into(), tags.iter().map(map_tag).collect::<Vec<_>>().into());
+    }
+    out.insert("people".into(), people_from_faces(asset.get("faces")).into());
     out.insert("checksum".into(), hex_to_base64(&asset["checksum"]).map_or(Value::Null, Value::from));
+    if options.with_stack {
+        out.insert("stack".into(), map_stack(&asset["stack"]));
+    }
     out.insert("isOffline".into(), field("isOffline"));
     out.insert("hasMetadata".into(), true.into());
     out.insert("duplicateId".into(), field("duplicateId"));

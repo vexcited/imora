@@ -214,7 +214,7 @@ fn map_link(link: &Value, options: &MapOptions) -> Value {
     Value::Object(out)
 }
 
-const FULL: MapOptions = MapOptions { strip_metadata: false, redact_owner: false };
+const FULL: MapOptions = MapOptions { strip_metadata: false, redact_owner: false, viewer: None, with_stack: false };
 
 // queries.
 
@@ -397,7 +397,7 @@ pub async fn metadata_tags(db: &mut toasty::Db, auth: &AuthContext, domain: &str
 /// what an anonymous visitor sees: metadata as the link allows, owners redacted.
 fn visitor_view(link: &Value) -> Value {
     let strip = link["showExif"] != Value::Bool(true);
-    map_link(link, &MapOptions { strip_metadata: strip, redact_owner: true })
+    map_link(link, &MapOptions { strip_metadata: strip, redact_owner: true, ..Default::default() })
 }
 
 /// the cookie token proving a visitor typed the password, `asToken`.

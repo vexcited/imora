@@ -13,6 +13,7 @@ use tower_http::services::ServeFile;
 use crate::error::{ApiError, ApiResult};
 
 /// `cacheControlHeaders[CacheControl.PrivateWithCache]`.
+pub const PRIVATE_WITHOUT_CACHE: &str = "private, no-cache, no-transform";
 pub const PRIVATE_WITH_CACHE: &str =
     "private, max-age=86400, no-transform, stale-while-revalidate=2592000, stale-if-error=2592000";
 
