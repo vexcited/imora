@@ -54,6 +54,8 @@ export default defineConfig({
     field:
       "w-full rounded-xl border border-transparent bg-well px-4 py-3 text-[15px] outline-none transition placeholder:text-graphite focus:(border-amethyst bg-card ring-4 ring-amethyst/15) dark:(bg-panel-raised focus:bg-panel)",
     chip: "inline-flex items-center rounded-full bg-amethyst/12 px-2.5 py-0.5 text-xs font-semibold text-grape dark:(bg-wisteria/15 text-wisteria)",
+    "menu-item":
+      "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition hover:bg-well dark:hover:bg-panel-raised",
     "nav-link":
       "flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium text-steel transition hover:text-ink dark:(text-silver hover:text-snow) data-[active]:(bg-amethyst/12 text-grape) dark:data-[active]:(bg-wisteria/15 text-wisteria)",
   },

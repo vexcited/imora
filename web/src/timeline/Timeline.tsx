@@ -1,5 +1,8 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { thumbHashToDataURL } from "thumbhash";
+import IconCheck from "~icons/tabler/circle-check-filled";
+import IconCircle from "~icons/tabler/circle";
 import IconHeart from "~icons/tabler/heart-filled";
 import IconLive from "~icons/tabler/live-photo";
 import IconPhotoOff from "~icons/tabler/photo-off";
@@ -7,7 +10,15 @@ import IconPlay from "~icons/tabler/player-play-filled";
 import IconStack from "~icons/tabler/stack-2";
 
 import Spinner from "../components/Spinner";
-import { getBucket, getBuckets, thumbnailUrl, type Bucket, type TimelineAsset, type TimelineOptions } from "./api";
+import {
+  getBucket,
+  getBuckets,
+  shareParams,
+  thumbnailUrl,
+  type Bucket,
+  type TimelineAsset,
+  type TimelineOptions,
+} from "./api";
 import { formatDay, formatMonth } from "./format";
 import { layoutTimeline, sectionAt, type Metrics, type Section } from "./layout";
 import Scrubber, { scrubberWidth, type ScrubberMonth, type ScrubberPosition } from "./Scrubber";
@@ -25,7 +36,7 @@ function metricsFor(width: number): Metrics {
 }
 
 const placeholders = new Map<string, string>();
-function placeholder(thumbhash: string) {
+export function placeholder(thumbhash: string) {
   let url = placeholders.get(thumbhash);
   if (!url) {
     url = thumbHashToDataURL(Uint8Array.from(atob(thumbhash), (c) => c.charCodeAt(0)));
@@ -45,24 +56,37 @@ const formatDuration = (ms: number) => {
 type PlacedTile = { asset: TimelineAsset; top: number; left: number; width: number; height: number };
 type PlacedHeader = { key: string; top: number; text: string; kind: "month" | "day"; count?: number };
 
-function Thumbnail(props: { tile: PlacedTile }) {
+/** which assets are picked, for pages that act on several assets at once. */
+export type Selection = {
+  isSelected: (id: string) => boolean;
+  toggle: (asset: TimelineAsset) => void;
+  /** once something is picked, a click anywhere on a tile toggles it. */
+  active: () => boolean;
+};
+
+function Thumbnail(props: { tile: PlacedTile; selection?: Selection; share?: Record<string, string> }) {
   const [loaded, setLoaded] = createSignal(false);
   const asset = () => props.tile.asset;
+  const selected = () => props.selection?.isSelected(asset().id) ?? false;
 
   return (
     <div
-      class="absolute overflow-hidden bg-well dark:bg-panel-raised"
+      class={["group absolute overflow-hidden bg-well dark:bg-panel-raised", { "cursor-pointer": !!props.selection }]}
       style={{
         transform: `translate(${props.tile.left}px, ${props.tile.top}px)`,
         width: `${props.tile.width}px`,
         height: `${props.tile.height}px`,
-        "background-image": asset().thumbhash ? `url(${placeholder(asset().thumbhash!)})` : undefined,
+        "background-image": asset().thumbhash && !selected() ? `url(${placeholder(asset().thumbhash!)})` : undefined,
         "background-size": "cover",
       }}
+      onClick={() => props.selection?.active() && props.selection.toggle(asset())}
     >
       <img
-        class={["size-full object-cover transition-opacity duration-300", { "opacity-0": !loaded() }]}
-        src={thumbnailUrl(asset())}
+        class={[
+          "size-full object-cover transition-[opacity,transform,border-radius] duration-200",
+          { "opacity-0": !loaded(), "scale-[0.86] rounded-xl": selected() },
+        ]}
+        src={thumbnailUrl(asset(), props.share)}
         alt=""
         decoding="async"
         draggable={false}
@@ -81,19 +105,56 @@ function Thumbnail(props: { tile: PlacedTile }) {
         </span>
       </Show>
       <Show when={asset().livePhotoVideoId}>
-        <span class="tile-badge left-1.5 top-1.5 px-1">
+        <span class="tile-badge bottom-1.5 right-1.5 px-1">
           <IconLive class="size-3.5" />
         </span>
       </Show>
       <Show when={asset().isFavorite}>
         <IconHeart class="absolute bottom-1.5 left-1.5 size-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
       </Show>
+      <Show when={props.selection}>
+        {(selection) => (
+          <button
+            type="button"
+            class={[
+              "absolute left-1.5 top-1.5 grid size-7 place-items-center rounded-full transition focus-visible:opacity-100",
+              selected() || selection().active() ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+            ]}
+            aria-label={selected() ? "Deselect" : "Select"}
+            aria-pressed={selected() ? "true" : "false"}
+            onClick={(event) => {
+              event.stopPropagation();
+              selection().toggle(asset());
+            }}
+          >
+            <Show
+              when={selected()}
+              fallback={<IconCircle class="size-6 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />}
+            >
+              <span class="grid size-6 place-items-center rounded-full bg-white">
+                <IconCheck class="size-6 text-grape dark:text-amethyst" />
+              </span>
+            </Show>
+          </button>
+        )}
+      </Show>
     </div>
   );
 }
 
-export default function Timeline(props: { options: TimelineOptions }) {
+type TimelineProps = {
+  options: TimelineOptions;
+  /** scrolls with the grid, above the first month. */
+  header?: JSX.Element;
+  empty?: JSX.Element;
+  selection?: Selection;
+};
+
+export default function Timeline(props: TimelineProps) {
   let scroller!: HTMLDivElement;
+  let header!: HTMLDivElement;
+  // the grid starts below the header, positions in the layout are relative to it.
+  const [gridTop, setGridTop] = createSignal(0);
   const [buckets, setBuckets] = createSignal<Bucket[]>();
   const [error, setError] = createSignal<string>();
   const [loaded, setLoaded] = createSignal(new Map<string, TimelineAsset[]>());
@@ -105,6 +166,7 @@ export default function Timeline(props: { options: TimelineOptions }) {
   const coarseQuery = window.matchMedia("(pointer: coarse)");
   const [coarse, setCoarse] = createSignal(coarseQuery.matches);
   const [scrolling, setScrolling] = createSignal(false);
+  const contentTop = () => Math.max(0, scrollTop() - gridTop());
 
   const padding = () => (width() < 640 ? 12 : 28);
   // room on the right for the scrubber, like gallery's `scrubberWidth` margin.
@@ -116,12 +178,13 @@ export default function Timeline(props: { options: TimelineOptions }) {
   let previous: Section[] = [];
   const anchored = createMemo(() => {
     const next = layout();
-    const top = scroller?.scrollTop ?? 0;
+    const offset = untrack(gridTop);
+    const top = (scroller?.scrollTop ?? 0) - offset;
     if (previous.length && next.sections.length === previous.length && top > 0) {
       const index = sectionAt(previous, top);
-      const offset = top - previous[index].top;
-      const target = next.sections[index].top + Math.min(offset, next.sections[index].height);
-      if (Math.abs(target - top) > 0.5) queueMicrotask(() => (scroller.scrollTop = target));
+      const within = top - previous[index].top;
+      const target = next.sections[index].top + Math.min(within, next.sections[index].height);
+      if (Math.abs(target - top) > 0.5) queueMicrotask(() => (scroller.scrollTop = target + offset));
     }
     previous = next.sections;
     return next;
@@ -151,9 +214,9 @@ export default function Timeline(props: { options: TimelineOptions }) {
     const maxScrollPercent = height > 0 ? (height - viewport()) / height : 0;
     if (maxScrollPercent < 0.5) {
       const maxScroll = height - viewport();
-      return { monthPercent: 0, overallPercent: maxScroll > 0 ? Math.min(1, scrollTop() / maxScroll) : 0 };
+      return { monthPercent: 0, overallPercent: maxScroll > 0 ? Math.min(1, contentTop() / maxScroll) : 0 };
     }
-    let top = scrollTop();
+    let top = contentTop();
     for (let i = 0; i < sections.length; i++) {
       const next = top - sections[i].height * maxScrollPercent;
       if (next < -1) {
@@ -174,16 +237,16 @@ export default function Timeline(props: { options: TimelineOptions }) {
     const maxScrollPercent = height > 0 ? (height - viewport()) / height : 0;
     const section = sections.find((s) => s.bucket.timeBucket === month);
     if (!section || maxScrollPercent < 0.5) {
-      scroller.scrollTop = maxScrollPercent * overallPercent * height;
+      scroller.scrollTop = maxScrollPercent * overallPercent * height + gridTop();
       return;
     }
-    scroller.scrollTop = (section.top + section.height * monthPercent) * maxScrollPercent;
+    scroller.scrollTop = (section.top + section.height * monthPercent) * maxScrollPercent + gridTop();
   };
 
   const nearby = createMemo(() => {
     const { sections } = anchored();
-    const top = scrollTop() - viewport();
-    const bottom = scrollTop() + viewport() * 2;
+    const top = contentTop() - viewport();
+    const bottom = contentTop() + viewport() * 2;
     if (!sections.length) return [];
     const first = sectionAt(sections, Math.max(0, top));
     const visible: Section[] = [];
@@ -202,8 +265,8 @@ export default function Timeline(props: { options: TimelineOptions }) {
   };
 
   const tiles = createMemo(() => {
-    const top = scrollTop() - viewport() * 0.75;
-    const bottom = scrollTop() + viewport() * 1.75;
+    const top = contentTop() - viewport() * 0.75;
+    const bottom = contentTop() + viewport() * 1.75;
     const placed: PlacedTile[] = [];
     for (const section of nearby()) {
       if (!section.loaded) {
@@ -255,6 +318,8 @@ export default function Timeline(props: { options: TimelineOptions }) {
       setViewport(entry.contentRect.height);
     });
     observer.observe(scroller);
+    const headerObserver = new ResizeObserver(() => setGridTop(header.offsetHeight));
+    headerObserver.observe(header);
 
     let frame = 0;
     let idle = 0;
@@ -271,6 +336,7 @@ export default function Timeline(props: { options: TimelineOptions }) {
 
     return () => {
       observer.disconnect();
+      headerObserver.disconnect();
       scroller.removeEventListener("scroll", onScroll);
       coarseQuery.removeEventListener("change", onPointerType);
       cancelAnimationFrame(frame);
@@ -279,8 +345,9 @@ export default function Timeline(props: { options: TimelineOptions }) {
   });
 
   return (
-    <div class="fixed inset-x-0 bottom-0 top-14">
+    <div class="absolute inset-0">
       <div ref={scroller} class="timeline-scroller h-full overflow-y-auto overflow-x-hidden">
+        <div ref={header}>{props.header}</div>
         <Show when={error()}>
           {(message) => <p class="px-6 py-10 text-center text-sm text-danger dark:text-danger-dark">{message()}</p>}
         </Show>
@@ -288,7 +355,7 @@ export default function Timeline(props: { options: TimelineOptions }) {
         <Show
           when={buckets()}
           fallback={
-            <div class="grid h-full place-items-center">
+            <div class="grid h-64 place-items-center">
               <Spinner />
             </div>
           }
@@ -296,10 +363,12 @@ export default function Timeline(props: { options: TimelineOptions }) {
           <Show
             when={buckets()!.length > 0}
             fallback={
-              <div class="flex h-full flex-col items-center justify-center gap-3 text-center muted">
-                <IconPhotoOff class="size-10" />
-                <p class="text-[15px]">No photos yet.</p>
-              </div>
+              props.empty ?? (
+                <div class="flex h-full flex-col items-center justify-center gap-3 text-center muted">
+                  <IconPhotoOff class="size-10" />
+                  <p class="text-[15px]">No photos yet.</p>
+                </div>
+              )
             }
           >
             <div
@@ -343,7 +412,7 @@ export default function Timeline(props: { options: TimelineOptions }) {
               </For>
 
               <For each={tiles()} keyed={(tile) => tile.asset.id}>
-                {(tile) => <Thumbnail tile={tile()} />}
+                {(tile) => <Thumbnail tile={tile()} selection={props.selection} share={shareParams(props.options)} />}
               </For>
             </div>
           </Show>

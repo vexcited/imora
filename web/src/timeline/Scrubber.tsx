@@ -3,7 +3,7 @@
 // position comes from the month at the top of the viewport and how far into it
 // the viewport is, so months loading while scrolling never move anything.
 
-import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 
 export type ScrubberMonth = { key: string; title: string; year: number; height: number };
 
@@ -127,7 +127,6 @@ export default function Scrubber(props: Props) {
       window.removeEventListener("pointercancel", up);
     };
   });
-  onCleanup(() => setDragging(false));
 
   const width = () => {
     if (dragging()) return "100vw";

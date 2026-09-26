@@ -1,6 +1,12 @@
 import { createSignal, Show } from "solid-js";
 
-import type { User } from "../api";
+export type AvatarUser = {
+  id: string;
+  name: string;
+  profileImagePath: string;
+  avatarColor: string;
+  profileChangedAt: string;
+};
 
 // the immich avatar palette, `primary` follows the imora tint.
 const colors: Record<string, string> = {
@@ -16,7 +22,7 @@ const colors: Record<string, string> = {
   amber: "bg-amber-500",
 };
 
-export default function Avatar(props: { user: User; size?: number }) {
+export default function Avatar(props: { user: AvatarUser; size?: number }) {
   const [broken, setBroken] = createSignal(false);
   const size = () => props.size ?? 32;
   const src = () =>
