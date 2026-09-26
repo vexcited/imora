@@ -86,6 +86,37 @@ fn too_small(origin: &str, minimum: impl Into<Value>, path: Value) -> Value {
     })
 }
 
+/// the pieces other schema validators build issues from.
+pub fn invalid_type_issue(expected: &str, path: Value, value: Option<&Value>) -> Value {
+    invalid_type(expected, path, value)
+}
+
+pub fn too_small_issue(origin: &str, minimum: impl Into<Value>, path: Value) -> Value {
+    too_small(origin, minimum, path)
+}
+
+pub fn uuid_issue(path: Value) -> Value {
+    invalid_format("uuid", UUID_V4_PATTERN, path, "Invalid UUID".into())
+}
+
+pub fn is_uuid_v4(value: &str) -> bool {
+    UUID_V4.is_match(value)
+}
+
+/// the issue `isoDatetimeToDate` reports for a value, `None` when it is a valid datetime.
+pub fn invalid_datetime(value: &Value, path: Value) -> Option<Value> {
+    let message = format!("Invalid input: expected ISO 8601 datetime string, received {}", type_of(Some(value)));
+    match value {
+        Value::String(text) if DATETIME.is_match(text) => None,
+        Value::String(_) => Some(invalid_format("datetime", DATETIME_PATTERN, path, message)),
+        other => {
+            let mut issue = invalid_type("string", path, Some(other));
+            issue["message"] = message.into();
+            Some(issue)
+        }
+    }
+}
+
 pub fn failed(issues: Vec<Value>) -> ApiError {
     ApiError::validation(issues)
 }
@@ -267,6 +298,11 @@ impl<'a> Validator<'a> {
         }
         Some(result)
     }
+}
+
+/// javascript `String.prototype.trim`, whitespace and line terminators including the bom.
+pub fn js_trim(input: &str) -> &str {
+    input.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
 /// javascript `Number(string)`: trimmed, empty is zero, with hex, octal and binary prefixes.
@@ -579,7 +615,9 @@ static DATETIME: LazyLock<Regex> =
 impl Validator<'_> {
     /// zod skips object refinements once a type or option check failed.
     pub fn has_aborting_issue(&self) -> bool {
-        self.issues.iter().any(|issue| matches!(issue["code"].as_str(), Some("invalid_type" | "invalid_value")))
+        self.issues
+            .iter()
+            .any(|issue| matches!(issue["code"].as_str(), Some("invalid_type" | "invalid_value" | "unrecognized_keys")))
     }
 
     pub fn refine(&mut self, key: &str, valid: bool, message: &str) {
@@ -909,7 +947,59 @@ impl Validator<'_> {
         Some(ids)
     }
 
-    /// `z.array(z.object(...))` with an optional minimum length.
+    /// issues found by another schema validator, in order.
+    pub fn extend_issues(&mut self, issues: impl IntoIterator<Item = Value>) {
+        self.issues.extend(issues);
+    }
+
+    /// `z.int().min(min).max(max).optional()`.
+    pub fn optional_int_range(&mut self, key: &str, min: i64, max: i64) -> Option<i64> {
+        let value = self.field(key)?;
+        self.int_value(key, value, Some(min), Some(max))
+    }
+
+    /// `z.string().trim().optional()`.
+    pub fn optional_trimmed_string(&mut self, key: &str) -> Option<String> {
+        self.optional_string(key).map(|value| js_trim(&value).to_string())
+    }
+
+    /// `boundedTextFilter(z.string().trim()).optional()`, trimmed before the bound.
+    pub fn optional_trimmed_bounded_text(&mut self, key: &str) -> Option<String> {
+        let value = self.optional_trimmed_string(key)?;
+        if value.chars().count() > 200 {
+            self.issues.push(custom(self.path(key), "Filter must be at most 200 characters"));
+        }
+        Some(value)
+    }
+
+    /// `z.string().min(min).optional()`.
+    pub fn optional_string_min(&mut self, key: &str, min: usize) -> Option<String> {
+        let value = self.optional_string(key)?;
+        if value.encode_utf16().count() < min {
+            self.issues.push(too_small("string", min, self.path(key)));
+        }
+        Some(value)
+    }
+
+    /// `z.array(z.string().regex(pattern)).optional()`, a body array without preprocessing.
+    pub fn optional_regex_list(&mut self, key: &str, regex: &Regex, pattern: &str) -> Option<Vec<String>> {
+        match self.field(key)? {
+            Value::Array(_) => self.optional_regex_array(key, regex, pattern),
+            other => {
+                self.issues.push(invalid_type("array", self.path(key), Some(other)));
+                None
+            }
+        }
+    }
+
+    /// `z.array(z.uuidv4()).nullish()`, the outer option is presence.
+    pub fn optional_nullable_uuid_list(&mut self, key: &str) -> Option<Option<Vec<Uuid>>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            _ => self.uuid_list(key, true).map(Some),
+        }
+    }
+
     /// a nested object schema, validated with paths below `key`.
     pub fn object<T>(&mut self, key: &str, item: impl FnOnce(&mut Validator) -> T) -> Option<T> {
         let prefix = match self.path(key) {
