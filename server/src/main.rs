@@ -10,7 +10,6 @@ mod download;
 mod dto;
 mod error;
 mod http;
-mod jobs;
 mod media;
 mod notifications;
 mod profile_image;

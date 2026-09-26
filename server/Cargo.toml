@@ -38,4 +38,3 @@ webp = { version = "0.3", default-features = false }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 crc32fast = "1.5.2"
 futures-util = "0.3.34"
-redis = { version = "1.7.1", features = ["tokio-comp", "script", "connection-manager"] }

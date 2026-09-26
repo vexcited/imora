@@ -14,7 +14,6 @@ use crate::{
     db::raw::Sql,
     error::{ApiError, ApiResult},
     http::{Dto, Validator},
-    jobs::Job,
     state::AppState,
 };
 
@@ -360,7 +359,7 @@ fn distinct_locked(sql: &mut Sql, columns: &[&str]) -> String {
 type Writes = Vec<(&'static str, Option<String>, &'static str)>;
 
 /// `updateExif`: upserts the written columns, locks them, and queues the sidecar write.
-async fn update_exif(state: &AppState, db: &mut toasty::Db, id: Uuid, fields: &UpdateFields) -> ApiResult<()> {
+async fn update_exif(db: &mut toasty::Db, id: Uuid, fields: &UpdateFields) -> ApiResult<()> {
     let mut writes: Writes = Vec::new();
     if let Some(description) = &fields.description {
         writes.push(("description", Some(description.clone()), ""));
@@ -447,7 +446,7 @@ async fn update_exif(state: &AppState, db: &mut toasty::Db, id: Uuid, fields: &U
         sets.join(", ")
     ));
     sql.try_execute(db).await.map_err(ApiError::internal)?;
-    state.jobs.queue(Job::SidecarWrite, json!({ "id": id })).await.map_err(ApiError::internal)?;
+    // gallery queues `SidecarWrite` here, imora runs no jobs so they never race the gallery it sits next to.
     Ok(())
 }
 
@@ -582,7 +581,7 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
         None => {}
     }
 
-    update_exif(state, db, id, &dto.fields).await?;
+    update_exif(db, id, &dto.fields).await?;
 
     let prior = if dto.fields.visibility.is_some() { visibilities(db, &[id]).await? } else { HashMap::new() };
 
@@ -604,11 +603,7 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
         set_assets(db, &[motion], &[("visibility", Some(visibility), "::asset_visibility_enum")]).await?;
         // `AssetShow` restores the video and regenerates its thumbnails.
         visibility_side_effects(db, &[motion], "timeline", &HashMap::from([(motion, "hidden".into())])).await?;
-        state
-            .jobs
-            .queue(Job::AssetGenerateThumbnails, json!({ "id": motion, "notify": true }))
-            .await
-            .map_err(ApiError::internal)?;
+        // gallery also queues `AssetGenerateThumbnails` for the video, imora runs no jobs.
     }
     if asset.is_none() {
         return Err(ApiError::bad_request("Asset not found"));
@@ -704,12 +699,11 @@ pub async fn update_all(state: &AppState, auth: &AuthContext, dto: BulkUpdate) -
         visibility_side_effects(db, &ids, visibility, &prior).await?;
     }
 
-    let payloads: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
-    state.jobs.queue_all(Job::SidecarWrite, &payloads).await.map_err(ApiError::internal)?;
+    // gallery queues `SidecarWrite` for every asset here, imora runs no jobs.
     Ok(())
 }
 
-/// `AssetService.deleteAll`: to the trash, or for good once gallery's worker empties it.
+/// `AssetService.deleteAll`: to the trash, or marked deleted for gallery's trash job.
 pub async fn delete_all(state: &AppState, auth: &AuthContext, dto: BulkDelete) -> ApiResult<()> {
     let db = &mut state.db();
     access::require(db, auth, Permission::AssetDelete, &dto.ids).await?;
@@ -723,9 +717,8 @@ pub async fn delete_all(state: &AppState, auth: &AuthContext, dto: BulkDelete) -
         ],
     )
     .await?;
-    if force {
-        state.jobs.queue(Job::AssetEmptyTrash, json!({})).await.map_err(ApiError::internal)?;
-    }
+    // a forced delete also queues gallery's `AssetEmptyTrash`, imora runs no jobs, so the files stay until
+    // gallery empties its trash.
     Ok(())
 }
 
