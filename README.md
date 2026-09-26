@@ -30,7 +30,22 @@ a running instance.
   `/assets/:id/thumbnail`. The web app shows the whole library as a justified grid by month and
   day with a date scrubber on the right.
 
-Shared link keys and slugs are validated, but no shared link route exists yet.
+- albums: every `/albums` route (list with filters, statistics, names, create, update, delete, map
+  markers, adding and removing assets, sharing with roles, leaving), `/activities` comments and
+  likes, and `GET /users` for sharing. Invites and new photos write the same in app notifications as
+  gallery's jobs (updates after gallery's five minute delay), emails are not sent yet. The web app
+  has an albums page, album pages with sharing, activity, cover and sort order, and adding photos
+  from the timeline selection.
+
+- shared links: every `/shared-links` route (album and individual links, passwords with gallery's
+  cookie, custom slugs, expiry, hidden metadata, adding and removing assets), and shared link
+  credentials on the album, timeline and thumbnail routes. Links created from a shared space fail
+  with a 500. `/share/:key` and `/s/:slug` carry gallery's open graph tags. The web app has a link
+  dialog on albums and the photos selection, a shared links page and the public share page.
+
+- downloads: `/download/info` and `/download/archive` (stored zips streamed as files are read, form
+  posts included) and `/assets/:id/original`. Albums, selections and shared links can be downloaded
+  from the web app.
 
 ## API compatibility
 
