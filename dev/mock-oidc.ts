@@ -1,19 +1,36 @@
 // a tiny openid connect provider for local development and e2e tests.
 // it approves every authorization request for the user named by `login_hint`.
-// usage: bun dev/mock-oidc.ts [port]
+// usage: bun dev/mock-oidc.ts [port] [host]
 
 const port = Number(process.argv[2] ?? 9999);
-const issuer = `http://localhost:${port}`;
+const host = process.argv[3] ?? "localhost";
+const issuer = `http://${host}:${port}`;
 const clientId = "imora-dev";
 const clientSecret = "imora-dev-secret";
 const kid = "mock-key";
 
-type Account = { sub: string; email: string; name: string; roles?: string[] };
+type Account = {
+  sub: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+  roles?: string[];
+  // only `sub` goes in the id token, the rest comes from userinfo.
+  slim?: boolean;
+  // userinfo answers with a signed jwt instead of json.
+  signedUserinfo?: boolean;
+};
 
 const accounts: Record<string, Account> = {
   admin: { sub: "mock-admin", email: "admin@imora.local", name: "Admin" },
   user: { sub: "mock-user", email: "user@imora.local", name: "User" },
-  new: { sub: "mock-new", email: "new@imora.local", name: "New Person" },
+  new: { sub: "mock-new", email: "new@imora.local", name: "New Person", picture: `${issuer}/picture.png` },
+  noemail: { sub: "mock-noemail", name: "No Email" },
+  boss: { sub: "mock-boss", email: "boss@imora.local", name: "Boss", roles: ["admin"] },
+  demoted: { sub: "mock-admin", email: "admin@imora.local", name: "Admin", roles: ["user"] },
+  slim: { sub: "mock-slim", email: "Slim@Imora.Local", name: "Slim", slim: true },
+  signed: { sub: "mock-signed", email: "signed@imora.local", name: "Signed", slim: true, signedUserinfo: true },
+  thief: { sub: "mock-thief", email: "user@imora.local", name: "Thief" },
 };
 
 const { privateKey, publicKey } = (await crypto.subtle.generateKey(
@@ -32,6 +49,9 @@ async function sign(claims: Record<string, unknown>) {
   return `${input}.${b64url(signature)}`;
 }
 
+// a 1x1 png served as the profile picture of the `new` account.
+const picturePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
 const codes = new Map<string, { account: Account; redirectUri: string; challenge?: string; sid: string }>();
 const tokens = new Map<string, Account>();
 const now = () => Math.floor(Date.now() / 1000);
@@ -40,8 +60,29 @@ const json = (body: unknown, status = 200) => Response.json(body, { status });
 
 Bun.serve({
   port,
+  hostname: host,
   async fetch(request) {
     const url = new URL(request.url);
+
+    // broken discovery documents, to compare how servers report them.
+    const broken = url.pathname.match(/^\/broken\/(\w+)\/\.well-known\/openid-configuration$/)?.[1];
+    switch (broken) {
+      case "404":
+        return json({ error: "not_found" }, 404);
+      case "500":
+        return new Response("oops", { status: 500 });
+      case "html":
+        return new Response("<html></html>", { headers: { "content-type": "text/html" } });
+      case "text":
+        return new Response("{nope", { headers: { "content-type": "application/json" } });
+      case "array":
+        return json([]);
+      case "issuer":
+        return json({ issuer: "http://elsewhere", authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks` });
+      case "slow":
+        await Bun.sleep(3000);
+        return json({ issuer: `${issuer}/broken/slow` });
+    }
 
     switch (url.pathname) {
       case "/.well-known/openid-configuration":
@@ -81,7 +122,11 @@ Bun.serve({
 
       case "/token": {
         const form = await request.formData();
-        if (form.get("client_id") !== clientId || form.get("client_secret") !== clientSecret) {
+        const basic = request.headers.get("authorization")?.match(/^Basic (.+)$/)?.[1];
+        const [basicId, basicSecret] = basic ? atob(basic).split(":").map(decodeURIComponent) : [];
+        const id = basic ? basicId : form.get("client_id");
+        const secret = basic ? basicSecret : form.get("client_secret");
+        if (id !== clientId || secret !== clientSecret) {
           return json({ error: "invalid_client" }, 401);
         }
         const grant = codes.get(String(form.get("code")));
@@ -93,18 +138,29 @@ Bun.serve({
         }
         const accessToken = crypto.randomUUID();
         tokens.set(accessToken, grant.account);
-        const { sub, email, name, roles } = grant.account;
+        const { sub, email, name, picture, roles, slim } = grant.account;
         const idToken = await sign({
-          iss: issuer, aud: clientId, sub, email, name, sid: grant.sid, iat: now(), exp: now() + 300,
-          ...(roles ? { immich_role: roles } : {}),
+          iss: issuer, aud: clientId, sub, sid: grant.sid, iat: now(), exp: now() + 300,
+          ...(slim ? {} : { email, name, picture }),
+          ...(roles && !slim ? { immich_role: roles } : {}),
         });
         return json({ access_token: accessToken, id_token: idToken, token_type: "Bearer", expires_in: 300 });
       }
 
       case "/userinfo": {
         const account = tokens.get(request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "");
-        return account ? json(account) : json({ error: "invalid_token" }, 401);
+        if (!account) return json({ error: "invalid_token" }, 401);
+        const { slim, signedUserinfo, roles, ...claims } = account;
+        const profile = { ...claims, ...(roles ? { immich_role: roles } : {}) };
+        if (signedUserinfo) {
+          const token = await sign({ ...profile, iss: issuer, aud: clientId });
+          return new Response(token, { headers: { "content-type": "application/jwt" } });
+        }
+        return json(profile);
       }
+
+      case "/picture.png":
+        return new Response(Buffer.from(picturePng, "base64"), { headers: { "content-type": "image/png" } });
 
       case "/end-session":
         return new Response("logged out");
