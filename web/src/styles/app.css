@@ -1,0 +1,21 @@
+/* the account menu is anchored to its button where anchor positioning exists. */
+.account-trigger {
+  anchor-name: --account;
+}
+
+#account-menu {
+  inset: auto;
+  top: 3.75rem;
+  right: 1rem;
+  margin: 0;
+}
+
+@supports (position-area: bottom) {
+  #account-menu {
+    position-anchor: --account;
+    position-area: bottom span-left;
+    top: auto;
+    right: auto;
+    margin-top: 0.5rem;
+  }
+}

@@ -1,8 +1,10 @@
 import solid from "@solidjs/vite-plugin";
+import unocss from "unocss/vite";
+import icons from "unplugin-icons/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: [solid()],
+  plugins: [unocss(), icons({ compiler: "solid" }), solid()],
   server: {
     port: 5173,
     proxy: {

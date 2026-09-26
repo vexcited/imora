@@ -1,7 +1,12 @@
+import { Title } from "@solidjs/meta";
 import { revalidate, useNavigate, useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
+import IconKey from "~icons/tabler/key";
 
 import { ApiError, auth } from "../api";
+import Alert from "../components/Alert";
+import Logo from "../components/Logo";
+import Spinner from "../components/Spinner";
 import { getFeatures, getMe, getServerConfig } from "../queries";
 
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
@@ -70,41 +75,54 @@ function LoginOptions() {
     }
   };
 
-  return (
-    <>
-      <Show when={config().loginPageMessage}>
-        <p class="muted">{config().loginPageMessage}</p>
-      </Show>
+  const oauthButton = () => (
+    <button
+      class={features().passwordLogin ? "btn-secondary w-full" : "btn-primary w-full"}
+      onClick={startOAuth}
+      disabled={busy()}
+    >
+      <IconKey class="size-4.5" />
+      {config().oauthButtonText || "Login with OAuth"}
+    </button>
+  );
 
-      <Show when={error()}>
-        <p class="error" role="alert">
-          {error()}
-        </p>
-      </Show>
+  return (
+    <div class="flex flex-col gap-5">
+      <p class="text-center text-[17px] leading-relaxed muted">
+        {config().loginPageMessage || "Sign in to see the photos and memories you share with your family."}
+      </p>
+
+      <Show when={error()}>{(error) => <Alert message={error()} />}</Show>
 
       <Show when={features().passwordLogin}>
-        <form class="stack" onSubmit={submit}>
-          <label>
+        <form class="flex flex-col gap-3" onSubmit={submit}>
+          <label class="sr-only" for="email">
             Email
-            <input
-              type="email"
-              autocomplete="email"
-              required
-              value={email()}
-              onInput={(e) => setEmail(e.currentTarget.value)}
-            />
           </label>
-          <label>
+          <input
+            id="email"
+            class="field"
+            type="email"
+            placeholder="Email"
+            autocomplete="email"
+            required
+            value={email()}
+            onInput={(e) => setEmail(e.currentTarget.value)}
+          />
+          <label class="sr-only" for="password">
             Password
-            <input
-              type="password"
-              autocomplete="current-password"
-              required
-              value={password()}
-              onInput={(e) => setPassword(e.currentTarget.value)}
-            />
           </label>
-          <button class="button" type="submit" disabled={busy()}>
+          <input
+            id="password"
+            class="field"
+            type="password"
+            placeholder="Password"
+            autocomplete="current-password"
+            required
+            value={password()}
+            onInput={(e) => setPassword(e.currentTarget.value)}
+          />
+          <button class="btn-primary mt-2 w-full" type="submit" disabled={busy()}>
             Sign in
           </button>
         </form>
@@ -112,29 +130,36 @@ function LoginOptions() {
 
       <Show when={features().oauth}>
         <Show when={features().passwordLogin}>
-          <div class="divider">or</div>
+          <div class="flex items-center gap-4 text-[13px] faint before:(h-px flex-1 bg-hairline content-[''] dark:bg-hairline-dark) after:(h-px flex-1 bg-hairline content-[''] dark:bg-hairline-dark)">
+            or
+          </div>
         </Show>
-        <button class="button secondary" onClick={startOAuth} disabled={busy()}>
-          {config().oauthButtonText || "Login with OAuth"}
-        </button>
+        {oauthButton()}
       </Show>
 
       <Show when={!features().oauth && !features().passwordLogin}>
-        <p class="muted">Login has been disabled on this server.</p>
+        <p class="text-center muted">Signing in has been turned off on this server.</p>
       </Show>
-    </>
+    </div>
   );
 }
 
 export default function Login() {
   return (
-    <main class="centered">
-      <div class="card login">
-        <img class="logo" src="/favicon.svg" alt="" />
-        <h1>Sign in to Imora</h1>
-        <Loading fallback={<p class="muted">Loading...</p>}>
-          <LoginOptions />
-        </Loading>
+    <main class="relative grid min-h-screen place-items-center overflow-hidden px-4 py-12">
+      <Title>Sign in · Imora</Title>
+      <div
+        class="pointer-events-none absolute inset-x-0 top-0 h-[36rem] bg-[radial-gradient(ellipse_at_top,rgba(171,115,242,0.22),transparent_65%)]"
+        aria-hidden="true"
+      />
+      <div class="relative flex w-full max-w-[380px] flex-col items-center">
+        <Logo size={64} />
+        <h1 class="display mt-7 text-center text-[40px] leading-tight">Welcome home</h1>
+        <div class="mt-4 w-full">
+          <Loading fallback={<Spinner />}>
+            <LoginOptions />
+          </Loading>
+        </div>
       </div>
     </main>
   );

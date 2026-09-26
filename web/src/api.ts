@@ -46,6 +46,7 @@ export type User = {
   email: string;
   profileImagePath: string;
   avatarColor: string;
+  profileChangedAt: string;
   isAdmin: boolean;
   oauthId: string;
   createdAt: string;
