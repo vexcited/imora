@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     access::{self, Permission},
-    auth::{Auth, perm},
+    auth::{Auth, Shared, perm},
     db::raw::Sql,
     error::{ApiError, ApiResult},
     http::{Dto, Id, Query, Validator},
@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/{id}/thumbnail", get(thumbnail))
+    Router::new().route("/{id}/original", get(original)).route("/{id}/thumbnail", get(thumbnail))
 }
 
 const SIZES: [&str; 4] = ["original", "fullsize", "preview", "thumbnail"];
@@ -137,7 +137,7 @@ async fn find_thumbnail(db: &mut toasty::Db, id: Uuid, size: &str, edited: bool)
 
 async fn thumbnail(
     State(state): State<AppState>,
-    auth: Auth<perm::AssetView>,
+    auth: Auth<Shared<perm::AssetView>>,
     Id(id): Id,
     Query(options): Query<MediaOptions>,
     OriginalUri(uri): OriginalUri,
@@ -153,10 +153,12 @@ async fn thumbnail(
     let mut db = state.db();
     access::require(&mut db, &auth, Permission::AssetView, &[id]).await?;
 
+    // links always serve the edited version.
+    let edited = options.edited || auth.shared_link.is_some();
     let size = options.size.as_deref().unwrap_or("thumbnail");
-    let file = find_thumbnail(&mut db, id, size, options.edited).await?;
+    let file = find_thumbnail(&mut db, id, size, edited).await?;
 
-    if size == "fullsize" && media::is_web_supported_image(&file.original_path) && !options.edited {
+    if size == "fullsize" && media::is_web_supported_image(&file.original_path) && !edited {
         return Ok(redirect(&headers, &method, &format!("original?{}", search_without_size(uri.query(), None))));
     }
     if options.size.as_deref() == Some("fullsize") && file.path.is_none() {
@@ -165,11 +167,89 @@ async fn thumbnail(
     }
 
     let path = file.path.ok_or_else(|| ApiError::not_found_message("Asset media not found"))?;
-    let file_name = format!("{}_{size}{}", media::file_stem(&file.original_file_name), media::extension(&path));
+    // links hiding metadata name the file after the asset id.
+    let id_text = id.to_string();
+    let base = if auth.shows_metadata() { media::file_stem(&file.original_file_name) } else { &id_text };
+    let file_name = format!("{base}_{size}{}", media::extension(&path));
     let options = SendFile {
         content_type: Some(media::lookup(&path)),
         cache_control: PRIVATE_WITH_CACHE,
         file_name: Some(&file_name),
+        disposition: "inline",
+    };
+    send_file(std::path::Path::new(&path), request, options).await
+}
+
+/// `AssetDownloadOriginalDto`.
+pub struct OriginalOptions {
+    edited: bool,
+    download: bool,
+}
+
+impl Dto for OriginalOptions {
+    fn validate(v: &mut Validator) -> Self {
+        Self {
+            edited: v.optional_stringbool("edited").unwrap_or(false),
+            download: v.optional_stringbool("download").unwrap_or(false),
+        }
+    }
+}
+
+/// `getForOriginal`: the original path and, when asked, the edited full size or video.
+pub async fn find_originals(
+    db: &mut toasty::Db,
+    ids: &[Uuid],
+    edited: bool,
+) -> ApiResult<Vec<(Uuid, String, String, Option<String>)>> {
+    let mut sql = Sql::default();
+    let list = sql.uuids(ids);
+    let edited_path = if edited {
+        r#"(select "asset_file"."path" from "asset_file" where "asset_file"."assetId" = "asset"."id"
+          and "asset_file"."isEdited" = true and "asset_file"."type" in ('fullsize', 'encoded_video')
+          order by "asset_file"."type" asc limit 1)"#
+    } else {
+        "null"
+    };
+    sql.push(&format!(
+        r#"select "asset"."id", "originalFileName", "originalPath", {edited_path} from "asset" where "asset"."id" = any({list})"#
+    ));
+    Ok(sql
+        .text_rows(db)
+        .await?
+        .into_iter()
+        .filter_map(|row| {
+            let mut columns = row.into_iter();
+            let id = columns.next().flatten()?.parse().ok()?;
+            let name = columns.next().flatten().unwrap_or_default();
+            let path = columns.next().flatten().unwrap_or_default();
+            Some((id, name, path, columns.next().flatten()))
+        })
+        .collect())
+}
+
+async fn original(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetDownload>>,
+    Id(id): Id,
+    Query(options): Query<OriginalOptions>,
+    request: Request,
+) -> ApiResult<Response> {
+    let mut db = state.db();
+    access::require(&mut db, &auth, Permission::AssetDownload, &[id]).await?;
+
+    let edited = options.edited || auth.shared_link.is_some();
+    let (_, name, original_path, edited_path) = find_originals(&mut db, &[id], edited)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::internal("no result"))?;
+    let path = edited_path.unwrap_or(original_path);
+    let file_name = format!("{}{}", media::file_stem(&name), media::extension(&path));
+    let options = SendFile {
+        content_type: Some(media::lookup(&path)),
+        cache_control: PRIVATE_WITH_CACHE,
+        file_name: Some(&file_name),
+        disposition: if options.download { "attachment" } else { "inline" },
     };
     send_file(std::path::Path::new(&path), request, options).await
 }

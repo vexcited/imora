@@ -140,6 +140,8 @@ pub struct SendFile<'a> {
     pub content_type: Option<&'a str>,
     pub cache_control: &'a str,
     pub file_name: Option<&'a str>,
+    /// `inline` or `attachment`, only written with a file name.
+    pub disposition: &'a str,
 }
 
 /// `res.sendFile` from express: weak etag of size and mtime, conditional and range requests.
@@ -171,7 +173,7 @@ pub async fn send_file(path: &Path, request: Request, options: SendFile<'_>) -> 
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(content_type).map_err(ApiError::internal)?);
     }
     if let Some(file_name) = options.file_name {
-        let disposition = format!("inline; filename*=UTF-8''{}", encode_uri_component(file_name));
+        let disposition = format!("{}; filename*=UTF-8''{}", options.disposition, encode_uri_component(file_name));
         headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&disposition).map_err(ApiError::internal)?);
     }
     headers.insert(header::ETAG, HeaderValue::from_str(&etag).map_err(ApiError::internal)?);

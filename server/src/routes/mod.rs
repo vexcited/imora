@@ -1,14 +1,19 @@
+mod activities;
+mod albums;
 mod api_keys;
 mod assets;
 mod auth;
+mod download;
 mod oauth;
 mod server;
 mod sessions;
+mod shared_links;
 mod timeline;
 mod users;
 
 use axum::{Router, http::Method, middleware::from_fn};
 
+pub use assets::find_originals;
 pub use oauth::encode_url;
 
 use crate::{http::middleware, state::AppState};
@@ -23,6 +28,10 @@ pub fn api() -> Router<AppState> {
         .nest("/api-keys", api_keys::router())
         .nest("/timeline", timeline::router())
         .nest("/assets", assets::router())
+        .nest("/albums", albums::router())
+        .nest("/activities", activities::router())
+        .nest("/shared-links", shared_links::router())
+        .nest("/download", download::router())
         .route_layer(from_fn(middleware::route_errors))
         .method_not_allowed_fallback(middleware::not_found)
         .fallback(middleware::not_found)
@@ -75,6 +84,37 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/timeline/bucket") => "getTimeBucket",
         ("GET", "/timeline/bucket-covers") => "getTimeBucketCovers",
         ("GET", "/assets/{id}/thumbnail") => "viewAsset",
+        ("GET", "/albums") => "getAllAlbums",
+        ("POST", "/albums") => "createAlbum",
+        ("GET", "/albums/statistics") => "getAlbumStatistics",
+        ("GET", "/albums/names") => "getAlbumNames",
+        ("PUT", "/albums/assets") => "addAssetsToAlbums",
+        ("GET", "/albums/{id}") => "getAlbumInfo",
+        ("PATCH", "/albums/{id}") => "updateAlbumInfo",
+        ("DELETE", "/albums/{id}") => "deleteAlbum",
+        ("GET", "/albums/{id}/map-markers") => "getAlbumMapMarkers",
+        ("PUT", "/albums/{id}/assets") => "addAssetsToAlbum",
+        ("DELETE", "/albums/{id}/assets") => "removeAssetFromAlbum",
+        ("PUT", "/albums/{id}/users") => "addUsersToAlbum",
+        ("PUT", "/albums/{id}/user/{userId}") => "updateAlbumUser",
+        ("DELETE", "/albums/{id}/user/{userId}") => "removeUserFromAlbum",
+        ("GET", "/activities") => "getActivities",
+        ("POST", "/activities") => "createActivity",
+        ("GET", "/activities/statistics") => "getActivityStatistics",
+        ("DELETE", "/activities/{id}") => "deleteActivity",
+        ("GET", "/users") => "searchUsers",
+        ("GET", "/assets/{id}/original") => "downloadAsset",
+        ("GET", "/shared-links") => "getAllSharedLinks",
+        ("POST", "/shared-links") => "createSharedLink",
+        ("POST", "/shared-links/login") => "sharedLinkLogin",
+        ("GET", "/shared-links/me") => "getMySharedLink",
+        ("GET", "/shared-links/{id}") => "getSharedLinkById",
+        ("PATCH", "/shared-links/{id}") => "updateSharedLink",
+        ("DELETE", "/shared-links/{id}") => "removeSharedLink",
+        ("PUT", "/shared-links/{id}/assets") => "addSharedLinkAssets",
+        ("DELETE", "/shared-links/{id}/assets") => "removeSharedLinkAssets",
+        ("POST", "/download/info") => "getDownloadInfo",
+        ("POST", "/download/archive") => "downloadArchive",
         _ => return None,
     };
     Some(name)

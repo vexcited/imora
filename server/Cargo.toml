@@ -36,3 +36,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 webp = { version = "0.3", default-features = false }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+crc32fast = "1.5.2"
+futures-util = "0.3.34"
