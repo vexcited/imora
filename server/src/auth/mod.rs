@@ -104,6 +104,8 @@ pub mod perm {
       UserRead => Some("user.read");
       UserProfileImageRead => Some("userProfileImage.read");
       ServerAbout => Some("server.about");
+      AssetRead => Some("asset.read");
+      AssetView => Some("asset.view");
     }
 }
 

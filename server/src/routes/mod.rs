@@ -1,11 +1,15 @@
 mod api_keys;
+mod assets;
 mod auth;
 mod oauth;
 mod server;
 mod sessions;
+mod timeline;
 mod users;
 
 use axum::{Router, http::Method, middleware::from_fn};
+
+pub use oauth::encode_url;
 
 use crate::{http::middleware, state::AppState};
 
@@ -17,6 +21,8 @@ pub fn api() -> Router<AppState> {
         .nest("/users", users::router())
         .nest("/sessions", sessions::router())
         .nest("/api-keys", api_keys::router())
+        .nest("/timeline", timeline::router())
+        .nest("/assets", assets::router())
         .route_layer(from_fn(middleware::route_errors))
         .method_not_allowed_fallback(middleware::not_found)
         .fallback(middleware::not_found)
@@ -65,6 +71,10 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("PATCH", "/api-keys/{id}") => "updateApiKeyV3",
         ("POST", "/api-keys/{id}/rotate") => "rotateApiKey",
         ("DELETE", "/api-keys/{id}") => "deleteApiKey",
+        ("GET", "/timeline/buckets") => "getTimeBuckets",
+        ("GET", "/timeline/bucket") => "getTimeBucket",
+        ("GET", "/timeline/bucket-covers") => "getTimeBucketCovers",
+        ("GET", "/assets/{id}/thumbnail") => "viewAsset",
         _ => return None,
     };
     Some(name)
