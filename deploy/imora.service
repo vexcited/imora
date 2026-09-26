@@ -1,0 +1,23 @@
+[Unit]
+Description=Imora, an immich compatible server
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=immich
+Group=immich
+# reuses the database settings of the immich install next to it.
+EnvironmentFile=/opt/immich/.env
+Environment=IMORA_PORT=2284
+Environment=IMORA_WEB_ROOT=/opt/imora/web
+Environment=RUST_LOG=imora=info,tower_http=info
+ExecStart=/opt/imora/imora
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
