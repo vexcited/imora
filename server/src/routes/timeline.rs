@@ -7,7 +7,7 @@ use axum::{
 };
 
 use crate::{
-    auth::{Auth, perm},
+    auth::{Auth, Shared, perm},
     error::ApiResult,
     http::Query,
     state::AppState,
@@ -25,7 +25,7 @@ fn json(body: String) -> Response {
 
 async fn buckets(
     State(state): State<AppState>,
-    auth: Auth<perm::AssetRead>,
+    auth: Auth<Shared<perm::AssetRead>>,
     Query(query): Query<TimeBucketQuery>,
 ) -> ApiResult<Response> {
     Ok(json(timeline::buckets(&mut state.db(), &auth, query).await?))
@@ -33,7 +33,7 @@ async fn buckets(
 
 async fn bucket(
     State(state): State<AppState>,
-    auth: Auth<perm::AssetRead>,
+    auth: Auth<Shared<perm::AssetRead>>,
     Query(query): Query<TimeBucketAssetQuery>,
 ) -> ApiResult<Response> {
     Ok(json(timeline::bucket(&mut state.db(), &auth, query).await?))
@@ -41,7 +41,7 @@ async fn bucket(
 
 async fn covers(
     State(state): State<AppState>,
-    auth: Auth<perm::AssetRead>,
+    auth: Auth<Shared<perm::AssetRead>>,
     Query(query): Query<TimeBucketCoverQuery>,
 ) -> ApiResult<Response> {
     Ok(json(timeline::covers(&mut state.db(), &auth, query).await?))

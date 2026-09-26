@@ -203,6 +203,10 @@ async fn checks(db: &mut toasty::Db, auth: &AuthContext, dto: &mut TimeBucketQue
         }
     }
 
+    if !auth.shows_metadata() {
+        dto.with_coordinates = Some(false);
+    }
+
     let archived = matches!(visibility, Some("archive") | None);
     let favorite = dto.is_favorite.is_some();
     let trashed = dto.is_trashed == Some(true);
@@ -257,7 +261,12 @@ async fn options(db: &mut toasty::Db, auth: &AuthContext, dto: TimeBucketQuery) 
     if dto.ocr.is_some() {
         return Err(unsupported("ocr filtering"));
     }
-    if dto.album_id.is_some() && spaces {
+    // a link reads contributions from the one space it was created from, `getAlbumSpaceIds`.
+    let album_spaces = match &auth.shared_link {
+        Some(link) => link.space_id.is_some(),
+        None => spaces,
+    };
+    if dto.album_id.is_some() && album_spaces {
         return Err(unsupported("browsing albums linked to shared spaces"));
     }
 
@@ -293,7 +302,7 @@ fn escape_like(value: &str) -> String {
 }
 
 /// `new Date(input).toISOString()` for the iso formats javascript parses.
-fn js_date(input: &str) -> Option<String> {
+pub fn js_date(input: &str) -> Option<String> {
     use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
     static DATE_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$").unwrap());
@@ -575,6 +584,8 @@ pub async fn bucket(db: &mut toasty::Db, auth: &AuthContext, query: TimeBucketAs
 
     let coordinates = q.with_coordinates == Some(true);
     let stacked = q.with_stacked == Some(true);
+    // links hiding metadata leave out where assets were taken.
+    let places = auth.shows_metadata();
     let date_order = if q.order_by.as_deref() == Some("createdAt") {
         r#""createdAt""#
     } else {
@@ -594,9 +605,8 @@ pub async fn bucket(db: &mut toasty::Db, auth: &AuthContext, query: TimeBucketAs
             asset."fileCreatedAt" at time zone 'utc' as "fileCreatedAt",
             asset."createdAt" at time zone 'utc' as "createdAt",
             encode("asset"."thumbhash", 'base64') as "thumbhash",
-            "asset_exif"."projectionType",
             coalesce(case when asset."height" = 0 or asset."width" = 0 then 1 else round(asset."width"::numeric / asset."height"::numeric, 3) end, 1) as "ratio",
-            "asset_exif"."city", "asset_exif"."country"{coordinate_columns}{stack_column}
+            "asset_exif"."projectionType"{place_columns}{coordinate_columns}{stack_column}
           from "filtered"
           inner join "asset" on "asset"."id" = "filtered"."id"
           inner join "asset_exif" on "asset"."id" = "asset_exif"."assetId"{stack_join}
@@ -618,13 +628,17 @@ pub async fn bucket(db: &mut toasty::Db, auth: &AuthContext, query: TimeBucketAs
             coalesce(array_agg("projectionType"), '{{}}') as "projectionType",
             coalesce(array_agg("ratio"), '{{}}') as "ratio",
             coalesce(array_agg("status"), '{{}}') as "status",
-            coalesce(array_agg("thumbhash"), '{{}}') as "thumbhash",
-            coalesce(array_agg("city"), '{{}}') as "city",
-            coalesce(array_agg("country"), '{{}}') as "country"{coordinate_aggs}{stack_agg}
+            coalesce(array_agg("thumbhash"), '{{}}') as "thumbhash"{place_aggs}{coordinate_aggs}{stack_agg}
           from "cte"
         )
         select to_json(agg)::text as "assets" from "agg""#,
         conditions = conditions.join(" and "),
+        place_columns = if places { r#", "asset_exif"."city", "asset_exif"."country""# } else { "" },
+        place_aggs = if places {
+            r#", coalesce(array_agg("city"), '{}') as "city", coalesce(array_agg("country"), '{}') as "country""#
+        } else {
+            ""
+        },
         coordinate_columns = if coordinates { r#", "asset_exif"."latitude", "asset_exif"."longitude""# } else { "" },
         stack_column = if stacked { r#", "stack""# } else { "" },
         stack_join = if stacked {
