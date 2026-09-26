@@ -18,6 +18,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+UMask=0077
+# oauth logins store the provider profile picture here.
+ReadWritePaths=/opt/immich/upload/profile
 
 [Install]
 WantedBy=multi-user.target

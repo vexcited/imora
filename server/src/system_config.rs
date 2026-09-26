@@ -35,6 +35,7 @@ fn defaults() -> Value {
         "allowInsecureRequests": false
       },
       "passwordLogin": { "enabled": true },
+      "image": { "thumbnail": { "format": "webp", "size": 250, "quality": 80, "progressive": false } },
       "server": { "externalDomain": "", "loginPageMessage": "", "publicUsers": true },
       "trash": { "enabled": true, "days": 30 },
       "user": { "deleteDelay": 7 },
@@ -62,6 +63,7 @@ fn defaults() -> Value {
 pub struct SystemConfig {
     pub oauth: OAuthConfig,
     pub password_login: Toggle,
+    pub image: ImageConfig,
     pub server: ServerConfig,
     pub trash: TrashConfig,
     pub user: UserConfig,
@@ -71,6 +73,34 @@ pub struct SystemConfig {
     pub notifications: NotificationsConfig,
     pub ffmpeg: FfmpegConfig,
     pub machine_learning: MachineLearningConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImageConfig {
+    pub thumbnail: ThumbnailConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThumbnailConfig {
+    pub format: ImageFormat,
+    pub size: u32,
+    pub quality: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    Jpeg,
+    Webp,
+}
+
+impl ImageFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
