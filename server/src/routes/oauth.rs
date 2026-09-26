@@ -50,7 +50,7 @@ async fn oauth_config(db: &mut toasty::Db) -> ApiResult<OAuthConfig> {
 
 /// `encodeurl`: percent-encodes characters that are not valid in a url, keeping
 /// existing escapes.
-fn encode_url(url: &str) -> String {
+pub fn encode_url(url: &str) -> String {
     let bytes = url.as_bytes();
     let mut output = String::with_capacity(url.len());
     for (index, c) in url.char_indices() {

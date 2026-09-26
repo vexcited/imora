@@ -1,0 +1,196 @@
+use axum::{
+    Router,
+    extract::{OriginalUri, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use uuid::Uuid;
+
+use crate::{
+    access::{self, Permission},
+    auth::{Auth, perm},
+    db::raw::Sql,
+    error::{ApiError, ApiResult},
+    http::{Dto, Id, Query, Validator},
+    media::{self, PRIVATE_WITH_CACHE, SendFile, send_file},
+    state::AppState,
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new().route("/{id}/thumbnail", get(thumbnail))
+}
+
+const SIZES: [&str; 4] = ["original", "fullsize", "preview", "thumbnail"];
+
+/// `AssetMediaOptionsDto`.
+pub struct MediaOptions {
+    size: Option<String>,
+    edited: bool,
+}
+
+impl Dto for MediaOptions {
+    fn validate(v: &mut Validator) -> Self {
+        Self { size: v.optional_enum("size", &SIZES), edited: v.optional_stringbool("edited").unwrap_or(false) }
+    }
+}
+
+/// preference of `accept` for `media_type`, the highest matching q value.
+fn quality(accept: &str, media_type: &str) -> f32 {
+    let (kind, _) = media_type.split_once('/').unwrap_or((media_type, ""));
+    accept
+        .split(',')
+        .filter_map(|range| {
+            let mut parts = range.split(';').map(str::trim);
+            let pattern = parts.next()?;
+            let q = parts.find_map(|p| p.strip_prefix("q=")).and_then(|q| q.parse().ok()).unwrap_or(1.0);
+            let matches = pattern == "*/*" || pattern == media_type || pattern == format!("{kind}/*");
+            matches.then_some(q)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// express `res.redirect`: a 302 whose body depends on what the client accepts.
+fn redirect(headers: &HeaderMap, method: &Method, location: &str) -> Response {
+    let location = crate::routes::encode_url(location);
+    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
+    let (text, html) = match accept {
+        None => (1.0, 1.0),
+        Some(accept) => (quality(accept, "text/plain"), quality(accept, "text/html")),
+    };
+
+    let (content_type, body) = if text > 0.0 && text >= html {
+        (Some("text/plain; charset=utf-8"), format!("Found. Redirecting to {location}"))
+    } else if html > 0.0 {
+        let escaped = location
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;");
+        (Some("text/html; charset=utf-8"), format!("<p>Found. Redirecting to {escaped}</p>"))
+    } else {
+        (None, String::new())
+    };
+
+    let mut response =
+        (StatusCode::FOUND, [(header::LOCATION, location), (header::VARY, "Accept".into())]).into_response();
+    if let Some(content_type) = content_type {
+        response.headers_mut().insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+    }
+    if method != Method::HEAD {
+        *response.body_mut() = body.into();
+    }
+    response
+}
+
+/// the query string of `uri` with `size` removed or replaced, as `URLSearchParams` writes it.
+fn search_without_size(query: Option<&str>, size: Option<&str>) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    let mut replaced = false;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        if key == "size" {
+            // `URLSearchParams.set` replaces the first value in place and drops the others.
+            if let (Some(size), false) = (size, replaced) {
+                serializer.append_pair("size", size);
+                replaced = true;
+            }
+            continue;
+        }
+        serializer.append_pair(&key, &value);
+    }
+    if let (Some(size), false) = (size, replaced) {
+        serializer.append_pair("size", size);
+    }
+    serializer.finish()
+}
+
+struct Thumbnail {
+    original_path: String,
+    original_file_name: String,
+    path: Option<String>,
+}
+
+/// `getForThumbnail`: the requested file, a thumbnail falling back to the preview.
+async fn find_thumbnail(db: &mut toasty::Db, id: Uuid, size: &str, edited: bool) -> ApiResult<Thumbnail> {
+    let types: &[&str] = if size == "thumbnail" { &["thumbnail", "preview"] } else { &[size] };
+    let mut sql = Sql::default();
+    let list = types.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ");
+    let (id, size) = (sql.param(id), sql.param(size));
+    let direction = if edited { "desc" } else { "asc" };
+    sql.push(&format!(
+        r#"select "asset"."originalPath", "asset"."originalFileName", "asset_file"."path" from "asset"
+        left join "asset_file" on "asset"."id" = "asset_file"."assetId" and "asset_file"."type" in ({list})
+        where "asset"."id" = {id}::uuid
+        order by case when asset_file.type = {size} then 0 else 1 end, "asset_file"."isEdited" {direction}
+        limit 1"#
+    ));
+
+    let row = sql.text_rows(db).await?.into_iter().next().ok_or_else(|| ApiError::internal("no result"))?;
+    let mut columns = row.into_iter();
+    Ok(Thumbnail {
+        original_path: columns.next().flatten().unwrap_or_default(),
+        original_file_name: columns.next().flatten().unwrap_or_default(),
+        path: columns.next().flatten(),
+    })
+}
+
+async fn thumbnail(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetView>,
+    Id(id): Id,
+    Query(options): Query<MediaOptions>,
+    OriginalUri(uri): OriginalUri,
+    request: Request,
+) -> ApiResult<Response> {
+    let (headers, method) = (request.headers().clone(), request.method().clone());
+
+    if options.size.as_deref() == Some("original") {
+        tracing::warn!("calling the thumbnail endpoint with size=original is deprecated");
+        return Ok(redirect(&headers, &method, &format!("original?{}", search_without_size(uri.query(), None))));
+    }
+
+    let mut db = state.db();
+    access::require(&mut db, &auth, Permission::AssetView, &[id]).await?;
+
+    let size = options.size.as_deref().unwrap_or("thumbnail");
+    let file = find_thumbnail(&mut db, id, size, options.edited).await?;
+
+    if size == "fullsize" && media::is_web_supported_image(&file.original_path) && !options.edited {
+        return Ok(redirect(&headers, &method, &format!("original?{}", search_without_size(uri.query(), None))));
+    }
+    if options.size.as_deref() == Some("fullsize") && file.path.is_none() {
+        let search = search_without_size(uri.query(), Some("preview"));
+        return Ok(redirect(&headers, &method, &format!("{}?{search}", uri.path())));
+    }
+
+    let path = file.path.ok_or_else(|| ApiError::not_found_message("Asset media not found"))?;
+    let file_name = format!("{}_{size}{}", media::file_stem(&file.original_file_name), media::extension(&path));
+    let options = SendFile {
+        content_type: Some(media::lookup(&path)),
+        cache_control: PRIVATE_WITH_CACHE,
+        file_name: Some(&file_name),
+    };
+    send_file(std::path::Path::new(&path), request, options).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrites_the_size_parameter_like_url_search_params() {
+        assert_eq!(search_without_size(Some("size=original&c=a%20b"), None), "c=a+b");
+        assert_eq!(search_without_size(Some("c=1&size=fullsize&size=x"), Some("preview")), "c=1&size=preview");
+        assert_eq!(search_without_size(Some("c=1"), Some("preview")), "c=1&size=preview");
+    }
+
+    #[test]
+    fn negotiates_like_express() {
+        assert!(
+            quality("text/html,application/xhtml+xml,*/*;q=0.8", "text/html")
+                > quality("text/html,*/*;q=0.8", "text/plain")
+        );
+        assert_eq!(quality("image/*", "text/plain"), 0.0);
+    }
+}
