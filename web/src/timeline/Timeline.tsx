@@ -64,14 +64,22 @@ export type Selection = {
   active: () => boolean;
 };
 
-function Thumbnail(props: { tile: PlacedTile; selection?: Selection; share?: Record<string, string> }) {
+function Thumbnail(props: {
+  tile: PlacedTile;
+  selection?: Selection;
+  share?: Record<string, string>;
+  onOpen?: (asset: TimelineAsset) => void;
+}) {
   const [loaded, setLoaded] = createSignal(false);
   const asset = () => props.tile.asset;
   const selected = () => props.selection?.isSelected(asset().id) ?? false;
 
   return (
     <div
-      class={["group absolute overflow-hidden bg-well dark:bg-panel-raised", { "cursor-pointer": !!props.selection }]}
+      class={[
+        "group absolute overflow-hidden bg-well dark:bg-panel-raised",
+        { "cursor-pointer": !!props.selection || !!props.onOpen },
+      ]}
       style={{
         transform: `translate(${props.tile.left}px, ${props.tile.top}px)`,
         width: `${props.tile.width}px`,
@@ -79,7 +87,11 @@ function Thumbnail(props: { tile: PlacedTile; selection?: Selection; share?: Rec
         "background-image": asset().thumbhash && !selected() ? `url(${placeholder(asset().thumbhash!)})` : undefined,
         "background-size": "cover",
       }}
-      onClick={() => props.selection?.active() && props.selection.toggle(asset())}
+      data-asset={asset().id}
+      onClick={() => {
+        if (props.selection?.active()) props.selection.toggle(asset());
+        else props.onOpen?.(asset());
+      }}
     >
       <img
         class={[
@@ -89,7 +101,7 @@ function Thumbnail(props: { tile: PlacedTile; selection?: Selection; share?: Rec
         src={thumbnailUrl(asset(), props.share)}
         alt=""
         decoding="async"
-        draggable={false}
+        draggable="false"
         onLoad={() => setLoaded(true)}
       />
       <Show when={!asset().isImage && asset().duration !== null}>
@@ -142,12 +154,28 @@ function Thumbnail(props: { tile: PlacedTile; selection?: Selection; share?: Rec
   );
 }
 
+/** what pages and the viewer can ask of a mounted timeline. */
+export type TimelineController = {
+  /**
+   * the asset `step` places after or before `id`, loading months as needed.
+   * `month` is the asset's bucket, `2024-06-01`, for assets opened before their month loaded.
+   */
+  neighbor: (id: string, step: 1 | -1, month?: string) => Promise<TimelineAsset | undefined>;
+  find: (id: string) => TimelineAsset | undefined;
+  /** scrolls until the asset is on screen. */
+  reveal: (id: string) => void;
+  /** drops assets that left this timeline, like trashed or archived ones. */
+  remove: (ids: string[]) => void;
+};
+
 type TimelineProps = {
   options: TimelineOptions;
   /** scrolls with the grid, above the first month. */
   header?: JSX.Element;
   empty?: JSX.Element;
   selection?: Selection;
+  onOpen?: (asset: TimelineAsset) => void;
+  controller?: (controller: TimelineController) => void;
 };
 
 export default function Timeline(props: TimelineProps) {
@@ -308,10 +336,83 @@ export default function Timeline(props: TimelineProps) {
 
   const skeletons = createMemo(() => nearby().filter((section) => !section.loaded));
 
+  // the month list, which neighbor lookups can wait on before the grid mounted.
+  const listed = untrack(() => getBuckets(props.options));
+
+  const fetchBucket = async (key: string) => {
+    const known = loaded().get(key);
+    if (known) return known;
+    const assets = await getBucket(props.options, key);
+    setLoaded((map) => new Map(map).set(key, assets));
+    return assets;
+  };
+
+  untrack(() => props.controller)?.({
+    async neighbor(id, step, month) {
+      const list = buckets() ?? (await listed.catch(() => []));
+      let index = list.findIndex((bucket) =>
+        loaded()
+          .get(bucket.timeBucket)
+          ?.some((asset) => asset.id === id),
+      );
+      if (index < 0 && month) {
+        index = list.findIndex((bucket) => bucket.timeBucket === month);
+        if (index < 0 || !(await fetchBucket(month)).some((asset) => asset.id === id)) return undefined;
+      }
+      if (index < 0) return undefined;
+      let assets = loaded().get(list[index].timeBucket)!;
+      let position = assets.findIndex((asset) => asset.id === id) + step;
+      while (position < 0 || position >= assets.length) {
+        index += step;
+        if (index < 0 || index >= list.length) return undefined;
+        assets = await fetchBucket(list[index].timeBucket);
+        position = step > 0 ? 0 : assets.length - 1;
+      }
+      return assets[position];
+    },
+    find(id) {
+      for (const assets of loaded().values()) {
+        const found = assets.find((asset) => asset.id === id);
+        if (found) return found;
+      }
+    },
+    reveal(id) {
+      const { sections } = anchored();
+      for (const section of sections) {
+        for (const day of section.days) {
+          for (const row of day.rows) {
+            if (!row.tiles.some((tile) => tile.asset.id === id)) continue;
+            const top = gridTop() + section.top + day.top + row.top;
+            if (top < scroller.scrollTop || top + row.height > scroller.scrollTop + viewport()) {
+              scroller.scrollTop = top - (viewport() - row.height) / 2;
+            }
+            return;
+          }
+        }
+      }
+    },
+    remove(ids) {
+      const gone = new Set(ids);
+      const counts = new Map<string, number>();
+      setLoaded((map) => {
+        const next = new Map<string, TimelineAsset[]>();
+        for (const [key, assets] of map) {
+          const kept = assets.filter((asset) => !gone.has(asset.id));
+          counts.set(key, assets.length - kept.length);
+          next.set(key, kept);
+        }
+        return next;
+      });
+      setBuckets((list) =>
+        list
+          ?.map((bucket) => ({ ...bucket, count: bucket.count - (counts.get(bucket.timeBucket) ?? 0) }))
+          .filter((bucket) => bucket.count > 0),
+      );
+    },
+  });
+
   onSettled(() => {
-    getBuckets(props.options)
-      .then(setBuckets)
-      .catch((error) => setError(error.message));
+    listed.then(setBuckets).catch((error) => setError(error.message));
 
     const observer = new ResizeObserver(([entry]) => {
       setWidth(entry.contentRect.width);
@@ -412,7 +513,14 @@ export default function Timeline(props: TimelineProps) {
               </For>
 
               <For each={tiles()} keyed={(tile) => tile.asset.id}>
-                {(tile) => <Thumbnail tile={tile()} selection={props.selection} share={shareParams(props.options)} />}
+                {(tile) => (
+                  <Thumbnail
+                    tile={tile()}
+                    selection={props.selection}
+                    share={shareParams(props.options)}
+                    onOpen={props.onOpen}
+                  />
+                )}
               </For>
             </div>
           </Show>

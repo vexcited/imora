@@ -44,7 +44,7 @@ export type Activity = {
 };
 
 export const albums = {
-  list: (filter: { isOwned?: boolean; isShared?: boolean } = {}) => {
+  list: (filter: { isOwned?: boolean; isShared?: boolean; assetId?: string } = {}) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(filter)) if (value !== undefined) params.set(key, String(value));
     return api<Album[]>("GET", `/albums${params.size ? `?${params}` : ""}`);

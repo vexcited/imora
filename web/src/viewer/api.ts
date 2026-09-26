@@ -1,0 +1,110 @@
+// the endpoints behind the asset viewer.
+
+import { api } from "../api";
+import type { UserSummary } from "../albums/api";
+import type { ShareAuth } from "../sharing/api";
+
+export type Exif = {
+  make: string | null;
+  model: string | null;
+  exifImageWidth: number | null;
+  exifImageHeight: number | null;
+  fileSizeInByte: number | null;
+  orientation: string | null;
+  dateTimeOriginal: string | null;
+  timeZone: string | null;
+  lensModel: string | null;
+  fNumber: number | null;
+  focalLength: number | null;
+  iso: number | null;
+  exposureTime: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  city: string | null;
+  state: string | null;
+  country: string | null;
+  description: string | null;
+  projectionType: string | null;
+  rating: number | null;
+};
+
+export type Person = {
+  id: string;
+  name: string;
+  birthDate: string | null;
+  thumbnailPath: string;
+  isHidden: boolean;
+};
+
+export type Tag = { id: string; name: string; value: string; color?: string };
+
+export type Asset = {
+  id: string;
+  type: "IMAGE" | "VIDEO" | "AUDIO" | "OTHER";
+  ownerId?: string;
+  owner?: UserSummary;
+  originalFileName?: string;
+  originalMimeType?: string;
+  thumbhash: string | null;
+  fileCreatedAt?: string;
+  localDateTime: string;
+  isFavorite?: boolean;
+  isArchived?: boolean;
+  isTrashed?: boolean;
+  visibility?: "archive" | "timeline" | "hidden" | "locked";
+  duration: string | number | null;
+  exifInfo?: Exif;
+  livePhotoVideoId?: string | null;
+  tags?: Tag[];
+  people?: Person[];
+  stack?: { id: string; primaryAssetId: string; assetCount: number } | null;
+  hasMetadata: boolean;
+  width: number | null;
+  height: number | null;
+};
+
+export type OcrBox = {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  x3: number;
+  y3: number;
+  x4: number;
+  y4: number;
+  text: string;
+};
+
+export type AssetChanges = Partial<{
+  isFavorite: boolean;
+  visibility: "archive" | "timeline";
+  description: string;
+  rating: number | null;
+  dateTimeOriginal: string;
+}>;
+
+const query = (share?: ShareAuth, extra: Record<string, string> = {}) => {
+  const params = new URLSearchParams({ ...share, ...extra });
+  return params.size ? `?${params}` : "";
+};
+
+export const assets = {
+  get: (id: string, share?: ShareAuth) => api<Asset>("GET", `/assets/${id}${query(share)}`),
+  update: (id: string, changes: AssetChanges) => api<Asset>("PUT", `/assets/${id}`, changes),
+  trash: (ids: string[]) => api<void>("DELETE", "/assets", { ids }),
+  restore: (ids: string[]) => api<{ count: number }>("POST", "/trash/restore/assets", { ids }),
+  ocr: (id: string, share?: ShareAuth) => api<OcrBox[]>("GET", `/assets/${id}/ocr${query(share)}`),
+  stack: (id: string) => api<{ id: string; primaryAssetId: string; assets: Asset[] }>("GET", `/stacks/${id}`),
+};
+
+export const mediaUrl = (
+  id: string,
+  size: "thumbnail" | "preview" | "fullsize",
+  share?: ShareAuth,
+  cache?: string | null,
+) => `/api/assets/${id}/thumbnail${query(share, { size, ...(cache ? { c: cache } : {}) })}`;
+
+export const playbackUrl = (id: string, share?: ShareAuth) => `/api/assets/${id}/video/playback${query(share)}`;
+
+export const personThumbnailUrl = (id: string) => `/api/people/${id}/thumbnail`;

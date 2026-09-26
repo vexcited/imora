@@ -1,0 +1,38 @@
+// ties the viewer to a page's url, `<base>/photos/<id>` opens it over the page's timeline.
+// the photos page is its own base, its viewer lives at `/photos/<id>`.
+
+import { useNavigate } from "@solidjs/router";
+
+import type { TimelineAsset } from "../timeline/api";
+import type { TimelineController } from "../timeline/Timeline";
+import type { ViewerProps } from "./Viewer";
+
+export function createViewerRoute(base: () => string) {
+  const navigate = useNavigate();
+  const at = (id: string) => (base() === "/photos" ? `/photos/${id}` : `${base()}/photos/${id}`);
+  let controller: TimelineController | undefined;
+  // opened from the grid, closing goes back instead of stacking another history entry.
+  let opened = false;
+
+  const props: Pick<ViewerProps, "neighbor" | "onNavigate" | "onClose" | "onRemoved"> = {
+    neighbor: (id, step, month) => controller?.neighbor(id, step, month) ?? Promise.resolve(undefined),
+    onNavigate: (id) => navigate(at(id), { replace: true }),
+    onClose: (id) => {
+      if (opened) {
+        opened = false;
+        history.back();
+      } else navigate(base(), { replace: true });
+      requestAnimationFrame(() => controller?.reveal(id));
+    },
+    onRemoved: (ids) => controller?.remove(ids),
+  };
+
+  return {
+    props,
+    bind: (bound: TimelineController) => (controller = bound),
+    open: (asset: Pick<TimelineAsset, "id">) => {
+      opened = true;
+      navigate(at(asset.id));
+    },
+  };
+}

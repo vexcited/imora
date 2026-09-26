@@ -22,6 +22,8 @@ import {
 } from "../sharing/api";
 import { thumbnailUrl } from "../timeline/api";
 import Timeline, { placeholder } from "../timeline/Timeline";
+import { createViewerRoute } from "../viewer/route";
+import Viewer from "../viewer/Viewer";
 
 type State = { kind: "loading" } | { kind: "invalid" } | { kind: "password" } | { kind: "ready"; link: SharedLink };
 
@@ -87,7 +89,7 @@ function formatDuration(ms: number) {
 }
 
 /** the assets of an individual link, in rows that keep each photo's shape. */
-function AssetGrid(props: { assets: SharedAsset[]; auth: ShareAuth }) {
+function AssetGrid(props: { assets: SharedAsset[]; auth: ShareAuth; onOpen: (asset: SharedAsset) => void }) {
   return (
     <div class="flex flex-wrap gap-1 px-1 pb-16 sm:px-6">
       <For each={props.assets} keyed={(asset) => asset.id}>
@@ -95,8 +97,10 @@ function AssetGrid(props: { assets: SharedAsset[]; auth: ShareAuth }) {
           const ratio = () => (asset().width && asset().height ? asset().width! / asset().height! : 1);
           const length = () => (asset().type === "VIDEO" ? duration(asset().duration) : null);
           return (
-            <div
-              class="relative h-44 grow overflow-hidden bg-well dark:bg-panel-raised sm:h-60"
+            <button
+              class="relative h-44 grow cursor-pointer overflow-hidden bg-well dark:bg-panel-raised sm:h-60"
+              aria-label={asset().originalFileName ?? "Open"}
+              onClick={() => props.onOpen(asset())}
               style={{
                 "flex-basis": `${ratio() * 176}px`,
                 "flex-grow": ratio(),
@@ -119,7 +123,7 @@ function AssetGrid(props: { assets: SharedAsset[]; auth: ShareAuth }) {
                   </span>
                 )}
               </Show>
-            </div>
+            </button>
           );
         }}
       </For>
@@ -129,8 +133,9 @@ function AssetGrid(props: { assets: SharedAsset[]; auth: ShareAuth }) {
 }
 
 export default function Share() {
-  const params = useParams<{ key?: string; slug?: string }>();
+  const params = useParams<{ key?: string; slug?: string; assetId?: string }>();
   const auth = createMemo<ShareAuth>(() => (params.key ? { key: params.key } : { slug: params.slug ?? "" }));
+  const viewer = createViewerRoute(() => (params.key ? `/share/${params.key}` : `/s/${params.slug}`));
   const [state, setState] = createSignal<State>({ kind: "loading" });
   const [downloading, setDownloading] = createSignal(false);
 
@@ -239,7 +244,7 @@ export default function Share() {
             fallback={
               <>
                 {header(current())}
-                <AssetGrid assets={current().assets} auth={auth()} />
+                <AssetGrid assets={current().assets} auth={auth()} onOpen={viewer.open} />
               </>
             }
           >
@@ -248,11 +253,27 @@ export default function Share() {
                 <Timeline
                   options={{ albumId: album().id, order: album().order, ...auth() }}
                   header={header(current())}
+                  onOpen={viewer.open}
+                  controller={viewer.bind}
                 />
               </div>
             )}
           </Show>
         )}
+      </Show>
+      <Show when={link() && params.assetId}>
+        <Viewer
+          id={params.assetId!}
+          share={auth()}
+          allowDownload={link()!.allowDownload}
+          {...viewer.props}
+          neighbor={async (id, step, month) => {
+            const assets = link()?.assets ?? [];
+            if (link()?.album || !assets.length) return viewer.props.neighbor(id, step, month);
+            const index = assets.findIndex((asset) => asset.id === id);
+            return index < 0 ? undefined : assets[index + step];
+          }}
+        />
       </Show>
     </div>
   );

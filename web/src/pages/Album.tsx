@@ -25,6 +25,8 @@ import { downloadArchive, formatBytes } from "../sharing/api";
 import { getMe } from "../queries";
 import { createSelection } from "../timeline/selection";
 import Timeline from "../timeline/Timeline";
+import { createViewerRoute } from "../viewer/route";
+import Viewer from "../viewer/Viewer";
 
 function AlbumHeader(props: {
   album: AlbumData;
@@ -93,7 +95,8 @@ function AlbumHeader(props: {
 }
 
 export default function Album() {
-  const params = useParams<{ id: string }>();
+  const params = useParams<{ id: string; assetId?: string }>();
+  const viewer = createViewerRoute(() => `/albums/${params.id}`);
   const navigate = useNavigate();
   const me = createMemo(() => getMe());
   const [album, setAlbum] = createSignal<AlbumData>();
@@ -272,6 +275,8 @@ export default function Album() {
                 <Timeline
                   options={{ albumId: album().id, order: album().order }}
                   selection={picked.selection}
+                  onOpen={viewer.open}
+                  controller={viewer.bind}
                   header={
                     <>
                       <AlbumHeader
@@ -324,6 +329,28 @@ export default function Album() {
               </Show>
             </SelectionBar>
 
+            <Show when={params.assetId}>
+              {(id) => (
+                <Viewer
+                  id={id()}
+                  me={me() ?? undefined}
+                  {...viewer.props}
+                  onRemoved={(ids) => {
+                    viewer.props.onRemoved?.(ids);
+                    void load();
+                  }}
+                  // trashed photos leave the album's timeline, archived ones stay in it.
+                  leaves={(change) => change === "trash"}
+                  album={{
+                    id: album().id,
+                    name: album().albumName,
+                    canEdit: canEdit(),
+                    isOwner: isOwner(),
+                    onCover: () => void load(),
+                  }}
+                />
+              )}
+            </Show>
             <ShareDialog
               album={album()}
               userId={me()?.id ?? ""}

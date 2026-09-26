@@ -1,5 +1,5 @@
 import { Title } from "@solidjs/meta";
-import { useNavigate } from "@solidjs/router";
+import { useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, Show } from "solid-js";
 import IconDownload from "~icons/tabler/download";
 import IconAlbum from "~icons/tabler/library-photo";
@@ -14,9 +14,13 @@ import LinkDialog from "../sharing/LinkDialog";
 import { getMe } from "../queries";
 import { createSelection } from "../timeline/selection";
 import Timeline from "../timeline/Timeline";
+import { createViewerRoute } from "../viewer/route";
+import Viewer from "../viewer/Viewer";
 
 export default function Photos() {
   const navigate = useNavigate();
+  const params = useParams<{ assetId?: string }>();
+  const viewer = createViewerRoute(() => "/photos");
   const user = createMemo(() => getMe());
   const picked = createSelection();
   const [picking, setPicking] = createSignal(false);
@@ -61,6 +65,8 @@ export default function Photos() {
             <div class="fixed inset-x-0 bottom-0 top-14">
               <Timeline
                 selection={picked.selection}
+                onOpen={viewer.open}
+                controller={viewer.bind}
                 options={{
                   userId: user().id,
                   visibility: "timeline",
@@ -94,6 +100,17 @@ export default function Photos() {
                 return link;
               }}
             />
+            <Show when={params.assetId}>
+              {(id) => (
+                <Viewer
+                  id={id()}
+                  me={user()}
+                  {...viewer.props}
+                  // archived and trashed photos leave the timeline, unarchived ones already were not in it.
+                  leaves={(change) => change !== "unarchive"}
+                />
+              )}
+            </Show>
             <AlbumPicker
               userId={user().id}
               open={picking()}

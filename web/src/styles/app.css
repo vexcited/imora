@@ -64,3 +64,11 @@
     animation: none;
   }
 }
+
+/* the viewer's menu sits under its top bar. */
+#viewer-menu {
+  inset: auto;
+  top: 3.5rem;
+  right: 0.75rem;
+  margin: 0;
+}
