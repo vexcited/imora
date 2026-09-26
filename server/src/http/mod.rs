@@ -7,6 +7,8 @@ pub mod validate;
 
 use std::collections::HashMap;
 
+use serde_json::{Map, Value};
+
 use axum::{
     extract::{FromRequestParts, Path},
     http::request::Parts,
@@ -17,6 +19,34 @@ use crate::error::ApiError;
 
 pub use body::{Body, Payload};
 pub use validate::{Dto, Validator};
+
+/// the query string as express 5's `simple` parser reads it: repeated keys
+/// become arrays, everything else is a string.
+pub fn query_map(query: Option<&str>) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        let value = Value::String(value.into_owned());
+        match map.get_mut(key.as_ref()) {
+            None => {
+                map.insert(key.into_owned(), value);
+            }
+            Some(Value::Array(items)) => items.push(value),
+            Some(existing) => *existing = Value::Array(vec![existing.take(), value]),
+        }
+    }
+    map
+}
+
+/// a query string validated against a gallery query dto.
+pub struct Query<T>(pub T);
+
+impl<T: Dto, S: Send + Sync> FromRequestParts<S> for Query<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        validate::parse_query(&query_map(parts.uri.query())).map(Self)
+    }
+}
 
 /// the `:id` path parameter, validated like gallery's `UUIDParamDto`.
 pub struct Id(pub Uuid);

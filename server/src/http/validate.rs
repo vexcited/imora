@@ -262,6 +262,303 @@ impl<'a> Validator<'a> {
     }
 }
 
+/// javascript `Number(string)`: trimmed, empty is zero, with hex, octal and binary prefixes.
+pub fn js_number(input: &str) -> f64 {
+    let trimmed = input.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(digits) = trimmed.strip_prefix(prefix) {
+            return if !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)) {
+                digits.chars().fold(0.0, |n, c| n * f64::from(radix) + f64::from(c.to_digit(radix).unwrap()))
+            } else {
+                f64::NAN
+            };
+        }
+    }
+
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if unsigned == "Infinity" {
+        return if trimmed.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+
+    // rust also accepts `inf` and `nan` spellings, javascript only plain decimals.
+    let decimal = unsigned.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
+        && unsigned.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.');
+    if decimal { trimmed.parse().unwrap_or(f64::NAN) } else { f64::NAN }
+}
+
+fn enum_issue(values: &[&str], path: Value) -> Value {
+    let options = values.iter().map(|v| format!("\"{v}\"")).collect::<Vec<_>>().join("|");
+    json!({
+        "code": "invalid_value",
+        "values": values,
+        "path": path,
+        "message": format!("Invalid option: expected one of {options}"),
+    })
+}
+
+fn custom(path: Value, message: &str) -> Value {
+    json!({ "code": "custom", "path": path, "message": message })
+}
+
+/// an issue pushed from a zod transform, which keeps the message before the path.
+fn transform_issue(path: Value, message: &str) -> Value {
+    json!({ "code": "custom", "message": message, "path": path })
+}
+
+/// validators for query strings, where every value is a string or an array of them.
+impl Validator<'_> {
+    /// `z.enum(values).optional()`, any non member input is an invalid option.
+    pub fn optional_enum(&mut self, key: &str, values: &[&str]) -> Option<String> {
+        match self.field(key)? {
+            Value::String(value) if values.contains(&value.as_str()) => Some(value.clone()),
+            _ => {
+                self.issues.push(enum_issue(values, Self::path(key)));
+                None
+            }
+        }
+    }
+
+    /// gallery's `stringToBool`, `z.stringbool` accepting exactly `true` and `false`.
+    pub fn optional_stringbool(&mut self, key: &str) -> Option<bool> {
+        match self.field(key)? {
+            Value::String(value) if value == "true" => Some(true),
+            Value::String(value) if value == "false" => Some(false),
+            Value::String(_) => {
+                self.issues.push(json!({
+                    "code": "invalid_value",
+                    "expected": "stringbool",
+                    "values": ["true", "false"],
+                    "path": Self::path(key),
+                    "message": "Invalid option: expected one of \"true\"|\"false\"",
+                }));
+                None
+            }
+            other => {
+                self.issues.push(invalid_type("string", Self::path(key), Some(other)));
+                None
+            }
+        }
+    }
+
+    fn uuid_value(&mut self, value: Option<&Value>, path: Value) -> Option<uuid::Uuid> {
+        match value {
+            Some(Value::String(value)) if UUID_V4.is_match(value) => value.parse().ok(),
+            Some(Value::String(_)) => {
+                self.issues.push(invalid_format("uuid", UUID_V4_PATTERN, path, "Invalid UUID".into()));
+                None
+            }
+            other => {
+                self.issues.push(invalid_type("string", path, other));
+                None
+            }
+        }
+    }
+
+    /// `z.uuidv4().optional()`.
+    pub fn optional_uuid(&mut self, key: &str) -> Option<uuid::Uuid> {
+        let value = self.field(key)?;
+        self.uuid_value(Some(value), Self::path(key))
+    }
+
+    /// `z.preprocess(toArray, z.array(z.uuidv4())).optional()`.
+    pub fn optional_uuid_array(&mut self, key: &str) -> Option<Vec<uuid::Uuid>> {
+        let items = match self.field(key)? {
+            Value::Array(items) => items.iter().collect::<Vec<_>>(),
+            value => vec![value],
+        };
+        let ids: Vec<_> =
+            items.iter().enumerate().filter_map(|(i, item)| self.uuid_value(Some(item), json!([key, i]))).collect();
+        (ids.len() == items.len()).then_some(ids)
+    }
+
+    /// `z.preprocess(toArray, z.array(z.string().regex(pattern))).optional()`.
+    pub fn optional_regex_array(&mut self, key: &str, regex: &Regex, pattern: &str) -> Option<Vec<String>> {
+        let items = match self.field(key)? {
+            Value::Array(items) => items.iter().collect::<Vec<_>>(),
+            value => vec![value],
+        };
+        let mut result = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                Value::String(value) if regex.is_match(value) => result.push(value.clone()),
+                Value::String(_) => {
+                    let message = format!("Invalid string: must match pattern {pattern}");
+                    self.issues.push(invalid_format("regex", pattern, json!([key, index]), message));
+                }
+                other => self.issues.push(invalid_type("string", json!([key, index]), Some(other))),
+            }
+        }
+        (result.len() == items.len()).then_some(result)
+    }
+
+    /// `z.preprocess(toArray, z.array(z.string()))`.
+    pub fn string_array(&mut self, key: &str) -> Vec<String> {
+        match self.field(key) {
+            Some(Value::Array(items)) => items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect(),
+            Some(Value::String(value)) => vec![value.clone()],
+            other => {
+                self.issues.push(invalid_type("array", Self::path(key), other));
+                Vec::new()
+            }
+        }
+    }
+
+    /// gallery's `boundedTextFilter`, at most 200 code points.
+    pub fn optional_bounded_text(&mut self, key: &str) -> Option<String> {
+        let value = self.optional_string(key)?;
+        if value.chars().count() > 200 {
+            self.issues.push(custom(Self::path(key), "Filter must be at most 200 characters"));
+        }
+        Some(value)
+    }
+
+    /// `z.coerce.number().int().min(min).max(max).optional()`.
+    pub fn optional_coerced_int(&mut self, key: &str, min: i64, max: i64) -> Option<i64> {
+        let value = self.field(key)?;
+        // `Number(array)` goes through `String(array)`, which joins the items with commas.
+        let text = match value {
+            Value::Array(items) => items.iter().map(|i| i.as_str().unwrap_or_default()).collect::<Vec<_>>().join(","),
+            other => other.as_str().unwrap_or_default().to_string(),
+        };
+        let number = js_number(&text);
+        let path = Self::path(key);
+
+        if number.is_nan() || number.is_infinite() {
+            let received = if number.is_nan() { "NaN" } else { "Infinity" };
+            self.issues.push(json!({
+                "expected": "number",
+                "code": "invalid_type",
+                "received": received,
+                "path": path,
+                "message": format!("Invalid input: expected number, received {}", if number.is_nan() { "NaN" } else { "number" }),
+            }));
+            return None;
+        }
+
+        if number.fract() != 0.0 {
+            self.issues.push(json!({
+                "expected": "int",
+                "format": "safeint",
+                "code": "invalid_type",
+                "path": path,
+                "message": "Invalid input: expected int, received number",
+            }));
+            return None;
+        }
+
+        let safe = MAX_SAFE_INTEGER as i64;
+        if number > MAX_SAFE_INTEGER {
+            self.issues.push(json!({
+                "code": "too_big",
+                "maximum": safe,
+                "note": "Integers must be within the safe integer range.",
+                "origin": "int",
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected int to be <={safe}"),
+            }));
+        } else if number < -MAX_SAFE_INTEGER {
+            self.issues.push(json!({
+                "code": "too_small",
+                "minimum": -safe,
+                "note": "Integers must be within the safe integer range.",
+                "origin": "int",
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too small: expected int to be >=-{safe}"),
+            }));
+        }
+
+        if number < min as f64 {
+            self.issues.push(too_small("number", min, path));
+        } else if number > max as f64 {
+            self.issues.push(json!({
+                "origin": "number",
+                "code": "too_big",
+                "maximum": max,
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected number to be <={max}"),
+            }));
+        }
+        Some(number as i64)
+    }
+
+    /// the timeline `bbox` query parameter, `west,south,east,north`.
+    pub fn optional_bbox(&mut self, key: &str) -> Option<[f64; 4]> {
+        let value = self.optional_string(key)?;
+        let parts: Vec<&str> = value.split(',').collect();
+        if parts.len() != 4 {
+            self.issues.push(transform_issue(
+                Self::path(key),
+                "bbox must have 4 comma-separated numbers: west,south,east,north",
+            ));
+            return None;
+        }
+
+        let numbers: Vec<f64> = parts.iter().map(|part| js_number(part)).collect();
+        if numbers.iter().any(|n| n.is_nan()) {
+            self.issues.push(transform_issue(Self::path(key), "bbox parts must be valid numbers"));
+            return None;
+        }
+
+        let before = self.issues.len();
+        for (name, number, limit) in [
+            ("west", numbers[0], 180.0),
+            ("south", numbers[1], 90.0),
+            ("east", numbers[2], 180.0),
+            ("north", numbers[3], 90.0),
+        ] {
+            let path = json!([key, name]);
+            if number.is_infinite() {
+                self.issues.push(json!({
+                    "expected": "number",
+                    "code": "invalid_type",
+                    "received": "Infinity",
+                    "path": path,
+                    "message": "Invalid input: expected number, received number",
+                }));
+            } else if number < -limit {
+                self.issues.push(json!({
+                    "origin": "number",
+                    "code": "too_small",
+                    "minimum": -limit as i64,
+                    "inclusive": true,
+                    "path": path,
+                    "message": format!("Too small: expected number to be >=-{limit}"),
+                }));
+            } else if number > limit {
+                self.issues.push(json!({
+                    "origin": "number",
+                    "code": "too_big",
+                    "maximum": limit as i64,
+                    "inclusive": true,
+                    "path": path,
+                    "message": format!("Too big: expected number to be <={limit}"),
+                }));
+            }
+        }
+
+        // zod still runs the refinement when a coordinate is out of range.
+        if numbers[3] < numbers[1] {
+            self.issues
+                .push(custom(json!([key, "north"]), "North latitude must be greater than or equal to south latitude"));
+        }
+        (self.issues.len() == before).then(|| [numbers[0], numbers[1], numbers[2], numbers[3]])
+    }
+}
+
+/// validates a query string, keys gallery does not declare are dropped like zod does.
+pub fn parse_query<T: Dto>(query: &Map<String, Value>) -> Result<T, ApiError> {
+    let mut validator = Validator { map: query, issues: Vec::new() };
+    let dto = T::validate(&mut validator);
+    if validator.issues.is_empty() { Ok(dto) } else { Err(failed(validator.issues)) }
+}
+
 /// a request payload schema, fields are read in the order gallery declares them.
 pub trait Dto: Sized {
     fn validate(v: &mut Validator) -> Self;
