@@ -25,6 +25,11 @@ a running instance.
   OAuth logins import the provider `picture` claim as a thumbnail in the configured format when
   the user has no profile picture
 
+- timeline: `/timeline/{buckets,bucket,bucket-covers}` with every filter of gallery's `TimeBucketDto`
+  except shared spaces and ocr, which fail with a 500 instead of answering differently, and
+  `/assets/:id/thumbnail`. The web app shows the whole library as a justified grid by month and
+  day with a date scrubber on the right.
+
 Shared link keys and slugs are validated, but no shared link route exists yet.
 
 ## API compatibility
@@ -71,6 +76,7 @@ Checks:
 (cd dev && bun install)                     # tooling for the checks below
 cargo test                                  # unit tests
 dev/db.sh reset && bun dev/e2e.ts           # end to end checks, restart the server after a reset
+bun dev/seed.ts                             # timeline fixtures with thumbnails in .dev/media
 bun dev/parity.ts                           # compare with gallery, after deploying
 dev/parity-env.sh up && dev/parity-env.sh run  # full flows against an isolated gallery, then `down`
 cd web && bun run build                     # type check and build
