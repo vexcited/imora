@@ -19,3 +19,48 @@
     margin-top: 0.5rem;
   }
 }
+
+/* the timeline: badges on thumbnails, placeholders and the scrubber label. */
+.tile-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 9999px;
+  background: rgb(0 0 0 / 0.45);
+  padding: 0.125rem 0.4rem;
+  font-size: 11px;
+  font-weight: 600;
+  color: white;
+  backdrop-filter: blur(8px);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-skeleton {
+  background: linear-gradient(90deg, rgb(134 134 139 / 0.1), rgb(134 134 139 / 0.18), rgb(134 134 139 / 0.1));
+  background-size: 200% 100%;
+  animation: timeline-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes timeline-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+.timeline-scroller {
+  scrollbar-width: none;
+}
+
+.timeline-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timeline-skeleton {
+    animation: none;
+  }
+}

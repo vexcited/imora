@@ -1,0 +1,67 @@
+// the timeline endpoints, and the columnar bucket payload turned into rows.
+
+import { api } from "../api";
+
+export type TimelineOptions = Record<string, string | boolean | undefined>;
+
+export type Bucket = { timeBucket: string; count: number };
+
+export type TimelineAsset = {
+  id: string;
+  ratio: number;
+  isImage: boolean;
+  isFavorite: boolean;
+  thumbhash: string | null;
+  // the photographer's wall clock, `fileCreatedAt` shifted by the recorded offset.
+  local: Date;
+  duration: number | null;
+  stackCount: number | null;
+  livePhotoVideoId: string | null;
+  city: string | null;
+};
+
+type BucketPayload = {
+  id: string[];
+  ratio: number[];
+  isImage: boolean[];
+  isFavorite: boolean[];
+  thumbhash: (string | null)[];
+  fileCreatedAt: string[];
+  localOffsetHours: number[];
+  duration: (number | null)[];
+  stack?: ([string, string] | null)[];
+  livePhotoVideoId: (string | null)[];
+  city?: (string | null)[];
+};
+
+// postgres timestamps carry no zone and up to six fractional digits, safari only parses three.
+const utc = (timestamp: string) => Date.parse(`${timestamp.replace(/(\.\d{3})\d+/, "$1")}Z`);
+
+function query(options: TimelineOptions, extra: Record<string, string> = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ...options, ...extra })) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  return params.toString();
+}
+
+export const getBuckets = (options: TimelineOptions) => api<Bucket[]>("GET", `/timeline/buckets?${query(options)}`);
+
+export async function getBucket(options: TimelineOptions, timeBucket: string): Promise<TimelineAsset[]> {
+  const payload = await api<BucketPayload>("GET", `/timeline/bucket?${query(options, { timeBucket })}`);
+  return payload.id.map((id, i) => ({
+    id,
+    ratio: payload.ratio[i] || 1,
+    isImage: payload.isImage[i],
+    isFavorite: payload.isFavorite[i],
+    thumbhash: payload.thumbhash[i],
+    local: new Date(utc(payload.fileCreatedAt[i]) + payload.localOffsetHours[i] * 3_600_000),
+    duration: payload.duration[i],
+    stackCount: payload.stack?.[i] ? Number(payload.stack[i]![1]) : null,
+    livePhotoVideoId: payload.livePhotoVideoId[i],
+    city: payload.city?.[i] ?? null,
+  }));
+}
+
+export const thumbnailUrl = (asset: TimelineAsset) =>
+  `/api/assets/${asset.id}/thumbnail?size=thumbnail${asset.thumbhash ? `&c=${encodeURIComponent(asset.thumbhash)}` : ""}`;
