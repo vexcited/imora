@@ -62,6 +62,15 @@ a running instance.
   search, hiding), person pages with their timeline, renaming, birthdays, portraits, merging, moving
   photos to someone else and reviewing suggestions, and a face editor in the viewer.
 
+- search: every `/search` route. Metadata, smart (clip) and random search, statistics, large assets,
+  the smart search facets, explore, places, cities and the suggestion lists, all running gallery's
+  flat search. Like the fork, the structured `filter` tree is validated and then refused. Smart search
+  asks gallery's machine learning server to encode the text, a request, not a job. Searches that would
+  reach a shared space fail with a 500. The web app has a search palette in the header (`/` or ⌘K)
+  with smart, file name, description and text modes and live people, place, album and tag matches, a
+  search page with removable chips and a filter panel, "show similar photos" in the viewer, and
+  explore and places pages.
+
 - jobs: imora queues no background jobs, so nothing it does races the gallery it runs next to. What
   gallery's workers would do after a request (sidecar writes, thumbnails, person portraits, notification
   emails, emptying the trash, suggestion scans) does not happen until gallery itself gets there.
@@ -89,6 +98,8 @@ Four tools keep it that way:
   (`dev/gallery-openapi.json`) and compares validation errors with the ones zod 4.4.3 produces
   for Gallery's schemas (`dev/contract.ts`).
 - `server/tests/v8_json_errors.json` holds `JSON.parse` messages recorded from node.
+- `dev/gallery-sql.sh` prints the sql a gallery repository method builds and `dev/gallery-zod.sh`
+  runs gallery's compiled zod dtos on an input, both against the deployed gallery source.
 
 ## Development
 
@@ -98,7 +109,7 @@ Requirements: Rust nightly, Bun, Node 22.12+ (Vite), PostgreSQL 17 client and se
 dev/db.sh start            # local postgres on :5433 with pgvector, the immich schema and seed data
 cp .env.example .env
 cargo run                  # api on http://localhost:2284
-bun dev/mock-oidc.ts       # mock openid provider on http://localhost:9999
+bun dev/mock-oidc.ts       # mock openid provider and clip text encoder on http://localhost:9999
 cd web && bun run dev      # web app on http://localhost:5173, proxies /api
 ```
 
