@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthContext,
+    auth::{AuthContext, AuthSharedLink},
     db::raw::Sql,
     error::{ApiError, ApiResult},
 };
@@ -14,8 +14,19 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub enum Permission {
     AssetView,
+    AssetDownload,
+    AssetShare,
     AlbumRead,
+    AlbumUpdate,
+    AlbumDelete,
+    AlbumShare,
+    AlbumDownload,
+    AlbumAssetCreate,
+    AlbumAssetDelete,
+    ActivityCreate,
+    ActivityDelete,
     TimelineRead,
+    TimelineDownload,
     ArchiveRead,
     SharedSpaceRead,
 }
@@ -24,8 +35,19 @@ impl Permission {
     fn name(self) -> &'static str {
         match self {
             Self::AssetView => "asset.view",
+            Self::AssetDownload => "asset.download",
+            Self::AssetShare => "asset.share",
             Self::AlbumRead => "album.read",
+            Self::AlbumUpdate => "album.update",
+            Self::AlbumDelete => "album.delete",
+            Self::AlbumShare => "album.share",
+            Self::AlbumDownload => "album.download",
+            Self::AlbumAssetCreate => "albumAsset.create",
+            Self::AlbumAssetDelete => "albumAsset.delete",
+            Self::ActivityCreate => "activity.create",
+            Self::ActivityDelete => "activity.delete",
             Self::TimelineRead => "timeline.read",
+            Self::TimelineDownload => "timeline.download",
             Self::ArchiveRead => "archive.read",
             Self::SharedSpaceRead => "sharedSpace.read",
         }
@@ -42,7 +64,8 @@ pub async fn require(db: &mut toasty::Db, auth: &AuthContext, permission: Permis
     }
 }
 
-async fn check(
+/// the subset of `ids` the caller may act on, gallery's `checkAccess`.
+pub async fn check(
     db: &mut toasty::Db,
     auth: &AuthContext,
     permission: Permission,
@@ -51,10 +74,13 @@ async fn check(
     if ids.is_empty() {
         return Ok(HashSet::new());
     }
+    if let Some(link) = &auth.shared_link {
+        return shared_link(db, link, permission, ids).await;
+    }
     let user = auth.user.id;
 
     Ok(match permission {
-        Permission::AssetView => {
+        Permission::AssetView | Permission::AssetDownload => {
             let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
             let mut granted = asset_owner(db, user, ids, elevated).await?;
             let rest = ids.difference(&granted).copied().collect();
@@ -65,13 +91,58 @@ async fn check(
             granted.extend(asset_space(db, user, rest).await?);
             granted
         }
-        Permission::AlbumRead => {
+        Permission::AssetShare => {
+            let mut granted = asset_owner(db, user, ids, false).await?;
+            let rest = ids.difference(&granted).copied().collect();
+            granted.extend(asset_partner(db, user, rest).await?);
+            granted
+        }
+        Permission::AlbumRead
+        | Permission::AlbumDownload
+        | Permission::AlbumAssetCreate
+        | Permission::AlbumAssetDelete => {
+            let read = matches!(permission, Permission::AlbumRead | Permission::AlbumDownload);
+            let roles: &[&str] = if read { &["editor", "viewer"] } else { &["editor"] };
             let mut granted = album_owner(db, user, ids).await?;
             let rest: HashSet<Uuid> = ids.difference(&granted).copied().collect();
-            granted.extend(album_shared(db, user, &rest).await?);
+            granted.extend(album_shared(db, user, &rest, roles).await?);
             let rest: HashSet<Uuid> = ids.difference(&granted).copied().collect();
-            granted.extend(album_space_linked(db, user, &rest).await?);
+            let editors = !read;
+            granted.extend(album_space_linked(db, user, &rest, editors).await?);
             granted
+        }
+        Permission::AlbumUpdate | Permission::AlbumShare => {
+            let mut granted = album_owner(db, user, ids).await?;
+            let rest: HashSet<Uuid> = ids.difference(&granted).copied().collect();
+            granted.extend(album_shared(db, user, &rest, &["editor"]).await?);
+            granted
+        }
+        Permission::AlbumDelete => album_owner(db, user, ids).await?,
+        Permission::ActivityCreate => {
+            let mut sql = Sql::default();
+            let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+            sql.push(&format!(
+                r#"select album.id from album
+                inner join album_user as "albumUsers" on "albumUsers"."albumId" = album.id
+                inner join "user" on "user".id = "albumUsers"."userId" and "user"."deletedAt" is null
+                where album.id = any({ids}) and album."isActivityEnabled" = true and "user".id = {user}::uuid
+                  and album."deletedAt" is null"#
+            ));
+            sql.uuids_column(db).await?.into_iter().collect()
+        }
+        Permission::ActivityDelete => {
+            let mut sql = Sql::default();
+            let (targets, user) = (sql.uuids(&list(ids)), sql.param(user));
+            sql.push(&format!(
+                r#"select activity.id from activity where activity.id = any({targets}) and activity."userId" = {user}::uuid
+                union
+                select activity.id from activity
+                inner join album on activity."albumId" = album.id and album."deletedAt" is null
+                inner join album_user on album.id = album_user."albumId" and album_user.role = 'owner'
+                  and album_user."userId" = {user}::uuid
+                where activity.id = any({targets})"#
+            ));
+            sql.uuids_column(db).await?.into_iter().collect()
         }
         Permission::TimelineRead => {
             let mut granted: HashSet<Uuid> = ids.iter().copied().filter(|id| *id == user).collect();
@@ -79,7 +150,9 @@ async fn check(
             granted.extend(partner_timeline(db, user, &rest).await?);
             granted
         }
-        Permission::ArchiveRead => ids.iter().copied().filter(|id| *id == user).collect(),
+        Permission::ArchiveRead | Permission::TimelineDownload => {
+            ids.iter().copied().filter(|id| *id == user).collect()
+        }
         Permission::SharedSpaceRead => {
             let mut sql = Sql::default();
             let (list, user) = (sql.uuids(&ids.iter().copied().collect::<Vec<_>>()), sql.param(user));
@@ -89,6 +162,88 @@ async fn check(
             sql.uuids_column(db).await?.into_iter().collect()
         }
     })
+}
+
+/// `checkSharedLinkAccess`: a link reaches its own assets or its album, and nothing else.
+async fn shared_link(
+    db: &mut toasty::Db,
+    link: &AuthSharedLink,
+    permission: Permission,
+    ids: &HashSet<Uuid>,
+) -> ApiResult<HashSet<Uuid>> {
+    Ok(match permission {
+        Permission::AssetView => shared_link_assets(db, link.id, ids).await?,
+        Permission::AssetDownload if link.allow_download => shared_link_assets(db, link.id, ids).await?,
+        Permission::AlbumRead => shared_link_album(db, link.id, ids).await?,
+        Permission::AlbumDownload if link.allow_download => shared_link_album(db, link.id, ids).await?,
+        Permission::AlbumAssetCreate if link.allow_upload => shared_link_album(db, link.id, ids).await?,
+        _ => HashSet::new(),
+    })
+}
+
+/// an asset of a link is servable when the creator owns it or the space tether still holds.
+pub const SHARED_LINK_ASSET_SERVABLE: &str = r#"(
+    "asset"."ownerId" = "shared_link"."userId"
+    or (
+      "shared_link"."spaceId" is not null
+      and exists (select 1 as "exists" from "shared_space_member"
+        where "shared_space_member"."spaceId" = "shared_link"."spaceId" and "shared_space_member"."userId" = "shared_link"."userId"
+          and "shared_space_member"."role" in ('owner', 'editor'))
+      and "asset"."visibility" in ('archive', 'timeline')
+      and (
+        exists (select 1 as "exists" from "shared_space_asset"
+          where "shared_space_asset"."assetId" = "asset"."id" and "shared_space_asset"."spaceId" = "shared_link"."spaceId")
+        or exists (select 1 as "exists" from "shared_space_library"
+          where "shared_space_library"."libraryId" = "asset"."libraryId" and "shared_space_library"."spaceId" = "shared_link"."spaceId")
+        or (
+          exists (select 1 as "exists" from "shared_space_album"
+            inner join "album_asset" on "album_asset"."albumId" = "shared_space_album"."albumId"
+            inner join "album" on "album"."id" = "shared_space_album"."albumId" and "album"."deletedAt" is null
+            where "album_asset"."assetId" = "asset"."id" and "shared_space_album"."spaceId" = "shared_link"."spaceId")
+          or exists (select 1 as "exists" from "shared_space_album"
+            inner join "album_space_asset" on "album_space_asset"."albumId" = "shared_space_album"."albumId"
+              and "album_space_asset"."spaceId" = "shared_space_album"."spaceId"
+            inner join "album" on "album"."id" = "shared_space_album"."albumId" and "album"."deletedAt" is null
+            where "album_space_asset"."assetId" = "asset"."id" and "shared_space_album"."spaceId" = "shared_link"."spaceId")
+        )
+      )
+    )
+  )"#;
+
+async fn shared_link_assets(db: &mut toasty::Db, link: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    let mut sql = Sql::default();
+    let (link, targets) = (sql.param(link), sql.uuids(&list(ids)));
+    sql.push(&format!(
+        r#"select "asset"."id", "asset"."livePhotoVideoId", "albumAssets"."id", "albumAssets"."livePhotoVideoId",
+          "contributedAssets"."id", "contributedAssets"."livePhotoVideoId"
+        from "shared_link"
+        left join "album" on "album"."id" = "shared_link"."albumId" and "album"."deletedAt" is null
+        left join "shared_link_asset" on "shared_link_asset"."sharedLinkId" = "shared_link"."id"
+        left join "asset" on "asset"."id" = "shared_link_asset"."assetId" and "asset"."deletedAt" is null
+          and {SHARED_LINK_ASSET_SERVABLE}
+        left join "album_asset" on "album_asset"."albumId" = "album"."id"
+        left join "asset" as "albumAssets" on "albumAssets"."id" = "album_asset"."assetId" and "albumAssets"."deletedAt" is null
+        left join "album_space_asset" on "album_space_asset"."albumId" = "album"."id"
+          and "album_space_asset"."spaceId" = "shared_link"."spaceId"
+          and exists (select 1 as "exists" from "shared_space_album"
+            where "shared_space_album"."albumId" = "album_space_asset"."albumId" and "shared_space_album"."spaceId" = "album_space_asset"."spaceId")
+          and exists (select 1 as "exists" from "shared_space_member"
+            where "shared_space_member"."spaceId" = "shared_link"."spaceId" and "shared_space_member"."userId" = "shared_link"."userId"
+              and "shared_space_member"."role" in ('owner', 'editor'))
+        left join "asset" as "contributedAssets" on "contributedAssets"."id" = "album_space_asset"."assetId"
+          and "contributedAssets"."deletedAt" is null and "contributedAssets"."visibility" in ('archive', 'timeline')
+        where "shared_link"."id" = {link}::uuid
+          and array["asset"."id", "asset"."livePhotoVideoId", "albumAssets"."id", "albumAssets"."livePhotoVideoId",
+            "contributedAssets"."id", "contributedAssets"."livePhotoVideoId"] && {targets}"#
+    ));
+    granted_with_live_videos(db, sql, ids).await
+}
+
+async fn shared_link_album(db: &mut toasty::Db, link: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    let mut sql = Sql::default();
+    let (link, targets) = (sql.param(link), sql.uuids(&list(ids)));
+    sql.push(&format!(r#"select "albumId" from shared_link where id = {link}::uuid and "albumId" = any({targets})"#));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
 }
 
 fn list(ids: &HashSet<Uuid>) -> Vec<Uuid> {
@@ -209,23 +364,35 @@ async fn album_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> Ap
     Ok(sql.uuids_column(db).await?.into_iter().collect())
 }
 
-async fn album_shared(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+async fn album_shared(
+    db: &mut toasty::Db,
+    user: Uuid,
+    ids: &HashSet<Uuid>,
+    roles: &[&str],
+) -> ApiResult<HashSet<Uuid>> {
     if ids.is_empty() {
         return Ok(HashSet::new());
     }
     let mut sql = Sql::default();
     let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    let roles = sql.param(format!("{{{}}}", roles.join(",")));
     sql.push(&format!(
         r#"select album.id from album
         inner join album_user on album_user."albumId" = album.id
         inner join "user" on "user".id = album_user."userId" and "user"."deletedAt" is null
         where album.id = any({ids}) and album."deletedAt" is null and "user".id = {user}::uuid
-          and album_user.role in ('editor', 'viewer')"#
+          and album_user.role::text = any({roles}::text[])"#
     ));
     Ok(sql.uuids_column(db).await?.into_iter().collect())
 }
 
-async fn album_space_linked(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+/// albums linked into a space the user is a member of, editors and owners only when `editors` is set.
+async fn album_space_linked(
+    db: &mut toasty::Db,
+    user: Uuid,
+    ids: &HashSet<Uuid>,
+    editors: bool,
+) -> ApiResult<HashSet<Uuid>> {
     if ids.is_empty() {
         return Ok(HashSet::new());
     }
@@ -235,7 +402,8 @@ async fn album_space_linked(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>
         r#"select distinct album.id from album
         inner join shared_space_album on shared_space_album."albumId" = album.id
         inner join shared_space_member on shared_space_member."spaceId" = shared_space_album."spaceId"
-        where album.id = any({ids}) and album."deletedAt" is null and shared_space_member."userId" = {user}::uuid"#
+        where album.id = any({ids}) and album."deletedAt" is null and shared_space_member."userId" = {user}::uuid{role}"#,
+        role = if editors { r#" and shared_space_member.role in ('owner', 'editor')"# } else { "" }
     ));
     Ok(sql.uuids_column(db).await?.into_iter().collect())
 }

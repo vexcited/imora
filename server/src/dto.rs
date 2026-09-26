@@ -14,11 +14,14 @@ pub fn iso(timestamp: Timestamp) -> String {
 const AVATAR_COLORS: [&str; 10] =
     ["primary", "pink", "red", "yellow", "blue", "green", "purple", "orange", "gray", "amber"];
 
+/// `emailToAvatarColor`, which sums the utf-16 code units of the email.
+pub fn email_avatar_color(email: &str) -> &'static str {
+    let sum: u64 = email.encode_utf16().map(u64::from).sum();
+    AVATAR_COLORS[(sum % AVATAR_COLORS.len() as u64) as usize]
+}
+
 fn avatar_color(user: &User) -> String {
-    user.avatar_color.clone().unwrap_or_else(|| {
-        let sum: u64 = user.email.chars().map(u64::from).sum();
-        AVATAR_COLORS[(sum % AVATAR_COLORS.len() as u64) as usize].to_string()
-    })
+    user.avatar_color.clone().unwrap_or_else(|| email_avatar_color(&user.email).to_string())
 }
 
 #[derive(Serialize)]

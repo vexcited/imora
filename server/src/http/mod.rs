@@ -37,6 +37,21 @@ pub fn query_map(query: Option<&str>) -> Map<String, Value> {
     map
 }
 
+/// path parameters validated against a gallery param dto.
+pub struct Params<T>(pub T);
+
+impl<T: Dto, S: Send + Sync> FromRequestParts<S> for Params<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
+            .await
+            .map_err(|error| ApiError::bad_request(error.body_text()))?;
+        let map: Map<String, Value> = params.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+        validate::parse_query(&map).map(Self)
+    }
+}
+
 /// a query string validated against a gallery query dto.
 pub struct Query<T>(pub T);
 

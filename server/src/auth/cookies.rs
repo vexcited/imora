@@ -11,11 +11,13 @@ pub const AUTH_TYPE: &str = "immich_auth_type";
 pub const IS_AUTHENTICATED: &str = "immich_is_authenticated";
 pub const OAUTH_STATE: &str = "immich_oauth_state";
 pub const OAUTH_CODE_VERIFIER: &str = "immich_oauth_code_verifier";
+pub const SHARED_LINK_TOKEN: &str = "immich_shared_link_token";
 
 pub const AUTH_TYPE_PASSWORD: &str = "password";
 pub const AUTH_TYPE_OAUTH: &str = "oauth";
 
 const MAX_AGE: SignedDuration = SignedDuration::from_hours(400 * 24);
+const SHARED_LINK_MAX_AGE: SignedDuration = SignedDuration::from_hours(24);
 
 /// `Set-Cookie` headers, appended in order.
 #[derive(Default)]
@@ -58,13 +60,14 @@ impl SetCookies {
             Some(value) => encode_component(value),
             None => encode_component("j:null"),
         };
-        let expires = http_date(Timestamp::now() + MAX_AGE);
+        let max_age = if name == SHARED_LINK_TOKEN { SHARED_LINK_MAX_AGE } else { MAX_AGE };
+        let expires = http_date(Timestamp::now() + max_age);
         let http_only = if name == IS_AUTHENTICATED { "" } else { "; HttpOnly" };
         let secure = if secure { "; Secure" } else { "" };
 
         self.0.push(format!(
             "{name}={value}; Max-Age={}; Path=/; Expires={expires}{http_only}{secure}; SameSite=Lax",
-            MAX_AGE.as_secs()
+            max_age.as_secs()
         ));
         self
     }

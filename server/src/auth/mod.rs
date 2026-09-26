@@ -49,12 +49,31 @@ pub struct AuthApiKey {
     pub permissions: Vec<String>,
 }
 
-/// the authenticated principal of a request.
+/// a shared link used as credentials, gallery's `AuthSharedLink`.
+#[derive(Debug, Clone)]
+pub struct AuthSharedLink {
+    pub id: Uuid,
+    pub space_id: Option<Uuid>,
+    pub show_exif: bool,
+    pub allow_upload: bool,
+    pub allow_download: bool,
+    pub has_password: bool,
+}
+
+/// the authenticated principal of a request, for a shared link `user` is its creator.
 #[derive(Debug, Clone)]
 pub struct AuthContext {
     pub user: User,
     pub session: Option<AuthSession>,
     pub api_key: Option<AuthApiKey>,
+    pub shared_link: Option<AuthSharedLink>,
+}
+
+impl AuthContext {
+    /// whether the caller may see metadata, only shared links can hide it.
+    pub fn shows_metadata(&self) -> bool {
+        self.shared_link.as_ref().is_none_or(|link| link.show_exif)
+    }
 }
 
 pub fn is_granted(requested: &[impl AsRef<str>], current: &[String]) -> bool {
@@ -66,6 +85,17 @@ pub trait Requirement: Send + Sync + 'static {
     /// api keys must hold this permission, `None` means any api key is accepted.
     const PERMISSION: Option<&'static str>;
     const ADMIN: bool = false;
+    /// whether a shared link may authenticate the route.
+    const SHARED_LINK: bool = false;
+}
+
+/// `R` on a route that also accepts shared links, `@Authenticated({ sharedLink: true })`.
+pub struct Shared<R>(PhantomData<R>);
+
+impl<R: Requirement> Requirement for Shared<R> {
+    const PERMISSION: Option<&'static str> = R::PERMISSION;
+    const ADMIN: bool = R::ADMIN;
+    const SHARED_LINK: bool = true;
 }
 
 macro_rules! requirements {
@@ -105,7 +135,26 @@ pub mod perm {
       UserProfileImageRead => Some("userProfileImage.read");
       ServerAbout => Some("server.about");
       AssetRead => Some("asset.read");
+      AlbumRead => Some("album.read");
+      AlbumCreate => Some("album.create");
+      AlbumStatistics => Some("album.statistics");
+      AlbumUpdate => Some("album.update");
+      AlbumDelete => Some("album.delete");
+      AlbumAssetCreate => Some("albumAsset.create");
+      AlbumAssetDelete => Some("albumAsset.delete");
+      AlbumUserCreate => Some("albumUser.create");
+      AlbumUserUpdate => Some("albumUser.update");
+      AlbumUserDelete => Some("albumUser.delete");
+      ActivityRead => Some("activity.read");
+      ActivityCreate => Some("activity.create");
+      ActivityStatistics => Some("activity.statistics");
+      ActivityDelete => Some("activity.delete");
       AssetView => Some("asset.view");
+      AssetDownload => Some("asset.download");
+      SharedLinkRead => Some("sharedLink.read");
+      SharedLinkCreate => Some("sharedLink.create");
+      SharedLinkUpdate => Some("sharedLink.update");
+      SharedLinkDelete => Some("sharedLink.delete");
     }
 }
 
@@ -128,6 +177,11 @@ impl<R: Requirement> FromRequestParts<AppState> for Auth<R> {
 
         if R::ADMIN && !auth.user.is_admin {
             tracing::warn!("denied access to admin only route: {}", parts.uri.path());
+            return Err(ApiError::forbidden("Forbidden"));
+        }
+
+        if auth.shared_link.is_some() && !R::SHARED_LINK {
+            tracing::warn!("denied access to non-shared route: {}", parts.uri.path());
             return Err(ApiError::forbidden("Forbidden"));
         }
 
@@ -214,6 +268,15 @@ async fn authenticate(parts: &Parts, state: &AppState) -> ApiResult<AuthContext>
     Err(ApiError::unauthorized("Authentication required"))
 }
 
+/// `validateSharedLinkKey` or `validateSharedLinkSlug` outside of the api, for the web pages of links.
+pub async fn shared_link_auth(state: &AppState, key: Option<&str>, slug: Option<&str>) -> ApiResult<AuthContext> {
+    match (key, slug) {
+        (Some(key), _) => shared_link(state, SharedLinkLookup::Key(decode_share_key(key)), "Invalid share key").await,
+        (None, Some(slug)) => shared_link(state, SharedLinkLookup::Slug(slug.to_string()), "Invalid share slug").await,
+        _ => Err(ApiError::unauthorized("Authentication required")),
+    }
+}
+
 enum SharedLinkLookup {
     Key(Vec<u8>),
     Slug(String),
@@ -251,7 +314,7 @@ fn decode_share_key(key: &str) -> Vec<u8> {
     bytes
 }
 
-/// resolves a shared link, which no implemented route accepts yet.
+/// `getByKey` and `getBySlug`, then `isValidSharedLink`.
 async fn shared_link(state: &AppState, lookup: SharedLinkLookup, invalid: &str) -> ApiResult<AuthContext> {
     use toasty::stmt::Value;
 
@@ -261,9 +324,10 @@ async fn shared_link(state: &AppState, lookup: SharedLinkLookup, invalid: &str) 
         SharedLinkLookup::Slug(_) => "s.slug = $1",
     };
     let sql = format!(
-        r#"select s."userId", s."expiresAt" is null or s."expiresAt" > now() from shared_link s
-        left join album a on a.id = s."albumId"
-        where {filter} and a."deletedAt" is null and (s.type = 'INDIVIDUAL' or a.id is not null) limit 1"#
+        r#"select s.id, s."userId", s."albumId", s."spaceId", s."expiresAt" is null or s."expiresAt" > now(),
+          s."showExif", s."allowUpload", s."allowDownload", s.password is not null
+        from shared_link s left join album a on a.id = s."albumId"
+        where a."deletedAt" is null and (s.type = 'INDIVIDUAL' or a.id is not null) and {filter} limit 1"#
     );
     let query = toasty::sql::query(sql);
     let query = match lookup {
@@ -271,22 +335,31 @@ async fn shared_link(state: &AppState, lookup: SharedLinkLookup, invalid: &str) 
         SharedLinkLookup::Slug(slug) => query.bind(slug),
     };
 
-    let row = query.exec(&mut db).await?.into_iter().next();
-    let (user_id, active) = match row {
-        Some(Value::Record(row)) => match (&row[0], &row[1]) {
-            (Value::Uuid(user_id), Value::Bool(active)) => (*user_id, *active),
-            _ => return Err(ApiError::unauthorized(invalid)),
-        },
-        _ => return Err(ApiError::unauthorized(invalid)),
+    let Some(Value::Record(row)) = query.exec(&mut db).await?.into_iter().next() else {
+        return Err(ApiError::unauthorized(invalid));
+    };
+    let uuid = |value: &Value| match value {
+        Value::Uuid(id) => Some(*id),
+        _ => None,
+    };
+    let flag = |value: &Value| matches!(value, Value::Bool(true));
+    let (Some(id), Some(user_id)) = (uuid(&row[0]), uuid(&row[1])) else {
+        return Err(ApiError::unauthorized(invalid));
+    };
+    let link = AuthSharedLink {
+        id,
+        space_id: uuid(&row[3]),
+        show_exif: flag(&row[5]),
+        allow_upload: flag(&row[6]),
+        allow_download: flag(&row[7]),
+        has_password: flag(&row[8]),
     };
 
     let user = User::filter_by_id(user_id).first().exec(&mut db).await?;
-    if user.is_none() || !active {
-        return Err(ApiError::unauthorized(invalid));
+    match user {
+        Some(user) if flag(&row[4]) => Ok(AuthContext { user, session: None, api_key: None, shared_link: Some(link) }),
+        _ => Err(ApiError::unauthorized(invalid)),
     }
-
-    // no shared link route exists yet, so a valid link is always refused.
-    Err(ApiError::forbidden("Forbidden"))
 }
 
 async fn active_user(db: &mut toasty::Db, id: Uuid) -> ApiResult<Option<User>> {
@@ -334,7 +407,12 @@ async fn validate_session(state: &AppState, token: &str, headers: &HeaderMap) ->
         }
     }
 
-    Ok(AuthContext { user, session: Some(AuthSession { id: session.id, has_elevated_permission }), api_key: None })
+    Ok(AuthContext {
+        user,
+        session: Some(AuthSession { id: session.id, has_elevated_permission }),
+        api_key: None,
+        shared_link: None,
+    })
 }
 
 async fn validate_api_key(state: &AppState, key: &str) -> ApiResult<AuthContext> {
@@ -353,6 +431,7 @@ async fn validate_api_key(state: &AppState, key: &str) -> ApiResult<AuthContext>
         user,
         session: None,
         api_key: Some(AuthApiKey { id: api_key.id, permissions: api_key.permissions }),
+        shared_link: None,
     })
 }
 

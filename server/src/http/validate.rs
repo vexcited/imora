@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::error::ApiError;
 
@@ -93,6 +94,8 @@ pub fn failed(issues: Vec<Value>) -> ApiError {
 pub struct Validator<'a> {
     map: &'a Map<String, Value>,
     issues: Vec<Value>,
+    /// the path of the object being validated, for nested schemas.
+    prefix: Vec<Value>,
 }
 
 impl<'a> Validator<'a> {
@@ -100,8 +103,12 @@ impl<'a> Validator<'a> {
         self.map.get(key)
     }
 
-    fn path(key: &str) -> Value {
-        json!([key])
+    fn path(&self, key: &str) -> Value {
+        self.path_to(&[key.into()])
+    }
+
+    fn path_to(&self, segments: &[Value]) -> Value {
+        Value::Array(self.prefix.iter().chain(segments).cloned().collect())
     }
 
     fn string_value(&mut self, key: &str, optional: bool) -> Option<String> {
@@ -109,7 +116,7 @@ impl<'a> Validator<'a> {
             None if optional => None,
             Some(Value::String(value)) => Some(value.clone()),
             other => {
-                self.issues.push(invalid_type("string", Self::path(key), other));
+                self.issues.push(invalid_type("string", self.path(key), other));
                 None
             }
         }
@@ -126,7 +133,7 @@ impl<'a> Validator<'a> {
     pub fn string_min(&mut self, key: &str, min: usize) -> String {
         let value = self.string_value(key, false).unwrap_or_default();
         if self.field(key).is_some_and(Value::is_string) && value.encode_utf16().count() < min {
-            self.issues.push(too_small("string", min, Self::path(key)));
+            self.issues.push(too_small("string", min, self.path(key)));
         }
         value
     }
@@ -139,11 +146,11 @@ impl<'a> Validator<'a> {
         match value {
             Some(Value::String(email)) if EMAIL.is_match(email) => email.to_lowercase(),
             Some(Value::String(_)) => {
-                self.issues.push(invalid_format("email", EMAIL_PATTERN, Self::path(key), message));
+                self.issues.push(invalid_format("email", EMAIL_PATTERN, self.path(key), message));
                 String::new()
             }
             other => {
-                let mut issue = invalid_type("string", Self::path(key), other);
+                let mut issue = invalid_type("string", self.path(key), other);
                 issue["message"] = message.into();
                 self.issues.push(issue);
                 String::new()
@@ -155,7 +162,7 @@ impl<'a> Validator<'a> {
         let value = self.string_value(key, optional)?;
         if !PIN_CODE.is_match(&value) {
             let message = format!("Invalid string: must match pattern {PIN_CODE_PATTERN}");
-            self.issues.push(invalid_format("regex", PIN_CODE_PATTERN, Self::path(key), message));
+            self.issues.push(invalid_format("regex", PIN_CODE_PATTERN, self.path(key), message));
         }
         Some(value)
     }
@@ -173,7 +180,7 @@ impl<'a> Validator<'a> {
             None => None,
             Some(Value::Bool(value)) => Some(*value),
             other => {
-                self.issues.push(invalid_type("boolean", Self::path(key), other));
+                self.issues.push(invalid_type("boolean", self.path(key), other));
                 None
             }
         }
@@ -183,7 +190,7 @@ impl<'a> Validator<'a> {
     pub fn optional_int_min(&mut self, key: &str, min: i64) -> Option<i64> {
         let value = self.field(key)?;
         let Some(number) = value.as_f64() else {
-            self.issues.push(invalid_type("number", Self::path(key), Some(value)));
+            self.issues.push(invalid_type("number", self.path(key), Some(value)));
             return None;
         };
 
@@ -192,7 +199,7 @@ impl<'a> Validator<'a> {
                 "expected": "int",
                 "format": "safeint",
                 "code": "invalid_type",
-                "path": Self::path(key),
+                "path": self.path(key),
                 "message": "Invalid input: expected int, received number",
             }));
             return None;
@@ -205,7 +212,7 @@ impl<'a> Validator<'a> {
                 "note": "Integers must be within the safe integer range.",
                 "origin": "int",
                 "inclusive": true,
-                "path": Self::path(key),
+                "path": self.path(key),
                 "message": format!("Too big: expected int to be <={}", MAX_SAFE_INTEGER as i64),
             }));
         } else if number < -MAX_SAFE_INTEGER {
@@ -215,7 +222,7 @@ impl<'a> Validator<'a> {
                 "note": "Integers must be within the safe integer range.",
                 "origin": "int",
                 "inclusive": true,
-                "path": Self::path(key),
+                "path": self.path(key),
                 "message": format!("Too small: expected int to be >=-{}", MAX_SAFE_INTEGER as i64),
             }));
         }
@@ -223,7 +230,7 @@ impl<'a> Validator<'a> {
         // zod keeps checking the minimum after the safe integer range.
         let number = number as i64;
         if number < min {
-            self.issues.push(too_small("number", min, Self::path(key)));
+            self.issues.push(too_small("number", min, self.path(key)));
         }
         Some(number)
     }
@@ -234,7 +241,7 @@ impl<'a> Validator<'a> {
             None if optional => return None,
             Some(Value::Array(items)) => items,
             other => {
-                self.issues.push(invalid_type("array", Self::path(key), other));
+                self.issues.push(invalid_type("array", self.path(key), other));
                 return None;
             }
         };
@@ -256,7 +263,7 @@ impl<'a> Validator<'a> {
         }
 
         if items.is_empty() {
-            self.issues.push(too_small("array", 1, Self::path(key)));
+            self.issues.push(too_small("array", 1, self.path(key)));
         }
         Some(result)
     }
@@ -316,7 +323,7 @@ impl Validator<'_> {
         match self.field(key)? {
             Value::String(value) if values.contains(&value.as_str()) => Some(value.clone()),
             _ => {
-                self.issues.push(enum_issue(values, Self::path(key)));
+                self.issues.push(enum_issue(values, self.path(key)));
                 None
             }
         }
@@ -332,13 +339,13 @@ impl Validator<'_> {
                     "code": "invalid_value",
                     "expected": "stringbool",
                     "values": ["true", "false"],
-                    "path": Self::path(key),
+                    "path": self.path(key),
                     "message": "Invalid option: expected one of \"true\"|\"false\"",
                 }));
                 None
             }
             other => {
-                self.issues.push(invalid_type("string", Self::path(key), Some(other)));
+                self.issues.push(invalid_type("string", self.path(key), Some(other)));
                 None
             }
         }
@@ -361,7 +368,7 @@ impl Validator<'_> {
     /// `z.uuidv4().optional()`.
     pub fn optional_uuid(&mut self, key: &str) -> Option<uuid::Uuid> {
         let value = self.field(key)?;
-        self.uuid_value(Some(value), Self::path(key))
+        self.uuid_value(Some(value), self.path(key))
     }
 
     /// `z.preprocess(toArray, z.array(z.uuidv4())).optional()`.
@@ -370,8 +377,11 @@ impl Validator<'_> {
             Value::Array(items) => items.iter().collect::<Vec<_>>(),
             value => vec![value],
         };
-        let ids: Vec<_> =
-            items.iter().enumerate().filter_map(|(i, item)| self.uuid_value(Some(item), json!([key, i]))).collect();
+        let ids: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| self.uuid_value(Some(item), self.path_to(&[key.into(), i.into()])))
+            .collect();
         (ids.len() == items.len()).then_some(ids)
     }
 
@@ -387,9 +397,16 @@ impl Validator<'_> {
                 Value::String(value) if regex.is_match(value) => result.push(value.clone()),
                 Value::String(_) => {
                     let message = format!("Invalid string: must match pattern {pattern}");
-                    self.issues.push(invalid_format("regex", pattern, json!([key, index]), message));
+                    self.issues.push(invalid_format(
+                        "regex",
+                        pattern,
+                        self.path_to(&[key.into(), index.into()]),
+                        message,
+                    ));
                 }
-                other => self.issues.push(invalid_type("string", json!([key, index]), Some(other))),
+                other => {
+                    self.issues.push(invalid_type("string", self.path_to(&[key.into(), index.into()]), Some(other)))
+                }
             }
         }
         (result.len() == items.len()).then_some(result)
@@ -401,7 +418,7 @@ impl Validator<'_> {
             Some(Value::Array(items)) => items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect(),
             Some(Value::String(value)) => vec![value.clone()],
             other => {
-                self.issues.push(invalid_type("array", Self::path(key), other));
+                self.issues.push(invalid_type("array", self.path(key), other));
                 Vec::new()
             }
         }
@@ -411,7 +428,7 @@ impl Validator<'_> {
     pub fn optional_bounded_text(&mut self, key: &str) -> Option<String> {
         let value = self.optional_string(key)?;
         if value.chars().count() > 200 {
-            self.issues.push(custom(Self::path(key), "Filter must be at most 200 characters"));
+            self.issues.push(custom(self.path(key), "Filter must be at most 200 characters"));
         }
         Some(value)
     }
@@ -425,7 +442,7 @@ impl Validator<'_> {
             other => other.as_str().unwrap_or_default().to_string(),
         };
         let number = js_number(&text);
-        let path = Self::path(key);
+        let path = self.path(key);
 
         if number.is_nan() || number.is_infinite() {
             let received = if number.is_nan() { "NaN" } else { "Infinity" };
@@ -494,7 +511,7 @@ impl Validator<'_> {
         let parts: Vec<&str> = value.split(',').collect();
         if parts.len() != 4 {
             self.issues.push(transform_issue(
-                Self::path(key),
+                self.path(key),
                 "bbox must have 4 comma-separated numbers: west,south,east,north",
             ));
             return None;
@@ -502,7 +519,7 @@ impl Validator<'_> {
 
         let numbers: Vec<f64> = parts.iter().map(|part| js_number(part)).collect();
         if numbers.iter().any(|n| n.is_nan()) {
-            self.issues.push(transform_issue(Self::path(key), "bbox parts must be valid numbers"));
+            self.issues.push(transform_issue(self.path(key), "bbox parts must be valid numbers"));
             return None;
         }
 
@@ -513,7 +530,7 @@ impl Validator<'_> {
             ("east", numbers[2], 180.0),
             ("north", numbers[3], 90.0),
         ] {
-            let path = json!([key, name]);
+            let path = self.path_to(&[key.into(), name.into()]);
             if number.is_infinite() {
                 self.issues.push(json!({
                     "expected": "number",
@@ -545,16 +562,214 @@ impl Validator<'_> {
 
         // zod still runs the refinement when a coordinate is out of range.
         if numbers[3] < numbers[1] {
-            self.issues
-                .push(custom(json!([key, "north"]), "North latitude must be greater than or equal to south latitude"));
+            self.issues.push(custom(
+                self.path_to(&[key.into(), "north".into()]),
+                "North latitude must be greater than or equal to south latitude",
+            ));
         }
         (self.issues.len() == before).then(|| [numbers[0], numbers[1], numbers[2], numbers[3]])
     }
 }
 
+const DATETIME_PATTERN: &str = r"/^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$/";
+static DATETIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&DATETIME_PATTERN[1..DATETIME_PATTERN.len() - 1]).unwrap());
+
+/// validators for request bodies beyond flat strings and numbers.
+impl Validator<'_> {
+    /// zod skips object refinements once a type or option check failed.
+    pub fn has_aborting_issue(&self) -> bool {
+        self.issues.iter().any(|issue| matches!(issue["code"].as_str(), Some("invalid_type" | "invalid_value")))
+    }
+
+    pub fn refine(&mut self, key: &str, valid: bool, message: &str) {
+        if !valid {
+            let path = self.path(key);
+            self.issues.push(custom(path, message));
+        }
+    }
+
+    pub fn uuid(&mut self, key: &str) -> Uuid {
+        let value = self.field(key);
+        let path = self.path(key);
+        self.uuid_value(value, path).unwrap_or_default()
+    }
+
+    /// `z.enum(values)`, a missing value is an invalid option too.
+    pub fn enum_value(&mut self, key: &str, values: &[&str]) -> String {
+        match self.field(key) {
+            Some(Value::String(value)) if values.contains(&value.as_str()) => value.clone(),
+            _ => {
+                let path = self.path(key);
+                self.issues.push(enum_issue(values, path));
+                String::new()
+            }
+        }
+    }
+
+    /// `z.string().nullable().transform(empty to null).optional()`, the outer option is presence.
+    pub fn optional_nullable_string(&mut self, key: &str) -> Option<Option<String>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            Value::String(value) if value.is_empty() => Some(None),
+            Value::String(value) => Some(Some(value.clone())),
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("string", path, Some(other)));
+                None
+            }
+        }
+    }
+
+    /// `z.preprocess(split commas, z.array(z.uuidv4())).nonoptional()`, for form posts.
+    pub fn split_uuid_list(&mut self, key: &str) -> Option<Vec<Uuid>> {
+        let items: Vec<Value> = match self.field(key) {
+            Some(Value::String(text)) => text.split(',').map(|part| Value::String(part.into())).collect(),
+            Some(Value::Array(items)) => items.clone(),
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("array", path, other));
+                return None;
+            }
+        };
+        let mut ids = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let path = self.path_to(&[key.into(), index.into()]);
+            if let Some(id) = self.uuid_value(Some(item), path) {
+                ids.push(id);
+            }
+        }
+        Some(ids)
+    }
+
+    /// `z.preprocess("true"/"false" to booleans, z.boolean()).optional()`.
+    pub fn preprocessed_bool(&mut self, key: &str) -> Option<bool> {
+        match self.field(key)? {
+            Value::String(text) if text == "true" => Some(true),
+            Value::String(text) if text == "false" => Some(false),
+            _ => self.optional_bool(key),
+        }
+    }
+
+    /// the raw value of a field, for refinements that look at the input.
+    pub fn raw(&self, key: &str) -> Option<&Value> {
+        self.field(key)
+    }
+
+    /// an object level issue from `ctx.addIssue(message)` in a `superRefine`.
+    pub fn refine_object(&mut self, valid: bool, message: &str) {
+        if !valid {
+            let path = self.path_to(&[]);
+            self.issues.push(json!({ "message": message, "code": "custom", "path": path }));
+        }
+    }
+
+    /// `z.string().nullable().optional()`, the outer option is presence.
+    pub fn optional_raw_nullable_string(&mut self, key: &str) -> Option<Option<String>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            Value::String(value) => Some(Some(value.clone())),
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("string", path, Some(other)));
+                None
+            }
+        }
+    }
+
+    /// `isoDatetimeToDate.nullish()`, the outer option is presence.
+    pub fn optional_nullable_iso_datetime(&mut self, key: &str) -> Option<Option<String>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            _ => self.optional_iso_datetime(key).map(Some),
+        }
+    }
+
+    /// gallery's `isoDatetimeToDate`, an iso datetime with an offset.
+    pub fn optional_iso_datetime(&mut self, key: &str) -> Option<String> {
+        let value = self.field(key)?;
+        let path = self.path(key);
+        let message = format!("Invalid input: expected ISO 8601 datetime string, received {}", type_of(Some(value)));
+        match value {
+            Value::String(text) if DATETIME.is_match(text) => Some(text.clone()),
+            Value::String(_) => {
+                self.issues.push(invalid_format("datetime", DATETIME_PATTERN, path, message));
+                None
+            }
+            other => {
+                let mut issue = invalid_type("string", path, Some(other));
+                issue["message"] = message.into();
+                self.issues.push(issue);
+                None
+            }
+        }
+    }
+
+    /// `z.array(z.uuidv4())`, optional when `optional` is set.
+    pub fn uuid_list(&mut self, key: &str, optional: bool) -> Option<Vec<Uuid>> {
+        let items = match self.field(key) {
+            None if optional => return None,
+            Some(Value::Array(items)) => items,
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("array", path, other));
+                return None;
+            }
+        };
+        let mut ids = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let path = self.path_to(&[key.into(), index.into()]);
+            if let Some(id) = self.uuid_value(Some(item), path) {
+                ids.push(id);
+            }
+        }
+        Some(ids)
+    }
+
+    /// `z.array(z.object(...))` with an optional minimum length.
+    pub fn object_list<T>(
+        &mut self,
+        key: &str,
+        optional: bool,
+        min: usize,
+        mut item: impl FnMut(&mut Validator) -> T,
+    ) -> Option<Vec<T>> {
+        let items = match self.field(key) {
+            None if optional => return None,
+            Some(Value::Array(items)) => items,
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("array", path, other));
+                return None;
+            }
+        };
+
+        let mut result = Vec::with_capacity(items.len());
+        for (index, value) in items.iter().enumerate() {
+            let prefix = match self.path_to(&[key.into(), index.into()]) {
+                Value::Array(segments) => segments,
+                _ => unreachable!(),
+            };
+            match value {
+                Value::Object(map) => {
+                    let mut nested = Validator { map, issues: Vec::new(), prefix };
+                    result.push(item(&mut nested));
+                    self.issues.extend(nested.issues);
+                }
+                other => self.issues.push(invalid_type("object", Value::Array(prefix), Some(other))),
+            }
+        }
+        if items.len() < min {
+            let path = self.path(key);
+            self.issues.push(too_small("array", min, path));
+        }
+        Some(result)
+    }
+}
+
 /// validates a query string, keys gallery does not declare are dropped like zod does.
 pub fn parse_query<T: Dto>(query: &Map<String, Value>) -> Result<T, ApiError> {
-    let mut validator = Validator { map: query, issues: Vec::new() };
+    let mut validator = Validator { map: query, issues: Vec::new(), prefix: Vec::new() };
     let dto = T::validate(&mut validator);
     if validator.issues.is_empty() { Ok(dto) } else { Err(failed(validator.issues)) }
 }
@@ -570,7 +785,7 @@ pub fn parse<T: Dto>(input: Option<&Value>) -> Result<T, ApiError> {
         return Err(failed(vec![invalid_type("object", json!([]), input)]));
     };
 
-    let mut validator = Validator { map, issues: Vec::new() };
+    let mut validator = Validator { map, issues: Vec::new(), prefix: Vec::new() };
     let dto = T::validate(&mut validator);
 
     if validator.issues.is_empty() { Ok(dto) } else { Err(failed(validator.issues)) }
