@@ -1,0 +1,24 @@
+import { createRouter } from "@solidjs/router";
+import { lazy } from "solid-js";
+
+import AuthenticatedLayout from "./components/AuthenticatedLayout";
+import Index from "./pages/Index";
+import NotFound from "./pages/NotFound";
+
+export const Router = createRouter({
+  routes: [
+    { path: "/", component: Index },
+    { path: "/auth/login", component: lazy(() => import("./pages/Login")) },
+    {
+      path: "/",
+      component: AuthenticatedLayout,
+      children: [
+        { path: "/photos", component: lazy(() => import("./pages/Photos")) },
+        { path: "/user-settings", component: lazy(() => import("./pages/UserSettings")) },
+      ],
+    },
+    { path: "*404", component: NotFound },
+  ],
+});
+
+export const { paths } = Router;
