@@ -47,6 +47,15 @@ a running instance.
   posts included) and `/assets/:id/original`. Albums, selections and shared links can be downloaded
   from the web app.
 
+- asset viewer: `GET/PUT/PATCH /assets/:id`, bulk `PUT/PATCH/DELETE /assets`, `/assets/:id/ocr`,
+  `/assets/:id/video/playback`, `/trash/restore/assets`, `/stacks/:id` and
+  `/people/:id/thumbnail`. Updates and trashing queue the same jobs as gallery (sidecar writes,
+  thumbnails, empty trash) into gallery's redis, so its workers pick them up. The web app opens
+  photos and videos from the photos, album and share pages at `<page>/photos/:id` with zoom,
+  pinch, swipes, keyboard shortcuts, live photos, stacks, the ocr overlay and a details panel where
+  owners edit the description and date. Owners can favorite, archive, trash, share and add to
+  albums from the viewer, album members can set the cover or remove the photo.
+
 ## API compatibility
 
 Imora answers exactly like Noodle Gallery 5.7.0 on the routes it implements: status codes,
@@ -74,7 +83,7 @@ Four tools keep it that way:
 Requirements: Rust nightly, Bun, Node 22.12+ (Vite), PostgreSQL 17 client and server binaries.
 
 ```sh
-dev/db.sh start            # local postgres on :5433 with the immich auth schema and seed data
+dev/db.sh start            # local postgres on :5433 with seed data, and redis on :6390 when installed
 cp .env.example .env
 cargo run                  # api on http://localhost:2284
 bun dev/mock-oidc.ts       # mock openid provider on http://localhost:9999
