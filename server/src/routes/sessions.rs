@@ -1,0 +1,156 @@
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post, put},
+};
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    auth::{Auth, crypto, perm},
+    db::Session,
+    dto::SessionResponse,
+    error::{ApiError, ApiResult, Body, ok},
+    state::AppState,
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list).post(create).delete(delete_all))
+        .route("/{id}", put(update).patch(update).delete(delete))
+        .route("/{id}/lock", post(lock))
+}
+
+/// loads a session of the current user, the error mirrors immich access checks.
+async fn owned(db: &mut toasty::Db, user_id: Uuid, id: Uuid, permission: &str) -> ApiResult<Session> {
+    Session::filter_by_id(id)
+        .first()
+        .exec(db)
+        .await?
+        .filter(|session| session.user_id == user_id)
+        .ok_or_else(|| ApiError::bad_request(format!("Not found or no {permission} access")))
+}
+
+async fn list(State(state): State<AppState>, auth: Auth<perm::SessionRead>) -> ApiResult<Json<Vec<SessionResponse>>> {
+    let mut db = state.db();
+    let now = Timestamp::now();
+    let current = auth.session.as_ref().map(|s| s.id);
+
+    let mut sessions: Vec<_> = Session::filter_by_user_id(auth.user.id)
+        .exec(&mut db)
+        .await?
+        .into_iter()
+        .filter(|s| s.expires_at.is_none_or(|expires_at| expires_at > now))
+        .collect();
+    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+    ok(sessions.iter().map(|s| SessionResponse::new(s, current)).collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateSession {
+    #[serde(rename = "deviceOS")]
+    device_os: Option<String>,
+    device_type: Option<String>,
+    duration: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct SessionCreated {
+    #[serde(flatten)]
+    session: SessionResponse,
+    token: String,
+}
+
+async fn create(
+    State(state): State<AppState>,
+    auth: Auth<perm::SessionCreate>,
+    Body(body): Body<CreateSession>,
+) -> ApiResult<(StatusCode, Json<SessionCreated>)> {
+    let parent = auth
+        .session
+        .as_ref()
+        .ok_or_else(|| ApiError::bad_request("This endpoint can only be used with a session token"))?;
+
+    if body.duration.is_some_and(|d| d < 1) {
+        return Err(ApiError::bad_request("duration must be a positive number of seconds"));
+    }
+
+    let mut db = state.db();
+    let token = crypto::random_token();
+    let expires_at = body.duration.map(|d| Timestamp::now() + SignedDuration::from_secs(d));
+
+    let session = toasty::create!(Session {
+        token: crypto::sha256(&token),
+        user_id: auth.user.id,
+        parent_id: Some(parent.id),
+        expires_at,
+        device_os: body.device_os.unwrap_or_default(),
+        device_type: body.device_type.unwrap_or_default(),
+    })
+    .exec(&mut db)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(SessionCreated { session: SessionResponse::new(&session, None), token })))
+}
+
+async fn delete_all(State(state): State<AppState>, auth: Auth<perm::SessionDelete>) -> ApiResult<StatusCode> {
+    let mut db = state.db();
+    let current = auth.session.as_ref().map(|s| s.id);
+
+    for session in Session::filter_by_user_id(auth.user.id).exec(&mut db).await? {
+        if Some(session.id) != current {
+            session.delete().exec(&mut db).await?;
+        }
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSession {
+    is_pending_sync_reset: Option<bool>,
+}
+
+async fn update(
+    State(state): State<AppState>,
+    auth: Auth<perm::SessionUpdate>,
+    Path(id): Path<Uuid>,
+    Body(body): Body<UpdateSession>,
+) -> ApiResult<Json<SessionResponse>> {
+    let Some(is_pending_sync_reset) = body.is_pending_sync_reset else {
+        return Err(ApiError::bad_request("No fields to update"));
+    };
+
+    let mut db = state.db();
+    let mut session = owned(&mut db, auth.user.id, id, "session.update").await?;
+    toasty::update!(session { is_pending_sync_reset }).exec(&mut db).await?;
+
+    ok(SessionResponse::new(&session, None))
+}
+
+async fn delete(
+    State(state): State<AppState>,
+    auth: Auth<perm::SessionDelete>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let mut db = state.db();
+    let session = owned(&mut db, auth.user.id, id, "authDevice.delete").await?;
+    session.delete().exec(&mut db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn lock(
+    State(state): State<AppState>,
+    auth: Auth<perm::SessionLock>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let mut db = state.db();
+    let mut session = owned(&mut db, auth.user.id, id, "session.lock").await?;
+    toasty::update!(session { pin_expires_at: Option::<Timestamp>::None }).exec(&mut db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

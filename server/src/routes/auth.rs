@@ -1,0 +1,368 @@
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+};
+use axum_extra::extract::CookieJar;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    auth::{Auth, AuthContext, LoginDetails, cookies, crypto, perm},
+    db::{Session, User},
+    dto::{LoginResponse, UserAdminResponse, iso},
+    error::{ApiError, ApiResult, Body, ok},
+    state::AppState,
+    system_config::SystemConfig,
+    users::{self, NewSession, NewUser},
+};
+
+const LOGIN_URL: &str = "/auth/login?autoLaunch=0";
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/login", post(login))
+        .route("/admin-sign-up", post(admin_sign_up))
+        .route("/validateToken", post(validate_token))
+        .route("/change-password", post(change_password))
+        .route("/logout", post(logout))
+        .route("/status", get(status))
+        .route("/pin-code", post(setup_pin_code).put(change_pin_code).delete(reset_pin_code))
+        .route("/session/unlock", post(unlock_session))
+        .route("/session/lock", post(lock_session))
+}
+
+#[derive(Deserialize)]
+struct LoginCredentials {
+    email: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    details: LoginDetails,
+    jar: CookieJar,
+    Body(body): Body<LoginCredentials>,
+) -> ApiResult<(StatusCode, CookieJar, Json<LoginResponse>)> {
+    let mut db = state.db();
+    let config = SystemConfig::load(&mut db).await?;
+    if !config.password_login.enabled {
+        return Err(ApiError::unauthorized("Password login has been disabled"));
+    }
+
+    let user = users::find_by_email(&mut db, &body.email).await?;
+    let authenticated = crypto::verify_login(&body.password, user.as_ref().and_then(|u| u.password.as_deref()));
+    let Some(user) = user.filter(|_| authenticated) else {
+        tracing::warn!("failed login attempt for user {} from ip address {}", body.email, details.client_ip);
+        return Err(ApiError::unauthorized("Incorrect email or password"));
+    };
+
+    let session = NewSession { device: &details.device, oauth_sid: None, oauth_bearer_token: None };
+    let response = users::login(&mut db, &user, session).await?;
+    let jar = cookies::login(jar, &response.access_token, cookies::AUTH_TYPE_PASSWORD, details.is_secure);
+
+    Ok((StatusCode::CREATED, jar, Json(response)))
+}
+
+#[derive(Deserialize)]
+struct SignUp {
+    email: String,
+    password: String,
+    name: String,
+}
+
+async fn admin_sign_up(
+    State(state): State<AppState>,
+    Body(body): Body<SignUp>,
+) -> ApiResult<(StatusCode, Json<UserAdminResponse>)> {
+    let mut db = state.db();
+    if !state.config.allow_setup || users::has_admin(&mut db).await? {
+        return Err(ApiError::bad_request("Admin setup is not available"));
+    }
+
+    let user = users::create(
+        &mut db,
+        NewUser {
+            email: body.email,
+            name: body.name,
+            password: Some(body.password),
+            is_admin: true,
+            oauth_id: String::new(),
+            storage_label: Some("admin".into()),
+            quota_size_in_bytes: None,
+        },
+    )
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(UserAdminResponse::new(&user, None))))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidateTokenResponse {
+    auth_status: bool,
+}
+
+async fn validate_token(_: Auth<perm::Any>) -> ApiResult<Json<ValidateTokenResponse>> {
+    ok(ValidateTokenResponse { auth_status: true })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangePassword {
+    password: String,
+    new_password: String,
+    #[serde(default)]
+    invalidate_sessions: bool,
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    auth: Auth<perm::AuthChangePassword>,
+    Body(body): Body<ChangePassword>,
+) -> ApiResult<Json<UserAdminResponse>> {
+    if body.new_password.len() < 8 {
+        return Err(ApiError::bad_request("newPassword must be at least 8 characters"));
+    }
+
+    let mut db = state.db();
+    let mut user = User::get_by_id(&mut db, auth.user.id).await?;
+    if !crypto::verify_secret(&body.password, user.password.as_deref()) {
+        return Err(ApiError::bad_request("Wrong password"));
+    }
+
+    let hashed = crypto::hash_secret(&body.new_password).map_err(ApiError::internal)?;
+    toasty::update!(user { password: Some(hashed), should_change_password: false }).exec(&mut db).await?;
+
+    // immich always drops the other sessions here, whatever `invalidateSessions` says.
+    let _ = body.invalidate_sessions;
+    invalidate_other_sessions(&mut db, &auth).await?;
+
+    let license = users::license(&mut db, user.id).await?;
+    ok(UserAdminResponse::new(&user, license))
+}
+
+async fn invalidate_other_sessions(db: &mut toasty::Db, auth: &AuthContext) -> ApiResult<()> {
+    let current = auth.session.as_ref().map(|s| s.id);
+    for session in Session::filter_by_user_id(auth.user.id).exec(db).await? {
+        if Some(session.id) != current {
+            session.delete().exec(db).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogoutResponse {
+    successful: bool,
+    redirect_uri: String,
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    auth: Auth,
+    jar: CookieJar,
+) -> ApiResult<(CookieJar, Json<LogoutResponse>)> {
+    let mut db = state.db();
+    let is_oauth = jar.get(cookies::AUTH_TYPE).is_some_and(|c| c.value() == cookies::AUTH_TYPE_OAUTH);
+
+    let mut id_token = None;
+    if let Some(current) = &auth.session {
+        if let Some(session) = Session::filter_by_id(current.id).first().exec(&mut db).await? {
+            id_token = session.oauth_bearer_token.clone();
+            session.delete().exec(&mut db).await?;
+        }
+    }
+
+    let redirect_uri = if is_oauth { oauth_logout_url(&state, &mut db, id_token).await } else { LOGIN_URL.into() };
+
+    let jar = cookies::clear(jar, &[cookies::ACCESS_TOKEN, cookies::AUTH_TYPE, cookies::IS_AUTHENTICATED]);
+    Ok((jar, Json(LogoutResponse { successful: true, redirect_uri })))
+}
+
+async fn oauth_logout_url(state: &AppState, db: &mut toasty::Db, id_token: Option<String>) -> String {
+    let Ok(config) = SystemConfig::load(db).await else {
+        return LOGIN_URL.into();
+    };
+
+    if !config.oauth.enabled {
+        return LOGIN_URL.into();
+    }
+
+    let endpoint = match config.oauth.end_session_endpoint.as_str() {
+        "" => state.oauth.end_session_endpoint(&config.oauth).await.unwrap_or_else(|error| {
+            tracing::warn!("unable to discover the oauth logout endpoint: {error}");
+            None
+        }),
+        endpoint => Some(endpoint.to_string()),
+    };
+
+    let Some(Ok(mut url)) = endpoint.map(|e| url::Url::parse(&e)) else {
+        return LOGIN_URL.into();
+    };
+
+    if let Some(id_token) = id_token {
+        url.query_pairs_mut().append_pair("id_token_hint", &id_token);
+    }
+
+    url.into()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthStatus {
+    pin_code: bool,
+    password: bool,
+    is_elevated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_expires_at: Option<String>,
+}
+
+async fn status(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<AuthStatus>> {
+    let mut db = state.db();
+    let session = match &auth.session {
+        Some(current) => Session::filter_by_id(current.id).first().exec(&mut db).await?,
+        None => None,
+    };
+
+    ok(AuthStatus {
+        pin_code: auth.user.pin_code.is_some(),
+        password: auth.user.password.is_some(),
+        is_elevated: auth.session.as_ref().is_some_and(|s| s.has_elevated_permission),
+        expires_at: session.as_ref().and_then(|s| s.expires_at).map(iso),
+        pin_expires_at: session.as_ref().and_then(|s| s.pin_expires_at).map(iso),
+    })
+}
+
+fn validate_pin_format(pin: &str) -> ApiResult<()> {
+    if pin.len() == 6 && pin.chars().all(|c| c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request("PIN code must be 6 digits"))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PinCodeSetup {
+    pin_code: String,
+}
+
+async fn setup_pin_code(
+    State(state): State<AppState>,
+    auth: Auth<perm::PinCodeCreate>,
+    Body(body): Body<PinCodeSetup>,
+) -> ApiResult<StatusCode> {
+    validate_pin_format(&body.pin_code)?;
+
+    let mut db = state.db();
+    let mut user = User::get_by_id(&mut db, auth.user.id).await?;
+    if user.pin_code.is_some() {
+        return Err(ApiError::bad_request("User already has a PIN code"));
+    }
+
+    let hashed = crypto::hash_secret(&body.pin_code).map_err(ApiError::internal)?;
+    toasty::update!(user { pin_code: Some(hashed) }).exec(&mut db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PinCodeProof {
+    pin_code: Option<String>,
+    password: Option<String>,
+    new_pin_code: Option<String>,
+}
+
+fn verify_pin_proof(user: &User, proof: &PinCodeProof) -> ApiResult<()> {
+    if user.pin_code.is_none() {
+        return Err(ApiError::bad_request("User does not have a PIN code"));
+    }
+
+    match (&proof.password, &proof.pin_code) {
+        (Some(password), _) if !password.is_empty() => {
+            if !crypto::verify_secret(password, user.password.as_deref()) {
+                return Err(ApiError::bad_request("Wrong password"));
+            }
+        }
+        (_, Some(pin_code)) if !pin_code.is_empty() => {
+            if !crypto::verify_secret(pin_code, user.pin_code.as_deref()) {
+                return Err(ApiError::bad_request("Wrong PIN code"));
+            }
+        }
+        _ => return Err(ApiError::bad_request("Either password or pinCode is required")),
+    }
+
+    Ok(())
+}
+
+async fn change_pin_code(
+    State(state): State<AppState>,
+    auth: Auth<perm::PinCodeUpdate>,
+    Body(body): Body<PinCodeProof>,
+) -> ApiResult<StatusCode> {
+    let new_pin_code = body.new_pin_code.as_deref().ok_or_else(|| ApiError::bad_request("newPinCode is required"))?;
+    validate_pin_format(new_pin_code)?;
+
+    let mut db = state.db();
+    let mut user = User::get_by_id(&mut db, auth.user.id).await?;
+    verify_pin_proof(&user, &body)?;
+
+    let hashed = crypto::hash_secret(new_pin_code).map_err(ApiError::internal)?;
+    toasty::update!(user { pin_code: Some(hashed) }).exec(&mut db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_pin_code(
+    State(state): State<AppState>,
+    auth: Auth<perm::PinCodeDelete>,
+    Body(body): Body<PinCodeProof>,
+) -> ApiResult<StatusCode> {
+    let mut db = state.db();
+    let mut user = User::get_by_id(&mut db, auth.user.id).await?;
+    verify_pin_proof(&user, &body)?;
+
+    toasty::update!(user { pin_code: Option::<String>::None }).exec(&mut db).await?;
+    toasty::update!(Session::filter_by_user_id(auth.user.id) { pin_expires_at: Option::<Timestamp>::None })
+        .exec(&mut db)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn require_session(auth: &AuthContext) -> ApiResult<uuid::Uuid> {
+    auth.session
+        .as_ref()
+        .map(|s| s.id)
+        .ok_or_else(|| ApiError::bad_request("This endpoint can only be used with a session token"))
+}
+
+async fn unlock_session(
+    State(state): State<AppState>,
+    auth: Auth,
+    Body(body): Body<PinCodeProof>,
+) -> ApiResult<StatusCode> {
+    let session_id = require_session(&auth)?;
+
+    let mut db = state.db();
+    let user = User::get_by_id(&mut db, auth.user.id).await?;
+    verify_pin_proof(&user, &PinCodeProof { pin_code: body.pin_code, password: None, new_pin_code: None })?;
+
+    let expires = Timestamp::now() + SignedDuration::from_mins(15);
+    toasty::update!(Session::filter_by_id(session_id) { pin_expires_at: Some(expires) }).exec(&mut db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn lock_session(State(state): State<AppState>, auth: Auth) -> ApiResult<StatusCode> {
+    let session_id = require_session(&auth)?;
+
+    let mut db = state.db();
+    toasty::update!(Session::filter_by_id(session_id) { pin_expires_at: Option::<Timestamp>::None })
+        .exec(&mut db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

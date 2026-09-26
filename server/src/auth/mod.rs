@@ -1,0 +1,293 @@
+pub mod cookies;
+pub mod crypto;
+pub mod oauth;
+pub mod permissions;
+pub mod user_agent;
+
+use std::{collections::HashMap, marker::PhantomData};
+
+use axum::{
+    extract::FromRequestParts,
+    http::{HeaderMap, request::Parts},
+};
+use axum_extra::extract::CookieJar;
+use jiff::{SignedDuration, Timestamp};
+use uuid::Uuid;
+
+use crate::{
+    db::{ApiKey, Session, User},
+    error::{ApiError, ApiResult},
+    state::AppState,
+};
+
+pub use user_agent::DeviceDetails;
+
+pub mod header {
+    pub const API_KEY: &str = "x-api-key";
+    pub const USER_TOKEN: &str = "x-immich-user-token";
+    pub const SESSION_TOKEN: &str = "x-immich-session-token";
+    pub const SHARED_LINK_KEY: &str = "x-immich-share-key";
+    pub const SHARED_LINK_SLUG: &str = "x-immich-share-slug";
+}
+
+pub mod query {
+    pub const SHARED_LINK_KEY: &str = "key";
+    pub const SHARED_LINK_SLUG: &str = "slug";
+    pub const API_KEY: &str = "apiKey";
+    pub const SESSION_KEY: &str = "sessionKey";
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    pub id: Uuid,
+    pub has_elevated_permission: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthApiKey {
+    pub id: Uuid,
+    pub permissions: Vec<String>,
+}
+
+/// the authenticated principal of a request.
+#[derive(Debug, Clone)]
+pub struct AuthContext {
+    pub user: User,
+    pub session: Option<AuthSession>,
+    pub api_key: Option<AuthApiKey>,
+}
+
+pub fn is_granted(requested: &[impl AsRef<str>], current: &[String]) -> bool {
+    current.iter().any(|p| p == "all") || requested.iter().all(|r| current.iter().any(|p| p == r.as_ref()))
+}
+
+/// what a route requires from the caller, checked by the [`Auth`] extractor.
+pub trait Requirement: Send + Sync + 'static {
+    /// api keys must hold this permission, `None` means any api key is accepted.
+    const PERMISSION: Option<&'static str>;
+    const ADMIN: bool = false;
+}
+
+macro_rules! requirements {
+  ($($name:ident => $permission:expr $(, admin = $admin:expr)?;)*) => {
+    $(
+      pub struct $name;
+      impl Requirement for $name {
+        const PERMISSION: Option<&'static str> = $permission;
+        $(const ADMIN: bool = $admin;)?
+      }
+    )*
+  };
+}
+
+/// requirement markers used by routes, named after the permission they check.
+pub mod perm {
+    use super::Requirement;
+
+    requirements! {
+      All => Some("all");
+      Any => None;
+      AuthChangePassword => Some("auth.changePassword");
+      PinCodeCreate => Some("pinCode.create");
+      PinCodeUpdate => Some("pinCode.update");
+      PinCodeDelete => Some("pinCode.delete");
+      SessionCreate => Some("session.create");
+      SessionRead => Some("session.read");
+      SessionUpdate => Some("session.update");
+      SessionDelete => Some("session.delete");
+      SessionLock => Some("session.lock");
+      ApiKeyCreate => Some("apiKey.create");
+      ApiKeyRead => Some("apiKey.read");
+      ApiKeyUpdate => Some("apiKey.update");
+      ApiKeyDelete => Some("apiKey.delete");
+      ApiKeyRotate => Some("apiKey.rotate");
+      UserRead => Some("user.read");
+      ServerAbout => Some("server.about");
+    }
+}
+
+/// extractor for authenticated routes, `R` names the requirement to enforce.
+pub struct Auth<R: Requirement = perm::All>(pub AuthContext, PhantomData<R>);
+
+impl<R: Requirement> std::ops::Deref for Auth<R> {
+    type Target = AuthContext;
+
+    fn deref(&self) -> &AuthContext {
+        &self.0
+    }
+}
+
+impl<R: Requirement> FromRequestParts<AppState> for Auth<R> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        let auth = authenticate(parts, state).await?;
+
+        if R::ADMIN && !auth.user.is_admin {
+            tracing::warn!("denied access to admin only route: {}", parts.uri.path());
+            return Err(ApiError::forbidden("Forbidden"));
+        }
+
+        if let (Some(api_key), Some(permission)) = (&auth.api_key, R::PERMISSION) {
+            if !is_granted(&[permission], &api_key.permissions) {
+                return Err(ApiError::forbidden(format!("Missing required permission: {permission}")));
+            }
+        }
+
+        Ok(Self(auth, PhantomData))
+    }
+}
+
+/// request metadata recorded when a session is created.
+pub struct LoginDetails {
+    pub is_secure: bool,
+    pub client_ip: String,
+    pub device: DeviceDetails,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for LoginDetails {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+
+        Ok(Self {
+            is_secure: header("x-forwarded-proto").is_some_and(|proto| proto.eq_ignore_ascii_case("https")),
+            client_ip: header("x-forwarded-for")
+                .and_then(|ips| ips.split(',').next())
+                .map(|ip| ip.trim().to_string())
+                .unwrap_or_default(),
+            device: user_agent::device_details(&parts.headers),
+        })
+    }
+}
+
+fn query_params(parts: &Parts) -> HashMap<String, String> {
+    parts.uri.query().map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()).unwrap_or_default()
+}
+
+fn header_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty())
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = header_value(headers, "authorization")?;
+    let (kind, token) = value.split_once(' ')?;
+    kind.eq_ignore_ascii_case("bearer").then_some(token)
+}
+
+async fn authenticate(parts: &Parts, state: &AppState) -> ApiResult<AuthContext> {
+    let headers = &parts.headers;
+    let query = query_params(parts);
+    let query_value = |key: &str| query.get(key).map(String::as_str).filter(|v| !v.is_empty());
+    let cookies = CookieJar::from_headers(headers);
+
+    let has_shared_link = header_value(headers, header::SHARED_LINK_KEY)
+        .or_else(|| query_value(query::SHARED_LINK_KEY))
+        .or_else(|| header_value(headers, header::SHARED_LINK_SLUG))
+        .or_else(|| query_value(query::SHARED_LINK_SLUG))
+        .is_some();
+
+    if has_shared_link {
+        // shared links are not implemented yet, so no route accepts them.
+        return Err(ApiError::forbidden("Forbidden"));
+    }
+
+    let session_token = header_value(headers, header::USER_TOKEN)
+        .or_else(|| header_value(headers, header::SESSION_TOKEN))
+        .or_else(|| query_value(query::SESSION_KEY))
+        .or_else(|| bearer_token(headers))
+        .map(str::to_string)
+        .or_else(|| cookies.get(cookies::ACCESS_TOKEN).map(|c| c.value().to_string()))
+        .filter(|t| !t.is_empty());
+
+    if let Some(token) = session_token {
+        return validate_session(state, &token, headers).await;
+    }
+
+    let api_key = header_value(headers, header::API_KEY).or_else(|| query_value(query::API_KEY));
+    if let Some(key) = api_key {
+        return validate_api_key(state, key).await;
+    }
+
+    Err(ApiError::unauthorized("Authentication required"))
+}
+
+async fn active_user(db: &mut toasty::Db, id: Uuid) -> ApiResult<Option<User>> {
+    Ok(User::filter_by_id(id).first().exec(db).await?.filter(|user| user.deleted_at.is_none()))
+}
+
+async fn validate_session(state: &AppState, token: &str, headers: &HeaderMap) -> ApiResult<AuthContext> {
+    let mut db = state.db.clone();
+    let now = Timestamp::now();
+
+    let session = Session::filter_by_token(crypto::sha256(token))
+        .exec(&mut db)
+        .await?
+        .into_iter()
+        .find(|session| session.expires_at.is_none_or(|expires_at| expires_at > now));
+
+    let Some(mut session) = session else {
+        return Err(ApiError::unauthorized("Invalid user token"));
+    };
+
+    let Some(user) = active_user(&mut db, session.user_id).await? else {
+        return Err(ApiError::unauthorized("Invalid user token"));
+    };
+
+    let device = user_agent::device_details(headers);
+    let stale = now.duration_since(session.updated_at) > SignedDuration::from_hours(1);
+    if stale || device.app_version != session.app_version {
+        // the database trigger refreshes `updatedAt` on every update.
+        toasty::update!(session {
+            app_version: device.app_version,
+            device_os: device.device_os,
+            device_type: device.device_type,
+        })
+        .exec(&mut db)
+        .await?;
+    }
+
+    let mut has_elevated_permission = false;
+    if let Some(pin_expires_at) = session.pin_expires_at {
+        has_elevated_permission = pin_expires_at > now;
+
+        let extended = now + SignedDuration::from_mins(5);
+        if has_elevated_permission && extended > pin_expires_at {
+            toasty::update!(session { pin_expires_at: Some(extended) }).exec(&mut db).await?;
+        }
+    }
+
+    Ok(AuthContext { user, session: Some(AuthSession { id: session.id, has_elevated_permission }), api_key: None })
+}
+
+async fn validate_api_key(state: &AppState, key: &str) -> ApiResult<AuthContext> {
+    let mut db = state.db.clone();
+
+    let api_key = ApiKey::filter_by_key(crypto::sha256(key)).first().exec(&mut db).await?;
+    let Some(api_key) = api_key else {
+        return Err(ApiError::unauthorized("Invalid API key"));
+    };
+
+    let Some(user) = active_user(&mut db, api_key.user_id).await? else {
+        return Err(ApiError::unauthorized("Invalid API key"));
+    };
+
+    Ok(AuthContext {
+        user,
+        session: None,
+        api_key: Some(AuthApiKey { id: api_key.id, permissions: api_key.permissions }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grants_permissions() {
+        assert!(is_granted(&["asset.read"], &["all".to_string()]));
+        assert!(is_granted(&["asset.read"], &["asset.read".to_string(), "asset.update".to_string()]));
+        assert!(!is_granted(&["asset.read", "asset.delete"], &["asset.read".to_string()]));
+    }
+}
