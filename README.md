@@ -48,13 +48,23 @@ a running instance.
   from the web app.
 
 - asset viewer: `GET/PUT/PATCH /assets/:id`, bulk `PUT/PATCH/DELETE /assets`, `/assets/:id/ocr`,
-  `/assets/:id/video/playback`, `/trash/restore/assets`, `/stacks/:id` and
-  `/people/:id/thumbnail`. Updates and trashing queue the same jobs as gallery (sidecar writes,
-  thumbnails, empty trash) into gallery's redis, so its workers pick them up. The web app opens
-  photos and videos from the photos, album and share pages at `<page>/photos/:id` with zoom,
-  pinch, swipes, keyboard shortcuts, live photos, stacks, the ocr overlay and a details panel where
-  owners edit the description and date. Owners can favorite, archive, trash, share and add to
-  albums from the viewer, album members can set the cover or remove the photo.
+  `/assets/:id/video/playback`, `/trash/restore/assets` and `/stacks/:id`. The web app opens photos
+  and videos from the photos, album, person and share pages at `<page>/photos/:id` with zoom, pinch,
+  swipes, keyboard shortcuts, live photos, stacks, the ocr overlay and a details panel where owners
+  edit the description and date. Owners can favorite, archive, trash, share and add to albums from the
+  viewer, album members can set the cover or remove the photo.
+
+- people: every `/people` route (the identity based list, search, statistics, one person, their faces
+  and face crops, create, update, hide, delete, merge, same person merges, separating a profile,
+  representative faces, reassigning), `/faces` (list, draw, reassign, remove), face suggestions and
+  `GET /search/person`, plus person filters on the timeline. Shared space profiles and merges that
+  would combine another user's people fail with a 500. The web app has a people page (people and pets,
+  search, hiding), person pages with their timeline, renaming, birthdays, portraits, merging, moving
+  photos to someone else and reviewing suggestions, and a face editor in the viewer.
+
+- jobs: imora queues no background jobs, so nothing it does races the gallery it runs next to. What
+  gallery's workers would do after a request (sidecar writes, thumbnails, person portraits, notification
+  emails, emptying the trash, suggestion scans) does not happen until gallery itself gets there.
 
 ## API compatibility
 
@@ -70,6 +80,8 @@ Four tools keep it that way:
   twice with the servers swapped, so tokens minted by Gallery are used on Imora and the reverse.
   `dev/parity-env.sh up` sets that pair up on the Gallery container (own database, redis and mock
   provider, nothing touches the real instance), `run [filter]` runs the flows, `down` removes it.
+  Gallery's job queues stay paused there apart from notifications, so both servers are compared
+  without the work gallery's workers would do afterwards.
 - `bun dev/parity.ts` sends the same requests to Gallery and Imora and diffs the responses.
   Both share one database, so it only sends requests that read or get rejected before writing.
   Set `PARITY_API_KEY` to an API key to include authenticated requests.
@@ -80,10 +92,10 @@ Four tools keep it that way:
 
 ## Development
 
-Requirements: Rust nightly, Bun, Node 22.12+ (Vite), PostgreSQL 17 client and server binaries.
+Requirements: Rust nightly, Bun, Node 22.12+ (Vite), PostgreSQL 17 client and server binaries with pgvector.
 
 ```sh
-dev/db.sh start            # local postgres on :5433 with seed data, and redis on :6390 when installed
+dev/db.sh start            # local postgres on :5433 with pgvector, the immich schema and seed data
 cp .env.example .env
 cargo run                  # api on http://localhost:2284
 bun dev/mock-oidc.ts       # mock openid provider on http://localhost:9999
