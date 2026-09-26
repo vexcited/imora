@@ -7,6 +7,7 @@
 import { SQL } from "bun";
 
 import { checkResponse } from "./contract";
+import { seedAssets } from "./fixtures";
 
 const servers = { gallery: "http://127.0.0.1:2285", imora: "http://127.0.0.1:2286" };
 const oidc = "http://127.0.0.1:9999";
@@ -286,6 +287,15 @@ async function bootstrap() {
   });
   await sql`update shared_link set "expiresAt" = now() - interval '1 day' where id = ${expired.id}`;
   Object.assign(fixture.ids, { album: album.id, openLink: open.key, lockedLink: locked.key, expiredLink: expired.key });
+
+  const seeded = await seedAssets(sql, { owners: [me.id, user.id], mediaDir: "/opt/imora-parity/upload/fixtures", count: 600 });
+  Object.assign(fixture.ids, {
+    fixtureAlbum: seeded.albumId,
+    parentTag: seeded.tagIds[0],
+    childTag: seeded.tagIds[1],
+    personA: seeded.personIds[0],
+    personB: seeded.personIds[1],
+  });
 
   await sql`delete from session`;
   await snapshot("base");
@@ -831,6 +841,169 @@ flow("oauth provider settings", async ({ config, client, oauth }) => {
   await session.swap().post("/auth/logout");
   await config((c) => (c.oauth.enabled = false));
   await stale.swap().post("/auth/logout");
+});
+
+const timelineQueries = [
+  "",
+  "userId=<admin>&visibility=timeline&withStacked=true&withPartners=true&withSharedSpaces=true",
+  "visibility=timeline&withStacked=true",
+  "bucketSize=year",
+  "bucketSize=day&visibility=timeline",
+  "order=asc&withStacked=true&visibility=timeline",
+  "orderBy=createdAt&visibility=timeline",
+  "isFavorite=true",
+  "isFavorite=false&visibility=timeline",
+  "isTrashed=true",
+  "visibility=archive",
+  "visibility=hidden",
+  "visibility=locked",
+  "type=VIDEO",
+  "albumId=<fixtureAlbum>",
+  "albumId=<fixtureAlbum>&userId=<admin>",
+  "isInAlbum=true",
+  "isNotInAlbum=true&visibility=timeline",
+  "tagId=<parentTag>",
+  "tagIds=<childTag>&tagIds=<parentTag>",
+  "personIds=<personA>",
+  "personIds=<personA>&personIds=<personB>",
+  "personId=<personB>&visibility=timeline",
+  "city=Kyoto",
+  "country=France&make=Apple",
+  "model=X-T5&lensModel=XF18-55mmF2.8-4%20R%20LM%20OIS",
+  "state=Capital%20Region",
+  "rating=3",
+  "originalFileName=img_10",
+  "originalFileName=%25",
+  "description=cafe",
+  "description=fun_",
+  "takenAfter=2023-01-01&takenBefore=2025-01-01",
+  "takenAfter=2021",
+  "takenBefore=2020-12-31T23:00:00",
+  "takenAfter=nope",
+  "withCoordinates=true&visibility=timeline",
+  "ownerId=<user>",
+  "userId=<user>",
+  "userId=<user>&withPartners=true&visibility=timeline",
+  "withPartners=true",
+  "withPartners=true&visibility=timeline&isFavorite=true",
+  "withSharedSpaces=true",
+  "withSharedSpaces=true&visibility=timeline&isTrashed=true",
+  "albumId=<fixtureAlbum>&visibility=hidden",
+  "albumId=<fixtureAlbum>&isTrashed=true",
+  "albumId=00000000-0000-4000-8000-000000000000",
+  "spaceId=00000000-0000-4000-8000-000000000000",
+  "userId=00000000-0000-4000-8000-000000000000",
+  "bucketSize=week&userId=x&isFavorite=yes&rating=abc&order=up",
+  "rating=1.5&tagIds=nope&personIds=person:x&isTrashed=true&isTrashed=false",
+  "rating=9&bbox=1,2,3&originalFileName=" + "a".repeat(201),
+  "rating=0&bbox=a,b,c,d&visibility=TIMELINE&type=image",
+  "bbox=200,50,0,10&rating=1&takenAfter=a&takenAfter=b",
+  "rating=&withCoordinates=",
+  "rating=0x3&unknown=1&key=",
+  "bbox=0,40,10,50",
+  "bbox=130,30,140,40&withCoordinates=true&visibility=timeline",
+  "bbox=170,-10,-170,70",
+  "bbox=-180,-90,180,90&city=Paris",
+];
+
+function fill(query: string, ids: Record<string, string>) {
+  return query.replace(/<(\w+)>/g, (_, key) => ids[key]);
+}
+
+flow("timeline buckets", async ({ login, ids }) => {
+  const self = await login(users.admin);
+  const other = self.swap();
+  for (const [i, query] of timelineQueries.entries()) {
+    await (i % 2 ? other : self).get(`/timeline/buckets?${fill(query, ids)}`);
+  }
+});
+
+flow("timeline bucket assets", async ({ login, ids, expect }) => {
+  const self = await login(users.admin);
+  const other = self.swap();
+  for (const [i, query] of timelineQueries.entries()) {
+    const filled = fill(query, ids);
+    const buckets = await fetch(`${servers.gallery}/api/timeline/buckets?${filled}`, {
+      headers: { authorization: `Bearer ${self.cookies.get("immich_access_token")}` },
+    }).then((r) => r.json());
+    const list = Array.isArray(buckets) ? buckets.slice(0, 3) : [{ timeBucket: "2024-06-01" }];
+    for (const { timeBucket } of list) {
+      await (i % 2 ? other : self).get(`/timeline/bucket?${filled}${filled ? "&" : ""}timeBucket=${timeBucket}`);
+    }
+  }
+  const all = await self.get("/timeline/buckets?visibility=timeline&withStacked=true");
+  expect("buckets listed", Array.isArray(all.data) && all.data.length > 5, all.data);
+  for (const [i, { timeBucket }] of (all.data ?? []).entries()) {
+    await (i % 2 ? other : self).get(`/timeline/bucket?visibility=timeline&withStacked=true&timeBucket=${timeBucket}`);
+  }
+  for (const timeBucket of ["2024-06-01T00:00:00.000Z", "+2024-06-01", "2024-06-02", "2024-6-01", "2023-02-29", "1999-01-01", "002024-06-01", "2024-13-01"]) {
+    await self.get(`/timeline/bucket?timeBucket=${encodeURIComponent(timeBucket)}`);
+    await other.get(`/timeline/bucket?bucketSize=year&timeBucket=${encodeURIComponent(timeBucket)}`);
+    await self.get(`/timeline/bucket?bucketSize=day&timeBucket=${encodeURIComponent(timeBucket)}`);
+  }
+  await other.get("/timeline/bucket");
+  await self.get("/timeline/bucket?timeBucket=2024-06-01&timeBucket=2024-07-01");
+});
+
+flow("timeline covers", async ({ login }) => {
+  const self = await login(users.admin);
+  await self.get("/timeline/bucket-covers?timeBuckets=2024-06-01&timeBuckets=2021-01-01&timeBuckets=1999-01-01");
+  await self.swap().get("/timeline/bucket-covers?timeBuckets=2020-01-01&bucketSize=year&order=asc");
+  await self.get("/timeline/bucket-covers?timeBuckets=2020-02-29&bucketSize=day&visibility=timeline");
+  await self.swap().get("/timeline/bucket-covers");
+  await self.get("/timeline/bucket-covers?timeBuckets=2024-06-01&orderBy=createdAt&visibility=timeline");
+  await self.swap().get("/timeline/bucket-covers?timeBuckets=2024-06-15&timeBuckets=2024-12-01&bbox=0,40,10,50");
+  await self.get("/timeline/bucket-covers?timeBuckets=nope");
+});
+
+flow("timeline access", async ({ login, client, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  await user.get(`/timeline/buckets?userId=${ids.admin}`);
+  await user.get(`/timeline/buckets?albumId=${ids.fixtureAlbum}`);
+  await user.swap().get(`/timeline/bucket?albumId=${ids.fixtureAlbum}&timeBucket=2024-06-01`);
+  await admin.get(`/timeline/buckets?userId=${ids.user}&visibility=archive`);
+  await client().get("/timeline/buckets");
+  const { data } = await admin.post("/api-keys", { name: "reader", permissions: ["asset.read"] });
+  await client("other").apiKey(data.secret).get("/timeline/buckets?visibility=timeline");
+  const { data: view } = await admin.post("/api-keys", { name: "viewer", permissions: ["asset.view"] });
+  await client("other").apiKey(view.secret).get("/timeline/buckets");
+
+  // locked assets need an elevated session.
+  await admin.post("/auth/pin-code", { pinCode: "123456" });
+  await admin.swap().get("/timeline/buckets?visibility=locked");
+  await admin.post("/auth/session/unlock", { pinCode: "123456" });
+  await admin.swap().get("/timeline/buckets?visibility=locked");
+  await admin.get("/timeline/bucket?visibility=locked&timeBucket=2024-06-01");
+  await admin.swap().get(`/timeline/buckets?visibility=locked&userId=${ids.user}`);
+});
+
+flow("asset thumbnails", async ({ login, client, ids }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const rows = await sql`
+    select a.id, a."ownerId", a.visibility, a."deletedAt" is not null as trashed, a."originalFileName",
+      exists (select 1 from album_asset aa where aa."assetId" = a.id) as "inAlbum"
+    from asset a order by a."createdAt" limit 60`;
+  for (const [i, row] of rows.entries()) {
+    const target = i % 2 ? other : admin;
+    await target.get(`/assets/${row.id}/thumbnail`);
+    if (i % 6 === 0) await target.get(`/assets/${row.id}/thumbnail?size=preview&c=abc`);
+    if (i % 6 === 1) await target.get(`/assets/${row.id}/thumbnail?size=fullsize&edited=true`);
+    if (i % 6 === 2) await target.get(`/assets/${row.id}/thumbnail?size=fullsize`, { accept: "text/html" });
+    if (i % 6 === 3) await target.get(`/assets/${row.id}/thumbnail?size=original&c=a%20b&size=x`);
+  }
+  const user = await login(users.user, "password", "other");
+  for (const row of rows.slice(0, 12)) await user.get(`/assets/${row.id}/thumbnail`);
+  await admin.get("/assets/nope/thumbnail");
+  await admin.get(`/assets/${rows[0].id}/thumbnail?size=big&edited=1`);
+  await admin.get(`/assets/${rows[0].id}/thumbnail?size=preview`, { accept: "image/*" });
+  await admin.get("/assets/00000000-0000-4000-8000-000000000000/thumbnail");
+  const etag = (await admin.get(`/assets/${rows[1].id}/thumbnail`)).headers.get("etag")!;
+  await other.get(`/assets/${rows[1].id}/thumbnail`, { "if-none-match": etag });
+  const { data } = await admin.post("/api-keys", { name: "reader", permissions: ["asset.read"] });
+  await client("other").apiKey(data.secret).get(`/assets/${rows[1].id}/thumbnail`);
+  await client().get(`/assets/${rows[1].id}/thumbnail`);
 });
 
 // runner.

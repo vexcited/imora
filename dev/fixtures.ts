@@ -1,0 +1,259 @@
+// deterministic timeline fixtures: assets spread over years with exif rows,
+// thumbnails on disk, stacks, live photos, albums, tags, faces and partners.
+// used by `bun dev/seed.ts` locally and by the parity flows on the container.
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+import type { SQL } from "bun";
+import { rgbaToThumbHash } from "thumbhash";
+
+// mulberry32, so every run produces the same library.
+function random(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function uuid(next: () => number) {
+  const hex = Array.from({ length: 32 }, () => Math.floor(next() * 16).toString(16));
+  hex[12] = "4";
+  hex[16] = "89ab"[Math.floor(next() * 4)];
+  const s = hex.join("");
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+}
+
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(bytes: Uint8Array) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// a png with a diagonal gradient between two colors.
+function png(width: number, height: number, from: number[], to: number[]) {
+  const raw = new Uint8Array((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (width * 3 + 1)] = 0;
+    for (let x = 0; x < width; x++) {
+      const t = (x / width + y / height) / 2;
+      for (let c = 0; c < 3; c++) raw[y * (width * 3 + 1) + 1 + x * 3 + c] = Math.round(from[c] + (to[c] - from[c]) * t);
+    }
+  }
+  const chunk = (type: string, data: Uint8Array) => {
+    const body = new Uint8Array(4 + data.length);
+    body.set(new TextEncoder().encode(type));
+    body.set(data, 4);
+    const out = new Uint8Array(12 + data.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    out.set(body, 4);
+    view.setUint32(8 + data.length, crc32(body));
+    return out;
+  };
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  header.set([8, 2, 0, 0, 0], 8);
+  const parts = [
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", new Uint8Array()),
+  ];
+  return Buffer.concat(parts);
+}
+
+function thumbhash(from: number[], to: number[], ratio: number) {
+  const width = ratio >= 1 ? 32 : Math.max(1, Math.round(32 * ratio));
+  const height = ratio >= 1 ? Math.max(1, Math.round(32 / ratio)) : 32;
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const t = (x / width + y / height) / 2;
+      for (let c = 0; c < 3; c++) rgba[(y * width + x) * 4 + c] = Math.round(from[c] + (to[c] - from[c]) * t);
+      rgba[(y * width + x) * 4 + 3] = 255;
+    }
+  }
+  return Buffer.from(rgbaToThumbHash(width, height, rgba));
+}
+
+const cities = [
+  ["Limoges", "Nouvelle-Aquitaine", "France", 45.83, 1.26],
+  ["Paris", "Île-de-France", "France", 48.85, 2.35],
+  ["Kyoto", "Kyoto", "Japan", 35.01, 135.77],
+  ["Reykjavík", "Capital Region", "Iceland", 64.14, -21.94],
+  [null, null, null, null, null],
+] as const;
+const cameras = [
+  ["Apple", "iPhone 16 Pro", "iPhone 16 Pro back triple camera 6.765mm f/1.78"],
+  ["FUJIFILM", "X-T5", "XF18-55mmF2.8-4 R LM OIS"],
+  [null, null, null],
+] as const;
+const ratios = [
+  [4, 3],
+  [3, 4],
+  [16, 9],
+  [9, 16],
+  [1, 1],
+  [3, 2],
+  [0, 0],
+];
+
+export type SeedOptions = {
+  owners: string[];
+  mediaDir: string;
+  count: number;
+  seed?: number;
+};
+
+export type Seeded = { assetIds: string[]; albumId: string; tagIds: string[]; personIds: string[] };
+
+export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 }: SeedOptions): Promise<Seeded> {
+  const next = random(seed);
+  const pick = <T>(items: readonly T[]) => items[Math.floor(next() * items.length)];
+  const [owner] = owners;
+  mkdirSync(mediaDir, { recursive: true, mode: 0o755 });
+
+  const assets: Record<string, unknown>[] = [];
+  const exif: Record<string, unknown>[] = [];
+  const files: Record<string, unknown>[] = [];
+
+  // dates cluster on some days, skip whole months and cross a leap day and new year.
+  const anchors = [
+    "2019-07-14T18:30:00Z", "2020-02-29T09:00:00Z", "2020-12-31T23:30:00Z", "2021-01-01T00:15:00Z",
+    "2022-08-03T12:00:00Z", "2023-03-15T08:45:00Z", "2024-06-21T20:00:00Z", "2025-10-05T14:10:00Z",
+    "2026-09-20T10:00:00Z",
+  ].map((d) => Date.parse(d));
+
+  for (let i = 0; i < count; i++) {
+    const id = uuid(next);
+    const ownerId = i % 7 === 6 && owners[1] ? owners[1] : owner;
+    const anchor = anchors[i % anchors.length];
+    const taken = new Date(anchor + Math.floor(next() * 3) * 86_400_000 * (next() < 0.5 ? 1 : 12) + Math.floor(next() * 36_000_000));
+    // the camera clock is in the photographer's zone, between utc-8 and utc+9.
+    const offsetHours = Math.floor(next() * 18) - 8;
+    const local = new Date(taken.getTime() + offsetHours * 3_600_000);
+    const [rw, rh] = pick(ratios);
+    const isVideo = next() < 0.12;
+    const from = [Math.floor(next() * 255), Math.floor(next() * 255), Math.floor(next() * 255)];
+    const to = [Math.floor(next() * 255), Math.floor(next() * 255), Math.floor(next() * 255)];
+    const width = rw ? rw * 480 : 0;
+    const height = rh ? rh * 480 : 0;
+    const roll = next();
+    const visibility = roll < 0.06 ? "archive" : roll < 0.09 ? "hidden" : roll < 0.1 ? "locked" : "timeline";
+    const trashed = next() < 0.05;
+    const name = `${isVideo ? "VID" : "IMG"}_${String(1000 + i)}.${isVideo ? "MOV" : pick(["HEIC", "JPG", "jpeg", "PNG"])}`;
+
+    const thumbPath = join(mediaDir, `${id}-thumbnail.png`);
+    const previewPath = join(mediaDir, `${id}-preview.png`);
+    const ratio = rw && rh ? rw / rh : 1;
+    const thumbWidth = ratio >= 1 ? Math.round(250 * ratio) : 250;
+    const thumbHeight = ratio >= 1 ? 250 : Math.round(250 / ratio);
+    writeFileSync(thumbPath, png(thumbWidth, thumbHeight, from, to), { mode: 0o644 });
+    writeFileSync(previewPath, png(thumbWidth * 2, thumbHeight * 2, from, to), { mode: 0o644 });
+
+    assets.push({
+      id,
+      ownerId,
+      type: isVideo ? "VIDEO" : "IMAGE",
+      originalPath: join(mediaDir, name),
+      fileCreatedAt: taken,
+      fileModifiedAt: taken,
+      localDateTime: local,
+      isFavorite: next() < 0.15,
+      duration: isVideo ? 1000 + Math.floor(next() * 59_000) : null,
+      checksum: Buffer.from(id.replaceAll("-", ""), "hex"),
+      checksumAlgorithm: "sha1",
+      originalFileName: name,
+      thumbhash: next() < 0.9 ? thumbhash(from, to, ratio) : null,
+      deletedAt: trashed ? new Date(taken.getTime() + 86_400_000) : null,
+      status: trashed ? "trashed" : "active",
+      visibility,
+      width: rw ? width : null,
+      height: rh ? height : null,
+      createdAt: new Date(Date.parse("2026-01-01T00:00:00Z") + i * 3_600_000),
+    });
+    const [city, state, country, latitude, longitude] = pick(cities);
+    const [make, model, lensModel] = pick(cameras);
+    exif.push({
+      assetId: id,
+      city,
+      state,
+      country,
+      latitude,
+      longitude,
+      make,
+      model,
+      lensModel,
+      exifImageWidth: width || null,
+      exifImageHeight: height || null,
+      rating: next() < 0.3 ? 1 + Math.floor(next() * 5) : null,
+      description: next() < 0.1 ? pick(["Café au lait", "Sunset over the bay", "100% fun_times"]) : "",
+      projectionType: next() < 0.03 ? "EQUIRECTANGULAR" : null,
+    });
+    files.push({ assetId: id, type: "thumbnail", path: thumbPath }, { assetId: id, type: "preview", path: previewPath });
+  }
+
+  await sql`insert into asset ${sql(assets)}`;
+  await sql`insert into asset_exif ${sql(exif)}`;
+  await sql`insert into asset_file ${sql(files)}`;
+
+  const ids = assets.map((a) => a.id as string);
+  const mine = assets.filter((a) => a.ownerId === owner && a.visibility === "timeline" && !a.deletedAt);
+
+  // stacks of three with the middle asset as primary.
+  for (let i = 0; i + 3 <= Math.min(mine.length, 30); i += 6) {
+    const members = mine.slice(i, i + 3).map((a) => a.id as string);
+    const stackId = uuid(next);
+    await sql`insert into stack (id, "primaryAssetId", "ownerId") values (${stackId}, ${members[1]}, ${owner})`;
+    await sql`update asset set "stackId" = ${stackId} where id in ${sql(members)}`;
+  }
+
+  // a live photo, its video half is hidden.
+  if (mine.length > 40) {
+    await sql`update asset set visibility = 'hidden', type = 'VIDEO' where id = ${mine[40].id}`;
+    await sql`update asset set "livePhotoVideoId" = ${mine[40].id} where id = ${mine[41].id}`;
+  }
+
+  const albumId = uuid(next);
+  await sql`insert into album (id, "albumName") values (${albumId}, 'Fixture album')`;
+  await sql`insert into album_user ("albumId", "userId", role) values (${albumId}, ${owner}, 'owner')`;
+  const albumAssets = ids.filter((_, i) => i % 5 === 0).map((assetId) => ({ albumId, assetId }));
+  if (albumAssets.length) await sql`insert into album_asset ${sql(albumAssets)}`;
+  if (owners[1]) await sql`insert into album_user ("albumId", "userId", role) values (${albumId}, ${owners[1]}, 'viewer')`;
+
+  const parentTag = uuid(next);
+  const childTag = uuid(next);
+  await sql`insert into tag (id, "userId", value) values (${parentTag}, ${owner}, 'Travel'), (${childTag}, ${owner}, 'Travel/Japan')`;
+  await sql`update tag set "parentId" = ${parentTag} where id = ${childTag}`;
+  await sql`insert into tag_closure (id_ancestor, id_descendant) values (${parentTag}, ${parentTag}), (${childTag}, ${childTag}), (${parentTag}, ${childTag})`;
+  const tagged = ids.filter((_, i) => i % 9 === 1).map((assetId, i) => ({ assetId, tagId: i % 2 ? childTag : parentTag }));
+  if (tagged.length) await sql`insert into tag_asset ${sql(tagged)}`;
+
+  const personIds = [uuid(next), uuid(next)];
+  // faces point at person groups in gallery's schema, the local subset has no such table.
+  const [{ groups }] = await sql`select to_regclass('public.person_group') is not null as groups`;
+  if (groups) {
+    const [{ clusterGroupId }] = await sql`select "clusterGroupId" from "user" where id = ${owner}`;
+    await sql`insert into person_group ${sql(personIds.map((id) => ({ id, clusterGroupId })))}`;
+  }
+  const faces = ids
+    .filter((_, i) => i % 4 === 2)
+    .flatMap((assetId, i) => (i % 3 === 0 ? personIds : [personIds[i % 2]]).map((personGroupId) => ({ assetId, personGroupId })));
+  if (faces.length) await sql`insert into asset_face ${sql(faces)}`;
+
+  if (owners[1]) {
+    await sql`insert into partner ("sharedById", "sharedWithId", "inTimeline") values (${owners[1]}, ${owner}, true), (${owner}, ${owners[1]}, false)`;
+  }
+
+  return { assetIds: ids, albumId, tagIds: [parentTag, childTag], personIds };
+}

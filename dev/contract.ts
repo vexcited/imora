@@ -59,7 +59,88 @@ const pinCode = z.string().regex(/^\d{6}$/);
 const permission = z.enum((spec.components.schemas.Permission as { enum: [string, ...string[]] }).enum);
 const pinCodeReset = z.object({ pinCode: pinCode.optional(), password: z.string().optional() });
 
+const stringToBool = z.stringbool({ truthy: ["true"], falsy: ["false"], case: "sensitive" });
+const specEnum = (name: string) => z.enum((spec.components.schemas as any)[name].enum as [string, ...string[]]);
+const toArray = (v: unknown) => (v === undefined ? undefined : Array.isArray(v) ? v : [v]);
+const uuidPattern = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const boundedText = () =>
+  z.string().refine((value) => [...value].length <= 200, { error: "Filter must be at most 200 characters" });
+const bbox = z
+  .string()
+  .transform((value, ctx) => {
+    const parts = value.split(",");
+    if (parts.length !== 4) {
+      ctx.issues.push({ code: "custom", message: "bbox must have 4 comma-separated numbers: west,south,east,north", input: value });
+      return z.NEVER;
+    }
+    const [west, south, east, north] = parts.map(Number);
+    if ([west, south, east, north].some((part) => Number.isNaN(part))) {
+      ctx.issues.push({ code: "custom", message: "bbox parts must be valid numbers", input: value });
+      return z.NEVER;
+    }
+    return { west, south, east, north };
+  })
+  .pipe(
+    z
+      .object({
+        west: z.number().min(-180).max(180),
+        south: z.number().min(-90).max(90),
+        east: z.number().min(-180).max(180),
+        north: z.number().min(-90).max(90),
+      })
+      .refine(({ north, south }) => north >= south, {
+        path: ["north"],
+        error: "North latitude must be greater than or equal to south latitude",
+      }),
+  );
+
+const timeBucketQuery = z.object({
+  bucketSize: specEnum("TimeBucketSize").optional().default("month"),
+  userId: z.uuidv4().optional(),
+  albumId: z.uuidv4().optional(),
+  personId: z.uuidv4().optional(),
+  tagId: z.uuidv4().optional(),
+  isFavorite: stringToBool.optional(),
+  isNotInAlbum: stringToBool.optional(),
+  isInAlbum: stringToBool.optional(),
+  isTrashed: stringToBool.optional(),
+  withStacked: stringToBool.optional(),
+  withPartners: stringToBool.optional(),
+  withSharedSpaces: stringToBool.optional(),
+  spaceId: z.uuidv4().optional(),
+  spacePersonId: z.uuidv4().optional(),
+  personIds: z
+    .preprocess(toArray, z.array(z.string().regex(new RegExp(`^(?:${uuidPattern}|person:${uuidPattern}|space-person:${uuidPattern})$`))))
+    .optional(),
+  spacePersonIds: z.preprocess(toArray, z.array(z.uuidv4())).optional(),
+  tagIds: z.preprocess(toArray, z.array(z.uuidv4())).optional(),
+  city: z.string().optional(),
+  country: z.string().optional(),
+  make: z.string().optional(),
+  model: z.string().optional(),
+  lensModel: z.string().optional(),
+  state: z.string().optional(),
+  ownerId: z.uuidv4().optional(),
+  originalFileName: boundedText().optional(),
+  description: boundedText().optional(),
+  ocr: boundedText().optional(),
+  rating: z.coerce.number().int().min(1).max(5).optional(),
+  type: specEnum("AssetTypeEnum").optional(),
+  takenAfter: z.string().optional(),
+  takenBefore: z.string().optional(),
+  order: specEnum("AssetOrder").optional(),
+  orderBy: specEnum("AssetOrderBy").optional(),
+  visibility: specEnum("AssetVisibility").optional(),
+  withCoordinates: stringToBool.optional(),
+  key: z.string().optional(),
+  slug: z.string().optional(),
+  bbox: bbox.optional(),
+});
+
 export const schemas = {
+  timeBuckets: timeBucketQuery,
+  timeBucket: timeBucketQuery.extend({ timeBucket: z.string() }),
+  assetMedia: z.object({ size: specEnum("AssetMediaSize").optional(), edited: stringToBool.default(false).optional() }),
   login: z.object({ email: toEmail, password: z.string() }),
   signUp: z.object({ email: toEmail, password: z.string(), name: z.string() }),
   changePassword: z.object({

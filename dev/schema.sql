@@ -731,3 +731,669 @@ ALTER TABLE ONLY public.shared_link
 
 \unrestrict Ncgs2cxrk1FP9hXGEZfU9Tr44zSd7ZOFYVDIEQq0pbZ2rl1imUy1XOa9VhTESrj
 
+
+-- asset tables used by the timeline, dumped from the same database.
+CREATE EXTENSION IF NOT EXISTS unaccent;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS cube;
+CREATE EXTENSION IF NOT EXISTS earthdistance;
+CREATE TYPE public.album_user_role_enum AS ENUM (
+    'owner',
+    'editor',
+    'viewer'
+);
+
+CREATE TYPE public.asset_checksum_algorithm_enum AS ENUM (
+    'sha1',
+    'sha1-path'
+);
+
+CREATE TYPE public.asset_visibility_enum AS ENUM (
+    'archive',
+    'timeline',
+    'hidden',
+    'locked'
+);
+
+CREATE TYPE public.assets_status_enum AS ENUM (
+    'active',
+    'trashed',
+    'deleted'
+);
+
+CREATE TYPE public.sourcetype AS ENUM (
+    'machine-learning',
+    'exif',
+    'manual'
+);
+
+CREATE FUNCTION public.f_unaccent(text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    RETURN public.unaccent('public.unaccent'::regdictionary, $1);
+
+CREATE FUNCTION public.ll_to_earth_public(latitude double precision, longitude double precision) RETURNS public.earth
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$
+    SELECT public.cube(public.cube(public.cube(public.earth()*cos(radians(latitude))*cos(radians(longitude))),public.earth()*cos(radians(latitude))*sin(radians(longitude))),public.earth()*sin(radians(latitude)))::public.earth
+  $$;
+
+CREATE TABLE public.album_asset (
+    "albumId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.album_space_asset (
+    "albumId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "spaceId" uuid NOT NULL,
+    "addedById" uuid,
+    "addedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.album_user (
+    "albumId" uuid NOT NULL,
+    "userId" uuid NOT NULL,
+    role public.album_user_role_enum DEFAULT 'editor'::public.album_user_role_enum NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.asset (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "ownerId" uuid NOT NULL,
+    type character varying NOT NULL,
+    "originalPath" character varying NOT NULL,
+    "fileCreatedAt" timestamp with time zone NOT NULL,
+    "fileModifiedAt" timestamp with time zone NOT NULL,
+    "isFavorite" boolean DEFAULT false NOT NULL,
+    duration integer,
+    checksum bytea NOT NULL,
+    "livePhotoVideoId" uuid,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "originalFileName" character varying NOT NULL,
+    thumbhash bytea,
+    "isOffline" boolean DEFAULT false NOT NULL,
+    "libraryId" uuid,
+    "isExternal" boolean DEFAULT false NOT NULL,
+    "deletedAt" timestamp with time zone,
+    "localDateTime" timestamp with time zone NOT NULL,
+    "stackId" uuid,
+    "duplicateId" uuid,
+    status public.assets_status_enum DEFAULT 'active'::public.assets_status_enum NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    visibility public.asset_visibility_enum DEFAULT 'timeline'::public.asset_visibility_enum NOT NULL,
+    width integer,
+    height integer,
+    "isEdited" boolean DEFAULT false NOT NULL,
+    "checksumAlgorithm" public.asset_checksum_algorithm_enum NOT NULL
+);
+
+CREATE TABLE public.asset_exif (
+    "assetId" uuid NOT NULL,
+    make character varying,
+    model character varying,
+    "exifImageWidth" integer,
+    "exifImageHeight" integer,
+    "fileSizeInByte" bigint,
+    orientation character varying,
+    "dateTimeOriginal" timestamp with time zone,
+    "modifyDate" timestamp with time zone,
+    "lensModel" character varying,
+    "fNumber" double precision,
+    "focalLength" double precision,
+    iso integer,
+    latitude double precision,
+    longitude double precision,
+    city character varying,
+    state character varying,
+    country character varying,
+    description text DEFAULT ''::text NOT NULL,
+    fps double precision,
+    "exposureTime" character varying,
+    "livePhotoCID" character varying,
+    "timeZone" character varying,
+    "projectionType" character varying,
+    "profileDescription" character varying,
+    colorspace character varying,
+    "bitsPerSample" integer,
+    "autoStackId" character varying,
+    rating integer,
+    "updatedAt" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "lockedProperties" character varying[],
+    tags character varying[]
+);
+
+CREATE TABLE public.asset_face (
+    "assetId" uuid NOT NULL,
+    "personGroupId" uuid,
+    "imageWidth" integer DEFAULT 0 NOT NULL,
+    "imageHeight" integer DEFAULT 0 NOT NULL,
+    "boundingBoxX1" integer DEFAULT 0 NOT NULL,
+    "boundingBoxY1" integer DEFAULT 0 NOT NULL,
+    "boundingBoxX2" integer DEFAULT 0 NOT NULL,
+    "boundingBoxY2" integer DEFAULT 0 NOT NULL,
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "sourceType" public.sourcetype DEFAULT 'machine-learning'::public.sourcetype NOT NULL,
+    "deletedAt" timestamp with time zone,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "isVisible" boolean DEFAULT true NOT NULL
+);
+
+CREATE TABLE public.asset_file (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "assetId" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    type character varying NOT NULL,
+    path character varying NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "isEdited" boolean DEFAULT false NOT NULL,
+    "isProgressive" boolean DEFAULT false NOT NULL,
+    "isTransparent" boolean DEFAULT false NOT NULL
+);
+
+CREATE TABLE public.library (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    name character varying NOT NULL,
+    "ownerId" uuid NOT NULL,
+    "importPaths" text[] NOT NULL,
+    "exclusionPatterns" text[] NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "deletedAt" timestamp with time zone,
+    "refreshedAt" timestamp with time zone,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.ocr_search (
+    "assetId" uuid NOT NULL,
+    text text NOT NULL
+);
+
+CREATE TABLE public.partner (
+    "sharedById" uuid NOT NULL,
+    "sharedWithId" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "inTimeline" boolean DEFAULT false NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.shared_space (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    name text NOT NULL,
+    description text,
+    "createdById" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "thumbnailAssetId" uuid,
+    color character varying(20),
+    "lastActivityAt" timestamp with time zone,
+    "thumbnailCropY" integer,
+    "faceRecognitionEnabled" boolean DEFAULT true NOT NULL,
+    "petsEnabled" boolean DEFAULT true NOT NULL
+);
+
+CREATE TABLE public.shared_space_album (
+    "spaceId" uuid NOT NULL,
+    "albumId" uuid NOT NULL,
+    "addedById" uuid,
+    "showInTimeline" boolean DEFAULT true NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "folderId" uuid
+);
+
+CREATE TABLE public.shared_space_album_hidden (
+    "spaceId" uuid NOT NULL,
+    "albumId" uuid NOT NULL,
+    "userId" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.shared_space_asset (
+    "spaceId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "addedById" uuid,
+    "addedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.shared_space_library (
+    "spaceId" uuid NOT NULL,
+    "libraryId" uuid NOT NULL,
+    "addedById" uuid,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.shared_space_member (
+    "spaceId" uuid NOT NULL,
+    "userId" uuid NOT NULL,
+    role character varying DEFAULT 'viewer'::character varying NOT NULL,
+    "joinedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "showInTimeline" boolean DEFAULT true NOT NULL,
+    "lastViewedAt" timestamp with time zone,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "sharePersonMetadata" boolean DEFAULT true NOT NULL
+);
+
+CREATE TABLE public.stack (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "primaryAssetId" uuid NOT NULL,
+    "ownerId" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.tag (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "userId" uuid NOT NULL,
+    value character varying NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    color character varying,
+    "parentId" uuid,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.tag_asset (
+    "assetId" uuid NOT NULL,
+    "tagId" uuid NOT NULL
+);
+
+CREATE TABLE public.tag_closure (
+    id_ancestor uuid NOT NULL,
+    id_descendant uuid NOT NULL
+);
+
+ALTER TABLE ONLY public.album_asset
+    ADD CONSTRAINT album_asset_pkey PRIMARY KEY ("albumId", "assetId");
+
+ALTER TABLE ONLY public.album_space_asset
+    ADD CONSTRAINT album_space_asset_pkey PRIMARY KEY ("albumId", "assetId");
+
+ALTER TABLE ONLY public.album_user
+    ADD CONSTRAINT album_user_pkey PRIMARY KEY ("albumId", "userId");
+
+ALTER TABLE ONLY public.asset_exif
+    ADD CONSTRAINT asset_exif_pkey PRIMARY KEY ("assetId");
+
+ALTER TABLE ONLY public.asset_face
+    ADD CONSTRAINT asset_face_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.asset_file
+    ADD CONSTRAINT "asset_file_assetId_type_isEdited_uq" UNIQUE ("assetId", type, "isEdited");
+
+ALTER TABLE ONLY public.asset_file
+    ADD CONSTRAINT asset_file_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.asset
+    ADD CONSTRAINT asset_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.library
+    ADD CONSTRAINT library_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.ocr_search
+    ADD CONSTRAINT ocr_search_pkey PRIMARY KEY ("assetId");
+
+ALTER TABLE ONLY public.partner
+    ADD CONSTRAINT partner_pkey PRIMARY KEY ("sharedById", "sharedWithId");
+
+ALTER TABLE ONLY public.shared_space_album_hidden
+    ADD CONSTRAINT shared_space_album_hidden_pkey PRIMARY KEY ("spaceId", "albumId", "userId");
+
+ALTER TABLE ONLY public.shared_space_album
+    ADD CONSTRAINT shared_space_album_pkey PRIMARY KEY ("spaceId", "albumId");
+
+ALTER TABLE ONLY public.shared_space_asset
+    ADD CONSTRAINT shared_space_asset_pkey PRIMARY KEY ("spaceId", "assetId");
+
+ALTER TABLE ONLY public.shared_space_library
+    ADD CONSTRAINT shared_space_library_pkey PRIMARY KEY ("spaceId", "libraryId");
+
+ALTER TABLE ONLY public.shared_space_member
+    ADD CONSTRAINT shared_space_member_pkey PRIMARY KEY ("spaceId", "userId");
+
+ALTER TABLE ONLY public.shared_space
+    ADD CONSTRAINT shared_space_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.stack
+    ADD CONSTRAINT stack_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.stack
+    ADD CONSTRAINT "stack_primaryAssetId_uq" UNIQUE ("primaryAssetId");
+
+ALTER TABLE ONLY public.tag_asset
+    ADD CONSTRAINT tag_asset_pkey PRIMARY KEY ("assetId", "tagId");
+
+ALTER TABLE ONLY public.tag_closure
+    ADD CONSTRAINT tag_closure_pkey PRIMARY KEY (id_ancestor, id_descendant);
+
+ALTER TABLE ONLY public.tag
+    ADD CONSTRAINT tag_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.tag
+    ADD CONSTRAINT "tag_userId_value_uq" UNIQUE ("userId", value);
+
+CREATE INDEX "IDX_asset_exif_gist_earthcoord" ON public.asset_exif USING gist (public.ll_to_earth_public(latitude, longitude));
+
+CREATE UNIQUE INDEX "UQ_assets_owner_checksum" ON public.asset USING btree ("ownerId", checksum) WHERE ("libraryId" IS NULL);
+
+CREATE INDEX "album_asset_albumId_idx" ON public.album_asset USING btree ("albumId");
+
+CREATE INDEX "album_asset_assetId_idx" ON public.album_asset USING btree ("assetId");
+
+CREATE INDEX "album_asset_updateId_idx" ON public.album_asset USING btree ("updateId");
+
+CREATE INDEX "album_space_asset_addedById_idx" ON public.album_space_asset USING btree ("addedById");
+
+CREATE INDEX "album_space_asset_assetId_idx" ON public.album_space_asset USING btree ("assetId");
+
+CREATE INDEX "album_space_asset_createId_idx" ON public.album_space_asset USING btree ("createId");
+
+CREATE INDEX "album_space_asset_spaceId_idx" ON public.album_space_asset USING btree ("spaceId");
+
+CREATE INDEX "album_space_asset_updateId_idx" ON public.album_space_asset USING btree ("updateId");
+
+CREATE INDEX "album_user_albumId_idx" ON public.album_user USING btree ("albumId");
+
+CREATE INDEX "album_user_createId_idx" ON public.album_user USING btree ("createId");
+
+CREATE UNIQUE INDEX album_user_unique_owner ON public.album_user USING btree ("albumId") WHERE (role = 'owner'::public.album_user_role_enum);
+
+CREATE INDEX "album_user_updateId_idx" ON public.album_user USING btree ("updateId");
+
+CREATE INDEX "album_user_userId_idx" ON public.album_user USING btree ("userId");
+
+CREATE INDEX asset_checksum_idx ON public.asset USING btree (checksum);
+
+CREATE INDEX "asset_createdAt_idx" ON public.asset USING btree ("createdAt");
+
+CREATE INDEX "asset_duplicateId_idx" ON public.asset USING btree ("duplicateId");
+
+CREATE INDEX "asset_exif_autoStackId_idx" ON public.asset_exif USING btree ("autoStackId");
+
+CREATE INDEX asset_exif_city_idx ON public.asset_exif USING btree (city);
+
+CREATE INDEX "asset_exif_livePhotoCID_idx" ON public.asset_exif USING btree ("livePhotoCID");
+
+CREATE INDEX "asset_exif_updateId_idx" ON public.asset_exif USING btree ("updateId");
+
+CREATE INDEX "asset_face_assetId_personGroupId_idx" ON public.asset_face USING btree ("assetId", "personGroupId");
+
+CREATE INDEX "asset_face_personGroupId_assetId_idx" ON public.asset_face USING btree ("personGroupId", "assetId");
+
+CREATE INDEX "asset_face_personGroupId_assetId_notDeleted_isVisible_idx" ON public.asset_face USING btree ("personGroupId", "assetId") WHERE (("deletedAt" IS NULL) AND ("isVisible" IS TRUE));
+
+CREATE INDEX "asset_fileCreatedAt_idx" ON public.asset USING btree ("fileCreatedAt");
+
+CREATE INDEX "asset_file_assetId_idx" ON public.asset_file USING btree ("assetId");
+
+CREATE INDEX "asset_file_updateId_idx" ON public.asset_file USING btree ("updateId");
+
+CREATE INDEX "asset_id_stackId_idx" ON public.asset USING btree (id, "stackId");
+
+CREATE INDEX "asset_id_timeline_notDeleted_idx" ON public.asset USING btree (id) WHERE ((visibility = 'timeline'::public.asset_visibility_enum) AND ("deletedAt" IS NULL));
+
+CREATE INDEX "asset_libraryId_idx" ON public.asset USING btree ("libraryId");
+
+CREATE INDEX "asset_livePhotoVideoId_idx" ON public.asset USING btree ("livePhotoVideoId");
+
+CREATE INDEX "asset_localDateTime_idx" ON public.asset USING btree (((("localDateTime" AT TIME ZONE 'UTC'::text))::date));
+
+CREATE INDEX "asset_localDateTime_month_idx" ON public.asset USING btree ((date_trunc('MONTH'::text, ("localDateTime" AT TIME ZONE 'UTC'::text)) AT TIME ZONE 'UTC'::text));
+
+CREATE INDEX "asset_originalFileName_idx" ON public.asset USING btree ("originalFileName");
+
+CREATE INDEX "asset_originalFilename_trigram_idx" ON public.asset USING gin (public.f_unaccent(("originalFileName")::text) public.gin_trgm_ops);
+
+CREATE INDEX "asset_originalPath_libraryId_idx" ON public.asset USING btree ("originalPath", "libraryId");
+
+CREATE INDEX "asset_ownerId_idx" ON public.asset USING btree ("ownerId");
+
+CREATE UNIQUE INDEX "asset_ownerId_libraryId_checksum_idx" ON public.asset USING btree ("ownerId", "libraryId", checksum) WHERE ("libraryId" IS NOT NULL);
+
+CREATE INDEX "asset_stackId_idx" ON public.asset USING btree ("stackId");
+
+CREATE INDEX "asset_updateId_idx" ON public.asset USING btree ("updateId");
+
+CREATE INDEX idx_asset_exif_description_trigram ON public.asset_exif USING gin (public.f_unaccent(description) public.gin_trgm_ops);
+
+CREATE INDEX idx_ocr_search_text ON public.ocr_search USING gin (public.f_unaccent(text) public.gin_trgm_ops);
+
+CREATE INDEX "library_createId_idx" ON public.library USING btree ("createId");
+
+CREATE INDEX "library_ownerId_idx" ON public.library USING btree ("ownerId");
+
+CREATE INDEX "library_updateId_idx" ON public.library USING btree ("updateId");
+
+CREATE INDEX "partner_createId_idx" ON public.partner USING btree ("createId");
+
+CREATE INDEX "partner_sharedWithId_idx" ON public.partner USING btree ("sharedWithId");
+
+CREATE INDEX "partner_updateId_idx" ON public.partner USING btree ("updateId");
+
+CREATE INDEX "shared_space_album_addedById_idx" ON public.shared_space_album USING btree ("addedById");
+
+CREATE INDEX "shared_space_album_albumId_idx" ON public.shared_space_album USING btree ("albumId");
+
+CREATE INDEX "shared_space_album_createId_idx" ON public.shared_space_album USING btree ("createId");
+
+CREATE INDEX "shared_space_album_folderId_idx" ON public.shared_space_album USING btree ("folderId");
+
+CREATE INDEX "shared_space_album_hidden_albumId_idx" ON public.shared_space_album_hidden USING btree ("albumId");
+
+CREATE INDEX "shared_space_album_hidden_createId_idx" ON public.shared_space_album_hidden USING btree ("createId");
+
+CREATE INDEX "shared_space_album_hidden_spaceId_albumId_idx" ON public.shared_space_album_hidden USING btree ("spaceId", "albumId");
+
+CREATE INDEX "shared_space_album_hidden_updateId_idx" ON public.shared_space_album_hidden USING btree ("updateId");
+
+CREATE INDEX "shared_space_album_hidden_userId_idx" ON public.shared_space_album_hidden USING btree ("userId");
+
+CREATE INDEX "shared_space_album_updateId_idx" ON public.shared_space_album USING btree ("updateId");
+
+CREATE INDEX "shared_space_asset_addedById_idx" ON public.shared_space_asset USING btree ("addedById");
+
+CREATE INDEX "shared_space_asset_assetId_idx" ON public.shared_space_asset USING btree ("assetId");
+
+CREATE INDEX "shared_space_asset_createId_idx" ON public.shared_space_asset USING btree ("createId");
+
+CREATE INDEX "shared_space_asset_updateId_idx" ON public.shared_space_asset USING btree ("updateId");
+
+CREATE INDEX "shared_space_createId_idx" ON public.shared_space USING btree ("createId");
+
+CREATE INDEX "shared_space_createdById_idx" ON public.shared_space USING btree ("createdById");
+
+CREATE INDEX "shared_space_library_addedById_idx" ON public.shared_space_library USING btree ("addedById");
+
+CREATE INDEX "shared_space_library_createId_idx" ON public.shared_space_library USING btree ("createId");
+
+CREATE INDEX "shared_space_library_libraryId_idx" ON public.shared_space_library USING btree ("libraryId");
+
+CREATE INDEX "shared_space_library_updateId_idx" ON public.shared_space_library USING btree ("updateId");
+
+CREATE INDEX "shared_space_member_createId_idx" ON public.shared_space_member USING btree ("createId");
+
+CREATE INDEX "shared_space_member_updateId_idx" ON public.shared_space_member USING btree ("updateId");
+
+CREATE INDEX "shared_space_member_userId_idx" ON public.shared_space_member USING btree ("userId");
+
+CREATE INDEX "shared_space_thumbnailAssetId_idx" ON public.shared_space USING btree ("thumbnailAssetId");
+
+CREATE INDEX "shared_space_updateId_idx" ON public.shared_space USING btree ("updateId");
+
+CREATE INDEX "stack_ownerId_idx" ON public.stack USING btree ("ownerId");
+
+CREATE INDEX "stack_primaryAssetId_idx" ON public.stack USING btree ("primaryAssetId");
+
+CREATE INDEX "tag_asset_assetId_idx" ON public.tag_asset USING btree ("assetId");
+
+CREATE INDEX "tag_asset_assetId_tagId_idx" ON public.tag_asset USING btree ("assetId", "tagId");
+
+CREATE INDEX "tag_asset_tagId_idx" ON public.tag_asset USING btree ("tagId");
+
+CREATE INDEX tag_closure_id_ancestor_idx ON public.tag_closure USING btree (id_ancestor);
+
+CREATE INDEX tag_closure_id_descendant_idx ON public.tag_closure USING btree (id_descendant);
+
+CREATE INDEX "tag_parentId_idx" ON public.tag USING btree ("parentId");
+
+CREATE INDEX "tag_updateId_idx" ON public.tag USING btree ("updateId");
+
+ALTER TABLE ONLY public.album_asset
+    ADD CONSTRAINT "album_asset_albumId_fkey" FOREIGN KEY ("albumId") REFERENCES public.album(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.album_asset
+    ADD CONSTRAINT "album_asset_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.album_space_asset
+    ADD CONSTRAINT "album_space_asset_addedById_fkey" FOREIGN KEY ("addedById") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.album_space_asset
+    ADD CONSTRAINT "album_space_asset_albumId_fkey" FOREIGN KEY ("albumId") REFERENCES public.album(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.album_space_asset
+    ADD CONSTRAINT "album_space_asset_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.album_space_asset
+    ADD CONSTRAINT "album_space_asset_spaceId_fkey" FOREIGN KEY ("spaceId") REFERENCES public.shared_space(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.album_user
+    ADD CONSTRAINT "album_user_albumId_fkey" FOREIGN KEY ("albumId") REFERENCES public.album(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.album_user
+    ADD CONSTRAINT "album_user_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_exif
+    ADD CONSTRAINT "asset_exif_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_face
+    ADD CONSTRAINT "asset_face_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_file
+    ADD CONSTRAINT "asset_file_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset
+    ADD CONSTRAINT "asset_libraryId_fkey" FOREIGN KEY ("libraryId") REFERENCES public.library(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset
+    ADD CONSTRAINT "asset_livePhotoVideoId_fkey" FOREIGN KEY ("livePhotoVideoId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.asset
+    ADD CONSTRAINT "asset_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset
+    ADD CONSTRAINT "asset_stackId_fkey" FOREIGN KEY ("stackId") REFERENCES public.stack(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.library
+    ADD CONSTRAINT "library_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.ocr_search
+    ADD CONSTRAINT "ocr_search_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.partner
+    ADD CONSTRAINT "partner_sharedById_fkey" FOREIGN KEY ("sharedById") REFERENCES public."user"(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.partner
+    ADD CONSTRAINT "partner_sharedWithId_fkey" FOREIGN KEY ("sharedWithId") REFERENCES public."user"(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_album
+    ADD CONSTRAINT "shared_space_album_addedById_fkey" FOREIGN KEY ("addedById") REFERENCES public."user"(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.shared_space_album
+    ADD CONSTRAINT "shared_space_album_albumId_fkey" FOREIGN KEY ("albumId") REFERENCES public.album(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_album_hidden
+    ADD CONSTRAINT "shared_space_album_hidden_spaceId_albumId_fkey" FOREIGN KEY ("spaceId", "albumId") REFERENCES public.shared_space_album("spaceId", "albumId") ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_album_hidden
+    ADD CONSTRAINT "shared_space_album_hidden_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_album
+    ADD CONSTRAINT "shared_space_album_spaceId_fkey" FOREIGN KEY ("spaceId") REFERENCES public.shared_space(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_asset
+    ADD CONSTRAINT "shared_space_asset_addedById_fkey" FOREIGN KEY ("addedById") REFERENCES public."user"(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.shared_space_asset
+    ADD CONSTRAINT "shared_space_asset_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_asset
+    ADD CONSTRAINT "shared_space_asset_spaceId_fkey" FOREIGN KEY ("spaceId") REFERENCES public.shared_space(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space
+    ADD CONSTRAINT "shared_space_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES public."user"(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_library
+    ADD CONSTRAINT "shared_space_library_addedById_fkey" FOREIGN KEY ("addedById") REFERENCES public."user"(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.shared_space_library
+    ADD CONSTRAINT "shared_space_library_libraryId_fkey" FOREIGN KEY ("libraryId") REFERENCES public.library(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_library
+    ADD CONSTRAINT "shared_space_library_spaceId_fkey" FOREIGN KEY ("spaceId") REFERENCES public.shared_space(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_member
+    ADD CONSTRAINT "shared_space_member_spaceId_fkey" FOREIGN KEY ("spaceId") REFERENCES public.shared_space(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_member
+    ADD CONSTRAINT "shared_space_member_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space
+    ADD CONSTRAINT "shared_space_thumbnailAssetId_fkey" FOREIGN KEY ("thumbnailAssetId") REFERENCES public.asset(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.stack
+    ADD CONSTRAINT "stack_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.stack
+    ADD CONSTRAINT "stack_primaryAssetId_fkey" FOREIGN KEY ("primaryAssetId") REFERENCES public.asset(id);
+
+ALTER TABLE ONLY public.tag_asset
+    ADD CONSTRAINT "tag_asset_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tag_asset
+    ADD CONSTRAINT "tag_asset_tagId_fkey" FOREIGN KEY ("tagId") REFERENCES public.tag(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tag_closure
+    ADD CONSTRAINT tag_closure_id_ancestor_fkey FOREIGN KEY (id_ancestor) REFERENCES public.tag(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tag_closure
+    ADD CONSTRAINT tag_closure_id_descendant_fkey FOREIGN KEY (id_descendant) REFERENCES public.tag(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tag
+    ADD CONSTRAINT "tag_parentId_fkey" FOREIGN KEY ("parentId") REFERENCES public.tag(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.tag
+    ADD CONSTRAINT "tag_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
