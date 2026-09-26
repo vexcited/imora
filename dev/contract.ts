@@ -149,6 +149,36 @@ const albumDescription = z
   .optional();
 const reactionType = specEnum("ReactionType");
 
+const updateAssetBase = z
+  .object({
+    isFavorite: z.boolean().optional(),
+    visibility: specEnum("AssetVisibility").optional(),
+    dateTimeOriginal: z.string().optional(),
+    latitude: z.number().min(-90).max(90).optional(),
+    longitude: z.number().min(-180).max(180).optional(),
+    rating: z
+      .int()
+      .min(-1)
+      .max(5)
+      .nullish()
+      .refine((v) => v !== 0, {
+        error: "Rating must be -1 (rejected), 1–5 (starred), or null (unrated); 0 is not valid",
+      }),
+    description: z.string().optional(),
+  })
+  .refine(
+    (data) =>
+      (data.latitude === undefined && data.longitude === undefined) ||
+      (data.latitude !== undefined && data.longitude !== undefined),
+    { message: "Latitude and longitude must be provided together" },
+  );
+const assetBulkUpdateBase = updateAssetBase.extend({
+  ids: z.array(z.uuidv4()),
+  duplicateId: z.string().nullish(),
+  dateTimeRelative: z.int().optional(),
+  timeZone: z.string().optional(),
+});
+
 export const schemas = {
   createAlbum: z.object({
     albumName: z.string(),
@@ -277,6 +307,14 @@ export const schemas = {
     edited: z.preprocess((v) => (v === "true" ? true : v === "false" ? false : v), z.boolean()).optional(),
     archiveName: z.string().optional(),
   }),
+  updateAsset: updateAssetBase.extend({ livePhotoVideoId: z.uuidv4().nullish() }),
+  assetBulkUpdate: assetBulkUpdateBase.pipe(
+    z.custom<z.infer<typeof assetBulkUpdateBase>>().refine(
+      (data) => data.dateTimeRelative === undefined || data.dateTimeOriginal === undefined,
+      { message: "dateTimeRelative cannot exist alongside dateTimeOriginal" },
+    ),
+  ),
+  assetBulkDelete: z.object({ ids: z.array(z.uuidv4()), force: z.boolean().optional() }),
   assetDownloadOriginal: z.object({
     edited: stringToBool.default(false).optional(),
     download: stringToBool.default(false).optional(),

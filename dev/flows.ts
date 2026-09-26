@@ -4,7 +4,7 @@
 // swapped, so tokens minted by one server are always used on the other too.
 // usage (on the container): bun flows.ts [name filter]
 
-import { SQL } from "bun";
+import { RedisClient, SQL } from "bun";
 
 import { checkResponse } from "./contract";
 import { seedAssets } from "./fixtures";
@@ -27,6 +27,26 @@ const sql = new SQL({
   password: env.DB_PASSWORD,
   max: 2,
 });
+
+// gallery's workers run the jobs both servers queue, a run only starts once they are done.
+const redis = new RedisClient("redis://127.0.0.1:6380");
+async function drainQueues(timeout = 60_000) {
+  const start = Date.now();
+  let quiet = 0;
+  while (Date.now() - start < timeout) {
+    const keys = await redis.send("KEYS", ["immich_bull:*"]);
+    let busy = 0;
+    for (const key of keys as string[]) {
+      if (/:(wait|active|paused)$/.test(key)) busy += Number(await redis.send("LLEN", [key]));
+      else if (/:prioritized$/.test(key)) busy += Number(await redis.send("ZCARD", [key]));
+    }
+    // jobs queue follow up jobs, so the queues must stay empty for a moment.
+    quiet = busy === 0 ? quiet + 1 : 0;
+    if (quiet >= 4) return;
+    await Bun.sleep(300);
+  }
+  console.log("    queues did not drain in time");
+}
 
 // normalization, so two runs of one flow compare equal when only random values differ.
 
@@ -317,6 +337,8 @@ async function bootstrap() {
   Object.assign(fixture.ids, { album: album.id, openLink: open.key, lockedLink: locked.key, expiredLink: expired.key });
 
   const seeded = await seedAssets(sql, { owners: [me.id, user.id], mediaDir: "/opt/imora-parity/upload/fixtures", count: 600 });
+  // gallery's workers write sidecars next to originals, as the immich user.
+  Bun.spawnSync(["chown", "-R", "immich:immich", "/opt/imora-parity/upload/fixtures"]);
   Object.assign(fixture.ids, {
     fixtureAlbum: seeded.albumId,
     parentTag: seeded.tagIds[0],
@@ -1412,9 +1434,167 @@ flow("downloads", async ({ login, ids, client }) => {
   await admin.post("/download/info", { assetIds: [live] });
 });
 
+const assetRows = (ids: string[]) =>
+  sql`select a.id, a."isFavorite", a.visibility, a."livePhotoVideoId", a."duplicateId", a.status, a."deletedAt" is not null as deleted,
+        e.description, e.rating, e.latitude, e.longitude, e.city, e.state, e.country, e."timeZone",
+        to_char(e."dateTimeOriginal" at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') as "dateTimeOriginal",
+        (select array_agg(p order by p) from unnest(e."lockedProperties") p) as locked,
+        (select count(*) from album_asset aa where aa."assetId" = a.id)::int as albums
+      from asset a left join asset_exif e on e."assetId" = a.id where a.id in ${sql(ids)} order by a.id`;
+const auditRows = () =>
+  sql`select (select count(*) from shared_space_asset_audit)::int as direct, (select count(*) from shared_space_album_asset_audit)::int as album,
+        (select count(*) from shared_space_library_asset_audit)::int as library`;
+// gallery's workers run the sidecar and trash jobs both servers queue.
+const settle = () => drainQueues();
+
+flow("asset viewer", async ({ login, ids, client }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const zero = "00000000-0000-4000-8000-000000000000";
+  const [withPeople] = await assetsOf(sql`select f."assetId" as id from asset_face f join person p on p."personGroupId" = f."personGroupId" where p.name = 'Alice' order by f."assetId" limit 1`);
+  const [hiddenFace] = await assetsOf(sql`select f."assetId" as id from asset_face f join person p on p."personGroupId" = f."personGroupId" where p."isHidden" order by f."assetId" limit 1`);
+  const [stacked] = await assetsOf(sql`select id from asset where "stackId" is not null and "deletedAt" is null order by id limit 1`);
+  const [live] = await assetsOf(sql`select id from asset where "livePhotoVideoId" is not null limit 1`);
+  const [tagged] = await assetsOf(sql`select "assetId" as id from tag_asset order by "assetId" limit 1`);
+  const [locked] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'locked' order by id limit 1`);
+  const [trashed] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "deletedAt" is not null order by id limit 1`);
+  const [partner] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and visibility = 'timeline' and "deletedAt" is null order by id limit 1`);
+  const [video] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and type = 'VIDEO' and visibility = 'timeline' and "deletedAt" is null order by id limit 1`);
+  const [{ id: stack }] = await sql`select id from stack order by id limit 1`;
+  const [ocr] = await assetsOf(sql`select "assetId" as id from asset_ocr order by "assetId" limit 1`);
+  const people = await sql`select "personGroupId" as id, name from person order by name`;
+
+  for (const id of [withPeople, stacked, live, tagged, trashed, partner, video]) await admin.get(`/assets/${id}`);
+  await other.get(`/assets/${locked}`);
+  await admin.get(`/assets/${hiddenFace}`);
+  await user.get(`/assets/${hiddenFace}`);
+  await user.swap().get(`/assets/${withPeople}`);
+  await user.get(`/assets/${locked}`);
+  await admin.get("/assets/nope");
+  await admin.get(`/assets/${zero}`);
+  await admin.get(`/assets/${withPeople}?spaceId=${zero}`);
+  await other.get(`/assets/${withPeople}?spaceId=nope`);
+  await admin.get(`/assets/${withPeople}?spaceId=`);
+
+  const link = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum });
+  const bare = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, showMetadata: false });
+  const visitor = client();
+  await visitor.get(`/assets/${hiddenFace}?key=${link.data.key}`);
+  await visitor.swap().get(`/assets/${hiddenFace}?key=${bare.data.key}`);
+  await visitor.get(`/assets/${partner}?key=${link.data.key}`);
+  await visitor.get(`/assets/${hiddenFace}/ocr?key=${link.data.key}`);
+
+  await admin.get(`/assets/${ocr}/ocr`);
+  await other.get(`/assets/${withPeople}/ocr`);
+  await admin.get(`/assets/${trashed}/ocr`);
+  await user.get(`/assets/${ocr}/ocr`);
+  await admin.get(`/stacks/${stack}`);
+  await other.get(`/stacks/${zero}`);
+  await user.get(`/stacks/${stack}`);
+  await admin.get("/stacks/nope");
+
+  await admin.get(`/assets/${video}/video/playback`);
+  await other.get(`/assets/${video}/video/playback`, { range: "bytes=2-9" });
+  await admin.get(`/assets/${withPeople}/video/playback`);
+  await visitor.get(`/assets/${video}/video/playback?key=${link.data.key}`);
+  for (const person of people) {
+    await admin.get(`/people/${person.id}/thumbnail`);
+    await user.get(`/people/${person.id}/thumbnail`);
+  }
+  await other.get("/people/nope/thumbnail");
+  await admin.get(`/people/${zero}/thumbnail`);
+});
+
+flow("asset updates", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and type = 'IMAGE' and visibility = 'timeline' and "deletedAt" is null and "livePhotoVideoId" is null and "stackId" is null order by id limit 8`);
+  const [inAlbum] = await assetsOf(sql`select a.id from asset a join album_asset aa on aa."assetId" = a.id where a."ownerId" = ${ids.admin} and a.visibility = 'timeline' and a."deletedAt" is null order by a.id limit 1`);
+  const videos = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and type = 'VIDEO' and visibility = 'timeline' and "deletedAt" is null order by id limit 2`);
+  const [theirs] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and visibility = 'timeline' and "deletedAt" is null order by id limit 1`);
+  const touched = [...mine, inAlbum, ...videos, theirs];
+
+  await admin.put(`/assets/${mine[0]}`, { latitude: 10 });
+  await other.put(`/assets/${mine[0]}`, { rating: 0 });
+  await admin.put(`/assets/${mine[0]}`, { rating: 7, latitude: 100, longitude: 5 });
+  await admin.put(`/assets/${mine[0]}`, { rating: 1.5, visibility: "x", isFavorite: "y" });
+  await other.put(`/assets/${mine[0]}`, { rating: null, livePhotoVideoId: "x", latitude: 1 });
+  await admin.put(`/assets/${mine[0]}`, { rating: 1e300, description: 5 });
+  await admin.put("/assets/nope", {});
+
+  await admin.put(`/assets/${mine[0]}`, { isFavorite: true, rating: 4, description: "Sunset" });
+  await other.put(`/assets/${mine[1]}`, { dateTimeOriginal: "2021-06-01T10:30:00+02:00", latitude: 48.8566, longitude: 2.3522 });
+  await admin.put(`/assets/${mine[2]}`, { dateTimeOriginal: "2021-06-01T10:30:00", latitude: 0.5, longitude: -30.25, rating: null });
+  await admin.patch(`/assets/${mine[3]}`, { visibility: "archive", isFavorite: false });
+  await other.put(`/assets/${inAlbum}`, { visibility: "locked" });
+  await admin.put(`/assets/${mine[4]}`, { visibility: "hidden" });
+  await admin.put(`/assets/${mine[4]}`, { visibility: "timeline" });
+  await admin.put(`/assets/${mine[5]}`, {});
+  await admin.put(`/assets/${mine[5]}`, { livePhotoVideoId: videos[0] });
+  await other.put(`/assets/${mine[5]}`, { livePhotoVideoId: null });
+  await admin.put(`/assets/${mine[6]}`, { livePhotoVideoId: mine[7] });
+  await admin.put(`/assets/${mine[6]}`, { livePhotoVideoId: "00000000-0000-4000-8000-000000000000" });
+  await user.put(`/assets/${mine[0]}`, { rating: 2 });
+  await admin.put(`/assets/${theirs}`, { isFavorite: true });
+  await settle();
+  await db("assets", assetRows(touched));
+  await db("audit", auditRows());
+
+  await admin.put("/assets", {});
+  await other.put("/assets", { ids: [mine[0]], dateTimeRelative: 5, dateTimeOriginal: "x" });
+  await admin.put("/assets", { ids: ["x"], dateTimeRelative: 1.5, rating: 0 });
+  await admin.put("/assets", { ids: [mine[0]], duplicateId: 5, timeZone: 3, dateTimeRelative: 1e300 });
+  await admin.put("/assets", { ids: mine.slice(0, 3), isFavorite: true, rating: 2 });
+  await other.patch("/assets", { ids: mine.slice(2, 5), dateTimeRelative: 90, timeZone: "Europe/Paris" });
+  await admin.put("/assets", { ids: [mine[5], mine[6]], latitude: 35.6762, longitude: 139.6503, description: "Tokyo" });
+  await admin.put("/assets", { ids: [mine[7]], dateTimeOriginal: "2020-02-29T12:00:00-05:30", duplicateId: null });
+  await admin.put("/assets", { ids: [mine[0], theirs], visibility: "archive" });
+  await other.put("/assets", { ids: [mine[0], mine[1]], visibility: "archive" });
+  await admin.put("/assets", { ids: [] });
+  await user.put("/assets", { ids: [mine[0]], isFavorite: true });
+  await settle();
+  await db("assets", assetRows(touched));
+  await db("audit", auditRows());
+});
+
+flow("asset trash", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'timeline' and "deletedAt" is null order by id limit 4`);
+  const [trashed] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and status = 'trashed' order by id limit 1`);
+  const [theirs] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and "deletedAt" is null order by id limit 1`);
+  // a throwaway asset with its own file, gallery's worker deletes files for good.
+  const [template] = await sql`select * from asset where id = ${mine[3]}`;
+  const doomed = crypto.randomUUID();
+  const original = `/opt/imora-parity/upload/fixtures/${doomed}-original.png`;
+  await Bun.write(original, png);
+  Bun.spawnSync(["chown", "immich:immich", original]);
+  await sql`insert into asset ${sql({ ...template, id: doomed, originalPath: original, checksum: Buffer.from(doomed.replaceAll("-", ""), "hex"), stackId: null, livePhotoVideoId: null, updateId: undefined, duplicateId: null })}`;
+
+  await admin.delete("/assets", { ids: "x", force: 1 });
+  await other.delete("/assets", { ids: [theirs] });
+  await admin.delete("/assets", { ids: [mine[0], mine[1]] });
+  await other.delete("/assets", { ids: [] });
+  await user.delete("/assets", { ids: [mine[2]] });
+  await admin.delete("/assets", { ids: [doomed], force: true });
+  await settle();
+  await db("assets", sql`select id = ${doomed} as doomed, status, "deletedAt" is not null as deleted from asset where id in ${sql([...mine, trashed, theirs, doomed])} order by id`);
+
+  await admin.post("/trash/restore/assets", {});
+  await other.post("/trash/restore/assets", { ids: [] });
+  await admin.post("/trash/restore/assets", { ids: [mine[0], trashed, mine[2]] });
+  await other.post("/trash/restore/assets", { ids: [theirs] });
+  await admin.post("/trash/restore/assets", { ids: ["x"] });
+  await db("assets", sql`select status, "deletedAt" is not null as deleted from asset where id in ${sql([...mine, trashed, theirs])} order by id`);
+});
+
 // runner.
 
 async function runFlow(flow: Flow, self: Who, other: Who) {
+  await drainQueues();
   if (flow.from === "empty") await restore("empty");
   else await restore("base");
   const run = new Run(self, other);
@@ -1461,6 +1641,7 @@ async function runFlow(flow: Flow, self: Who, other: Who) {
   } catch (error) {
     run.failures.push(`threw: ${(error as Error).stack}`);
   }
+  await drainQueues();
   if (configDirty) {
     await restore("base");
     await admin("PUT", "/system-config", fixture.config);

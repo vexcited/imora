@@ -261,5 +261,53 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
     await sql`insert into partner ("sharedById", "sharedWithId", "inTimeline") values (${owners[1]}, ${owner}, true), (${owner}, ${owners[1]}, false)`;
   }
 
+  // people for the asset viewer, from their own random stream so the ids above stay put: a named person
+  // with a birthday, an unnamed one whose face identity the other user named "Bob", and a hidden one.
+  if (groups) {
+    const more = random(seed + 1);
+    const [{ clusterGroupId }] = await sql`select "clusterGroupId" from "user" where id = ${owner}`;
+    const [bobGroup, hiddenGroup, identityA, identityB] = [uuid(more), uuid(more), uuid(more), uuid(more)];
+    await sql`insert into person_group ${sql([bobGroup, hiddenGroup].map((id) => ({ id, clusterGroupId })))}`;
+    await sql`insert into face_identity ${sql([{ id: identityA }, { id: identityB }])}`;
+
+    const hiddenFaces = albumAssets.slice(0, 12).map(({ assetId }) => ({ assetId, personGroupId: hiddenGroup }));
+    await sql`insert into asset_face ${sql(hiddenFaces)}`;
+    const faceRows = await sql`select id, "personGroupId" from asset_face order by "assetId", "personGroupId"`;
+    const firstFace = (group: string) => faceRows.find((face: { personGroupId: string }) => face.personGroupId === group)?.id ?? null;
+
+    const thumbnail = (group: string, color: number[]) => {
+      const path = join(mediaDir, `${group}-person.png`);
+      writeFileSync(path, png(96, 96, color, [255 - color[0], 255 - color[1], 255 - color[2]]), { mode: 0o644 });
+      return path;
+    };
+    const person = (fields: Record<string, unknown>) => ({
+      ownerId: owner, name: "", birthDate: null, identityId: null, faceAssetId: null, thumbnailPath: "", isHidden: false, ...fields,
+    });
+    await sql`insert into person ${sql([
+      person({ personGroupId: personIds[0], name: "Alice", birthDate: "1990-05-17", identityId: identityA, faceAssetId: firstFace(personIds[0]), thumbnailPath: thumbnail(personIds[0], [220, 120, 90]) }),
+      person({ personGroupId: personIds[1], identityId: identityB, faceAssetId: firstFace(personIds[1]), thumbnailPath: thumbnail(personIds[1], [90, 140, 220]) }),
+      person({ personGroupId: bobGroup, ownerId: owners[1] ?? owner, name: "Bob", birthDate: "1985-01-02", identityId: identityB }),
+      person({ personGroupId: hiddenGroup, name: "Hidden", isHidden: true, faceAssetId: firstFace(hiddenGroup), thumbnailPath: thumbnail(hiddenGroup, [120, 200, 120]) }),
+    ])}`;
+    const links = faceRows
+      .filter((face: { personGroupId: string }) => face.personGroupId === personIds[0] || face.personGroupId === personIds[1])
+      .map((face: { id: string; personGroupId: string }) => ({
+        assetFaceId: face.id,
+        identityId: face.personGroupId === personIds[0] ? identityA : identityB,
+      }));
+    if (links.length) await sql`insert into face_identity_face ${sql(links)}`;
+
+    // recognised text on a few photos.
+    const ocr = ids.slice(0, 8).flatMap((assetId, i) =>
+      [0, 1].map((line) => ({
+        assetId,
+        x1: 0.1, y1: 0.1 + line * 0.2, x2: 0.6, y2: 0.1 + line * 0.2, x3: 0.6, y3: 0.25 + line * 0.2, x4: 0.1, y4: 0.25 + line * 0.2,
+        boxScore: 0.93, textScore: 0.87 + i / 100, text: line ? `Line ${i}` : "Café Imora",
+        isVisible: !(i === 3 && line === 1),
+      })),
+    );
+    await sql`insert into asset_ocr ${sql(ocr)}`;
+  }
+
   return { assetIds: ids, albumId, tagIds: [parentTag, childTag], personIds };
 }

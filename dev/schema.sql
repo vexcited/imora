@@ -1483,3 +1483,357 @@ ALTER TABLE ONLY public.shared_link_asset
 
 ALTER TABLE ONLY public.shared_link_asset
     ADD CONSTRAINT "shared_link_asset_sharedLinkId_fkey" FOREIGN KEY ("sharedLinkId") REFERENCES public.shared_link(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+
+-- viewer tables: people, face identities, ocr, edits and space audit tables, from production.
+
+CREATE TABLE public.album_space_asset_audit (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "albumId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "deletedAt" timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+);
+
+CREATE TABLE public.asset_duplicate_checksum (
+    "assetId" uuid NOT NULL,
+    "ownerId" uuid NOT NULL,
+    checksum bytea NOT NULL
+);
+
+CREATE TABLE public.asset_edit (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "assetId" uuid NOT NULL,
+    action character varying NOT NULL,
+    parameters jsonb NOT NULL,
+    sequence integer NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.asset_ocr (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "assetId" uuid NOT NULL,
+    x1 real NOT NULL,
+    y1 real NOT NULL,
+    x2 real NOT NULL,
+    y2 real NOT NULL,
+    x3 real NOT NULL,
+    y3 real NOT NULL,
+    x4 real NOT NULL,
+    y4 real NOT NULL,
+    "boxScore" real NOT NULL,
+    "textScore" real NOT NULL,
+    text text NOT NULL,
+    "isVisible" boolean DEFAULT true NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.face_identity (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    type character varying DEFAULT 'person'::character varying NOT NULL,
+    "representativeFaceId" uuid,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    CONSTRAINT face_identity_type_chk CHECK (((type)::text = ANY ((ARRAY['person'::character varying, 'pet'::character varying])::text[])))
+);
+
+CREATE TABLE public.face_identity_face (
+    "assetFaceId" uuid NOT NULL,
+    "identityId" uuid NOT NULL,
+    source character varying DEFAULT 'owner-person'::character varying NOT NULL,
+    confidence double precision,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    CONSTRAINT face_identity_face_source_chk CHECK (((source)::text = ANY ((ARRAY['owner-person'::character varying, 'ml'::character varying, 'backfill'::character varying, 'shared-space-evidence'::character varying, 'manual'::character varying, 'import'::character varying])::text[])))
+);
+
+CREATE TABLE public.person (
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "ownerId" uuid NOT NULL,
+    name character varying DEFAULT ''::character varying NOT NULL,
+    "thumbnailPath" character varying DEFAULT ''::character varying NOT NULL,
+    "isHidden" boolean DEFAULT false NOT NULL,
+    "birthDate" date,
+    "faceAssetId" uuid,
+    "isFavorite" boolean DEFAULT false NOT NULL,
+    color character varying,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "personGroupId" uuid NOT NULL,
+    type character varying DEFAULT 'person'::character varying NOT NULL,
+    species character varying,
+    "identityId" uuid,
+    CONSTRAINT "person_birthDate_chk" CHECK (("birthDate" <= CURRENT_DATE))
+);
+
+CREATE TABLE public.person_group (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "clusterGroupId" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "createId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+
+CREATE TABLE public.shared_space_album_asset_audit (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "albumId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "deletedAt" timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+);
+
+CREATE TABLE public.shared_space_asset_audit (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "spaceId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "deletedAt" timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+);
+
+CREATE TABLE public.shared_space_library_asset_audit (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "libraryId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "deletedAt" timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+);
+
+CREATE TABLE public.shared_space_person (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "spaceId" uuid NOT NULL,
+    name character varying DEFAULT ''::character varying NOT NULL,
+    "representativeFaceId" uuid,
+    "isHidden" boolean DEFAULT false NOT NULL,
+    "birthDate" date,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    type character varying DEFAULT 'person'::character varying NOT NULL,
+    "faceCount" integer DEFAULT 0 NOT NULL,
+    "assetCount" integer DEFAULT 0 NOT NULL,
+    "identityId" uuid,
+    "nameSource" character varying DEFAULT 'none'::character varying NOT NULL,
+    "nameSourceProfileType" character varying,
+    "nameSourceProfileId" uuid,
+    "nameSourceUpdatedAt" timestamp with time zone,
+    "birthDateSource" character varying DEFAULT 'none'::character varying NOT NULL,
+    "birthDateSourceProfileType" character varying,
+    "birthDateSourceProfileId" uuid,
+    "birthDateSourceUpdatedAt" timestamp with time zone,
+    "representativeFaceSource" character varying DEFAULT 'auto'::character varying NOT NULL,
+    CONSTRAINT "shared_space_person_representativeFaceSource_chk" CHECK ((("representativeFaceSource")::text = ANY ((ARRAY['auto'::character varying, 'manual'::character varying])::text[])))
+);
+
+CREATE TABLE public.shared_space_person_alias (
+    "personId" uuid NOT NULL,
+    "userId" uuid NOT NULL,
+    alias character varying NOT NULL
+);
+
+CREATE TABLE public.shared_space_person_face (
+    "personId" uuid NOT NULL,
+    "assetFaceId" uuid NOT NULL
+);
+
+ALTER TABLE ONLY public.album_space_asset_audit
+    ADD CONSTRAINT album_space_asset_audit_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.asset_duplicate_checksum
+    ADD CONSTRAINT asset_duplicate_checksum_pkey PRIMARY KEY ("ownerId", checksum);
+
+ALTER TABLE ONLY public.asset_edit
+    ADD CONSTRAINT "asset_edit_assetId_sequence_uq" UNIQUE ("assetId", sequence);
+
+ALTER TABLE ONLY public.asset_edit
+    ADD CONSTRAINT asset_edit_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.asset_ocr
+    ADD CONSTRAINT asset_ocr_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.face_identity_face
+    ADD CONSTRAINT face_identity_face_pkey PRIMARY KEY ("assetFaceId");
+
+ALTER TABLE ONLY public.face_identity
+    ADD CONSTRAINT face_identity_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.person_group
+    ADD CONSTRAINT person_group_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.person
+    ADD CONSTRAINT person_pkey PRIMARY KEY ("ownerId", "personGroupId");
+
+ALTER TABLE ONLY public.shared_space_album_asset_audit
+    ADD CONSTRAINT shared_space_album_asset_audit_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.shared_space_asset_audit
+    ADD CONSTRAINT shared_space_asset_audit_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.shared_space_library_asset_audit
+    ADD CONSTRAINT shared_space_library_asset_audit_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.shared_space_person_alias
+    ADD CONSTRAINT shared_space_person_alias_pkey PRIMARY KEY ("personId", "userId");
+
+ALTER TABLE ONLY public.shared_space_person_face
+    ADD CONSTRAINT shared_space_person_face_pkey PRIMARY KEY ("personId", "assetFaceId");
+
+ALTER TABLE ONLY public.shared_space_person
+    ADD CONSTRAINT shared_space_person_pkey PRIMARY KEY (id);
+
+CREATE INDEX "album_space_asset_audit_albumId_id_idx" ON public.album_space_asset_audit USING btree ("albumId", id);
+
+CREATE INDEX "album_space_asset_audit_albumId_idx" ON public.album_space_asset_audit USING btree ("albumId");
+
+CREATE INDEX "album_space_asset_audit_assetId_idx" ON public.album_space_asset_audit USING btree ("assetId");
+
+CREATE INDEX "album_space_asset_audit_deletedAt_idx" ON public.album_space_asset_audit USING btree ("deletedAt");
+
+CREATE INDEX "asset_duplicate_checksum_assetId_idx" ON public.asset_duplicate_checksum USING btree ("assetId");
+
+CREATE INDEX "asset_edit_assetId_idx" ON public.asset_edit USING btree ("assetId");
+
+CREATE INDEX "asset_edit_updateId_idx" ON public.asset_edit USING btree ("updateId");
+
+CREATE INDEX "asset_ocr_assetId_idx" ON public.asset_ocr USING btree ("assetId");
+
+CREATE INDEX "asset_ocr_updateId_idx" ON public.asset_ocr USING btree ("updateId");
+
+CREATE INDEX "face_identity_face_identityId_assetFaceId_idx" ON public.face_identity_face USING btree ("identityId", "assetFaceId");
+
+CREATE INDEX "face_identity_face_updateId_idx" ON public.face_identity_face USING btree ("updateId");
+
+CREATE INDEX "face_identity_representativeFaceId_idx" ON public.face_identity USING btree ("representativeFaceId") WHERE ("representativeFaceId" IS NOT NULL);
+
+CREATE INDEX "face_identity_updateId_idx" ON public.face_identity USING btree ("updateId");
+
+CREATE INDEX idx_person_name_trigram ON public.person USING gin (public.f_unaccent((name)::text) public.gin_trgm_ops);
+
+CREATE INDEX "person_faceAssetId_idx" ON public.person USING btree ("faceAssetId");
+
+CREATE INDEX "person_group_clusterGroupId_idx" ON public.person_group USING btree ("clusterGroupId");
+
+CREATE INDEX "person_group_createId_idx" ON public.person_group USING btree ("createId");
+
+CREATE INDEX "person_group_updateId_idx" ON public.person_group USING btree ("updateId");
+
+CREATE INDEX "person_identityId_idx" ON public.person USING btree ("identityId") WHERE ("identityId" IS NOT NULL);
+
+CREATE UNIQUE INDEX "person_ownerId_identityId_key" ON public.person USING btree ("ownerId", "identityId") WHERE ("identityId" IS NOT NULL);
+
+CREATE INDEX "person_personGroupId_idx" ON public.person USING btree ("personGroupId");
+
+CREATE UNIQUE INDEX "person_personGroupId_key" ON public.person USING btree ("personGroupId");
+
+CREATE INDEX "person_updateId_idx" ON public.person USING btree ("updateId");
+
+CREATE INDEX "shared_space_album_asset_audit_albumId_id_idx" ON public.shared_space_album_asset_audit USING btree ("albumId", id);
+
+CREATE INDEX "shared_space_album_asset_audit_albumId_idx" ON public.shared_space_album_asset_audit USING btree ("albumId");
+
+CREATE INDEX "shared_space_album_asset_audit_assetId_idx" ON public.shared_space_album_asset_audit USING btree ("assetId");
+
+CREATE INDEX "shared_space_album_asset_audit_deletedAt_idx" ON public.shared_space_album_asset_audit USING btree ("deletedAt");
+
+CREATE INDEX "shared_space_asset_audit_assetId_idx" ON public.shared_space_asset_audit USING btree ("assetId");
+
+CREATE INDEX "shared_space_asset_audit_deletedAt_idx" ON public.shared_space_asset_audit USING btree ("deletedAt");
+
+CREATE INDEX "shared_space_asset_audit_spaceId_idx" ON public.shared_space_asset_audit USING btree ("spaceId");
+
+CREATE INDEX "shared_space_library_asset_audit_assetId_idx" ON public.shared_space_library_asset_audit USING btree ("assetId");
+
+CREATE INDEX "shared_space_library_asset_audit_deletedAt_idx" ON public.shared_space_library_asset_audit USING btree ("deletedAt");
+
+CREATE INDEX "shared_space_library_asset_audit_libraryId_idx" ON public.shared_space_library_asset_audit USING btree ("libraryId");
+
+CREATE INDEX "shared_space_person_alias_userId_idx" ON public.shared_space_person_alias USING btree ("userId");
+
+CREATE INDEX "shared_space_person_face_assetFaceId_idx" ON public.shared_space_person_face USING btree ("assetFaceId");
+
+CREATE INDEX "shared_space_person_identityId_spaceId_idx" ON public.shared_space_person USING btree ("identityId", "spaceId") WHERE ("identityId" IS NOT NULL);
+
+CREATE INDEX "shared_space_person_representativeFaceId_idx" ON public.shared_space_person USING btree ("representativeFaceId");
+
+CREATE UNIQUE INDEX "shared_space_person_spaceId_identityId_key" ON public.shared_space_person USING btree ("spaceId", "identityId") WHERE ("identityId" IS NOT NULL);
+
+CREATE INDEX "shared_space_person_spaceId_idx" ON public.shared_space_person USING btree ("spaceId");
+
+CREATE INDEX shared_space_person_space_name_idx ON public.shared_space_person USING btree ("spaceId", "isHidden", NULLIF(btrim((name)::text), ''::text), (
+CASE
+    WHEN (NULLIF(btrim((name)::text), ''::text) IS NULL) THEN "assetCount"
+    ELSE NULL::integer
+END) DESC, id);
+
+CREATE INDEX "shared_space_person_updateId_idx" ON public.shared_space_person USING btree ("updateId");
+
+CREATE TRIGGER "asset_edit_updatedAt" BEFORE UPDATE ON public.asset_edit FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+CREATE TRIGGER "asset_ocr_updatedAt" BEFORE UPDATE ON public.asset_ocr FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+CREATE TRIGGER "face_identity_face_updatedAt" BEFORE UPDATE ON public.face_identity_face FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+CREATE TRIGGER "face_identity_updatedAt" BEFORE UPDATE ON public.face_identity FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+CREATE TRIGGER "person_group_updatedAt" BEFORE UPDATE ON public.person_group FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+CREATE TRIGGER "person_updatedAt" BEFORE UPDATE ON public.person FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+CREATE TRIGGER "shared_space_person_updatedAt" BEFORE UPDATE ON public.shared_space_person FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+ALTER TABLE ONLY public.asset_duplicate_checksum
+    ADD CONSTRAINT "asset_duplicate_checksum_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_duplicate_checksum
+    ADD CONSTRAINT "asset_duplicate_checksum_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_edit
+    ADD CONSTRAINT "asset_edit_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_ocr
+    ADD CONSTRAINT "asset_ocr_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.face_identity_face
+    ADD CONSTRAINT "face_identity_face_assetFaceId_fkey" FOREIGN KEY ("assetFaceId") REFERENCES public.asset_face(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.face_identity_face
+    ADD CONSTRAINT "face_identity_face_identityId_fkey" FOREIGN KEY ("identityId") REFERENCES public.face_identity(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.face_identity
+    ADD CONSTRAINT "face_identity_representativeFaceId_fkey" FOREIGN KEY ("representativeFaceId") REFERENCES public.asset_face(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.person
+    ADD CONSTRAINT "person_faceAssetId_fkey" FOREIGN KEY ("faceAssetId") REFERENCES public.asset_face(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.person_group
+    ADD CONSTRAINT "person_group_clusterGroupId_fkey" FOREIGN KEY ("clusterGroupId") REFERENCES public.cluster_group(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.person
+    ADD CONSTRAINT "person_identityId_fkey" FOREIGN KEY ("identityId") REFERENCES public.face_identity(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.person
+    ADD CONSTRAINT "person_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.person
+    ADD CONSTRAINT "person_personGroupId_fkey" FOREIGN KEY ("personGroupId") REFERENCES public.person_group(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_person_alias
+    ADD CONSTRAINT "shared_space_person_alias_personId_fkey" FOREIGN KEY ("personId") REFERENCES public.shared_space_person(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_person_alias
+    ADD CONSTRAINT "shared_space_person_alias_userId_fkey" FOREIGN KEY ("userId") REFERENCES public."user"(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_person_face
+    ADD CONSTRAINT "shared_space_person_face_assetFaceId_fkey" FOREIGN KEY ("assetFaceId") REFERENCES public.asset_face(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_person_face
+    ADD CONSTRAINT "shared_space_person_face_personId_fkey" FOREIGN KEY ("personId") REFERENCES public.shared_space_person(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.shared_space_person
+    ADD CONSTRAINT "shared_space_person_identityId_fkey" FOREIGN KEY ("identityId") REFERENCES public.face_identity(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.shared_space_person
+    ADD CONSTRAINT "shared_space_person_representativeFaceId_fkey" FOREIGN KEY ("representativeFaceId") REFERENCES public.asset_face(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.shared_space_person
+    ADD CONSTRAINT "shared_space_person_spaceId_fkey" FOREIGN KEY ("spaceId") REFERENCES public.shared_space(id) ON DELETE CASCADE;
