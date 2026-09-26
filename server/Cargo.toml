@@ -30,7 +30,7 @@ time = "0.3"
 toasty = { version = "0.11", features = ["postgresql", "jiff", "serde"] }
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
-tower-http = { version = "0.7", features = ["fs", "trace", "set-header"] }
+tower-http = { version = "0.7", features = ["fs", "trace", "set-header", "catch-panic"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
@@ -38,3 +38,4 @@ webp = { version = "0.3", default-features = false }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 crc32fast = "1.5.2"
 futures-util = "0.3.34"
+redis = { version = "1.7.1", features = ["tokio-comp", "script", "connection-manager"] }

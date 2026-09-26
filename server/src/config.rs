@@ -12,6 +12,8 @@ pub struct Config {
     pub web_root: Option<PathBuf>,
     pub allow_setup: bool,
     pub helmet: Option<serde_json::Value>,
+    /// gallery's redis, where background jobs are queued for its workers.
+    pub redis: redis::ConnectionInfo,
 }
 
 impl Config {
@@ -26,8 +28,47 @@ impl Config {
             web_root: var("IMORA_WEB_ROOT").map(PathBuf::from),
             allow_setup: var("IMMICH_ALLOW_SETUP").is_none_or(|v| v != "false"),
             helmet: helmet()?,
+            redis: redis_info()?,
         })
     }
+}
+
+/// the connection gallery's `REDIS_*` variables describe, or its base64 `ioredis://` options.
+fn redis_info() -> anyhow::Result<redis::ConnectionInfo> {
+    use redis::{ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo};
+
+    let mut host = var("REDIS_HOSTNAME").unwrap_or_else(|| "redis".into());
+    let mut port: u16 = var("REDIS_PORT").map(|p| p.parse()).transpose()?.unwrap_or(6379);
+    let mut db: i64 = var("REDIS_DBINDEX").map(|d| d.parse()).transpose()?.unwrap_or(0);
+    let mut username = var("REDIS_USERNAME");
+    let mut password = var("REDIS_PASSWORD");
+    let mut socket = var("REDIS_SOCKET");
+
+    if let Some(options) = var("REDIS_URL").and_then(|url| url.strip_prefix("ioredis://").map(str::to_string)) {
+        use base64::Engine;
+        let decoded = base64::engine::general_purpose::STANDARD.decode(options)?;
+        let json: serde_json::Value = serde_json::from_slice(&decoded)?;
+        let text = |key: &str| json.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        host = text("host").unwrap_or(host);
+        port = json.get("port").and_then(|v| v.as_u64()).map_or(port, |p| p as u16);
+        db = json.get("db").and_then(|v| v.as_i64()).unwrap_or(db);
+        username = text("username").or(username);
+        password = text("password").or(password);
+        socket = text("path").or(socket);
+    }
+
+    let addr = match socket {
+        Some(path) => ConnectionAddr::Unix(path.into()),
+        None => ConnectionAddr::Tcp(host, port),
+    };
+    let mut redis = RedisConnectionInfo::default().set_db(db);
+    if let Some(username) = username {
+        redis = redis.set_username(username);
+    }
+    if let Some(password) = password {
+        redis = redis.set_password(password);
+    }
+    Ok(addr.into_connection_info()?.set_redis_settings(redis))
 }
 
 fn var(key: &str) -> Option<String> {
