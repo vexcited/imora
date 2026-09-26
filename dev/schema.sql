@@ -737,6 +737,7 @@ CREATE EXTENSION IF NOT EXISTS unaccent;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS cube;
 CREATE EXTENSION IF NOT EXISTS earthdistance;
+CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TYPE public.album_user_role_enum AS ENUM (
     'owner',
     'editor',
@@ -1837,3 +1838,114 @@ ALTER TABLE ONLY public.shared_space_person
 
 ALTER TABLE ONLY public.shared_space_person
     ADD CONSTRAINT "shared_space_person_spaceId_fkey" FOREIGN KEY ("spaceId") REFERENCES public.shared_space(id) ON DELETE CASCADE;
+
+-- people: face verdicts and embeddings, without vectorchord's indexes.
+CREATE TABLE public.face_person_verdict (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "personGroupId" uuid,
+    "spacePersonId" uuid,
+    "identityId" uuid,
+    "assetFaceId" uuid NOT NULL,
+    distance double precision,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    source character varying DEFAULT 'suggestion'::character varying NOT NULL,
+    "actorId" uuid,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    CONSTRAINT face_person_verdict_single_target_chk CHECK ((num_nonnulls("personGroupId", "spacePersonId") <= 1)),
+    CONSTRAINT face_person_verdict_source_chk CHECK (((source)::text = ANY ((ARRAY['suggestion'::character varying, 'cleanup'::character varying])::text[]))),
+    CONSTRAINT face_person_verdict_status_chk CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'rejected'::character varying, 'ignored'::character varying])::text[])))
+);
+
+CREATE TABLE public.face_search (
+    "faceId" uuid NOT NULL,
+    embedding public.vector(512) NOT NULL
+);
+
+CREATE TABLE public.pet_search (
+    "faceId" uuid NOT NULL,
+    embedding public.vector(512) NOT NULL,
+    species text
+);
+
+ALTER TABLE ONLY public.face_person_verdict
+    ADD CONSTRAINT face_person_verdict_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.face_search
+    ADD CONSTRAINT face_search_pkey PRIMARY KEY ("faceId");
+
+ALTER TABLE ONLY public.pet_search
+    ADD CONSTRAINT pet_search_pkey PRIMARY KEY ("faceId");
+
+CREATE INDEX "face_person_verdict_assetFaceId_idx" ON public.face_person_verdict USING btree ("assetFaceId");
+
+CREATE INDEX "face_person_verdict_identityId_assetFaceId_idx" ON public.face_person_verdict USING btree ("identityId", "assetFaceId") WHERE ("identityId" IS NOT NULL);
+
+CREATE UNIQUE INDEX "face_person_verdict_personGroupId_assetFaceId_uq" ON public.face_person_verdict USING btree ("personGroupId", "assetFaceId") WHERE ("personGroupId" IS NOT NULL);
+
+CREATE INDEX "face_person_verdict_personGroupId_status_distance_idx" ON public.face_person_verdict USING btree ("personGroupId", status, distance);
+
+CREATE UNIQUE INDEX "face_person_verdict_spacePersonId_assetFaceId_uq" ON public.face_person_verdict USING btree ("spacePersonId", "assetFaceId") WHERE ("spacePersonId" IS NOT NULL);
+
+CREATE INDEX "face_person_verdict_spacePersonId_status_distance_idx" ON public.face_person_verdict USING btree ("spacePersonId", status, distance) WHERE ("spacePersonId" IS NOT NULL);
+
+CREATE INDEX "face_person_verdict_status_createdAt_id_idx" ON public.face_person_verdict USING btree (status, "createdAt", id);
+
+CREATE INDEX "face_person_verdict_updateId_idx" ON public.face_person_verdict USING btree ("updateId");
+
+CREATE TRIGGER "face_person_verdict_updatedAt" BEFORE UPDATE ON public.face_person_verdict FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+
+ALTER TABLE ONLY public.face_person_verdict
+    ADD CONSTRAINT "face_person_verdict_actorId_fkey" FOREIGN KEY ("actorId") REFERENCES public."user"(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.face_person_verdict
+    ADD CONSTRAINT "face_person_verdict_assetFaceId_fkey" FOREIGN KEY ("assetFaceId") REFERENCES public.asset_face(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.face_person_verdict
+    ADD CONSTRAINT "face_person_verdict_identityId_fkey" FOREIGN KEY ("identityId") REFERENCES public.face_identity(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.face_person_verdict
+    ADD CONSTRAINT "face_person_verdict_personGroupId_fkey" FOREIGN KEY ("personGroupId") REFERENCES public.person_group(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.face_person_verdict
+    ADD CONSTRAINT "face_person_verdict_spacePersonId_fkey" FOREIGN KEY ("spacePersonId") REFERENCES public.shared_space_person(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.face_search
+    ADD CONSTRAINT "face_search_faceId_fkey" FOREIGN KEY ("faceId") REFERENCES public.asset_face(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.pet_search
+    ADD CONSTRAINT "pet_search_faceId_fkey" FOREIGN KEY ("faceId") REFERENCES public.asset_face(id) ON DELETE CASCADE;
+
+-- cleanup mutes that follow people through merges.
+CREATE TABLE public.face_repair_decline (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    type character varying NOT NULL,
+    "assetFaceId" uuid,
+    "suspectedOwnerId" uuid,
+    "personGroupId" uuid,
+    "suspectedOwnerIds" jsonb,
+    "declinedBy" uuid,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY public.face_repair_decline
+    ADD CONSTRAINT face_repair_decline_pkey PRIMARY KEY (id);
+
+CREATE INDEX "face_repair_decline_assetFaceId_idx" ON public.face_repair_decline USING btree ("assetFaceId");
+
+CREATE UNIQUE INDEX face_repair_decline_face_owner_uq ON public.face_repair_decline USING btree ("assetFaceId", "suspectedOwnerId");
+
+CREATE INDEX "face_repair_decline_personGroupId_idx" ON public.face_repair_decline USING btree ("personGroupId");
+
+ALTER TABLE ONLY public.face_repair_decline
+    ADD CONSTRAINT "face_repair_decline_assetFaceId_fkey" FOREIGN KEY ("assetFaceId") REFERENCES public.asset_face(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.face_repair_decline
+    ADD CONSTRAINT "face_repair_decline_declinedBy_fkey" FOREIGN KEY ("declinedBy") REFERENCES public."user"(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY public.face_repair_decline
+    ADD CONSTRAINT "face_repair_decline_personGroupId_fkey" FOREIGN KEY ("personGroupId") REFERENCES public.person_group(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.face_repair_decline
+    ADD CONSTRAINT "face_repair_decline_suspectedOwnerId_fkey" FOREIGN KEY ("suspectedOwnerId") REFERENCES public.person_group(id) ON DELETE CASCADE;

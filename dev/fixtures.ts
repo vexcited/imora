@@ -252,9 +252,12 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
     const [{ clusterGroupId }] = await sql`select "clusterGroupId" from "user" where id = ${owner}`;
     await sql`insert into person_group ${sql(personIds.map((id) => ({ id, clusterGroupId })))}`;
   }
+  // faces of one photo sit apart, gallery breaks ties in their order differently from one query plan to the next.
   const faces = ids
     .filter((_, i) => i % 4 === 2)
-    .flatMap((assetId, i) => (i % 3 === 0 ? personIds : [personIds[i % 2]]).map((personGroupId) => ({ assetId, personGroupId })));
+    .flatMap((assetId, i) =>
+      (i % 3 === 0 ? personIds : [personIds[i % 2]]).map((personGroupId, j) => ({ assetId, personGroupId, boundingBoxX1: 10 + j * 100 })),
+    );
   if (faces.length) await sql`insert into asset_face ${sql(faces)}`;
 
   if (owners[1]) {
@@ -307,7 +310,115 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
       })),
     );
     await sql`insert into asset_ocr ${sql(ocr)}`;
+
+    await seedPeople(sql, { owner, ids, clusterGroupId, next: random(seed + 2), thumbnail });
   }
 
   return { assetIds: ids, albumId, tagIds: [parentTag, childTag], personIds };
+}
+
+/**
+ * people for the people pages: named, favourite, coloured, unnamed above and below the face threshold,
+ * a pet, one without an identity and a hidden one, plus unassigned faces, embeddings for every face
+ * and suggestion verdicts. drawn from their own random stream so every id above stays put.
+ */
+async function seedPeople(
+  sql: SQL,
+  input: {
+    owner: string;
+    ids: string[];
+    clusterGroupId: string;
+    next: () => number;
+    thumbnail: (group: string, color: number[]) => string;
+  },
+) {
+  const { owner, ids, clusterGroupId, next, thumbnail } = input;
+  const pick = (offset: number, count: number, step = 11) =>
+    Array.from({ length: count }, (_, i) => ids[(offset + i * step) % ids.length]);
+  const people = [
+    { name: "Carol", assets: pick(3, 6), isFavorite: true, color: "#ff00aa", identity: true },
+    { name: "Caroline", assets: pick(5, 3), identity: true },
+    { name: "", assets: pick(7, 5), identity: true },
+    { name: "", assets: pick(9, 2), identity: true },
+    { name: "Rex", assets: pick(13, 2), identity: true, type: "pet", species: "dog" },
+    { name: "Dana", assets: pick(15, 4), identity: false },
+    { name: "Eve", assets: pick(17, 4), identity: true, isHidden: true, birthDate: "2001-02-03" },
+  ].map((person) => ({ ...person, group: uuid(next), identityId: person.identity ? uuid(next) : null }));
+
+  await sql`insert into person_group ${sql(people.map(({ group: id }) => ({ id, clusterGroupId })))}`;
+  const identities = people.filter((p) => p.identityId).map((p) => ({ id: p.identityId, type: p.type ?? "person" }));
+  await sql`insert into face_identity ${sql(identities)}`;
+
+  const faceIds: Record<string, string[]> = {};
+  for (const person of people) {
+    const rows = person.assets.map((assetId, i) => ({
+      assetId,
+      personGroupId: person.group,
+      imageWidth: 1440,
+      imageHeight: 1920,
+      boundingBoxX1: 200 + i * 10,
+      boundingBoxY1: 300,
+      boundingBoxX2: 520 + i * 10,
+      boundingBoxY2: 700,
+    }));
+    const inserted = await sql`insert into asset_face ${sql(rows)} returning id`;
+    faceIds[person.group] = inserted.map((row: { id: string }) => row.id);
+  }
+
+  const personRow = (person: (typeof people)[number], i: number) => ({
+    ownerId: owner,
+    personGroupId: person.group,
+    name: person.name,
+    birthDate: person.birthDate ?? null,
+    identityId: person.identityId,
+    faceAssetId: faceIds[person.group][0],
+    thumbnailPath: thumbnail(person.group, [40 + i * 30, 180 - i * 20, 90 + i * 15]),
+    isHidden: person.isHidden ?? false,
+    isFavorite: person.isFavorite ?? false,
+    color: person.color ?? null,
+    type: person.type ?? "person",
+    species: person.species ?? null,
+  });
+  await sql`insert into person ${sql(people.map(personRow))}`;
+  const links = people
+    .filter((p) => p.identityId)
+    .flatMap((p) => faceIds[p.group].map((assetFaceId) => ({ assetFaceId, identityId: p.identityId })));
+  await sql`insert into face_identity_face ${sql(links)}`;
+
+  // faces nobody named yet, for the face editor and suggestions.
+  const unassigned = await sql`insert into asset_face ${sql(
+    pick(21, 6, 13).map((assetId, i) => ({
+      assetId, imageWidth: 1440, imageHeight: 1920, boundingBoxX1: 600 + i, boundingBoxY1: 200, boundingBoxX2: 900, boundingBoxY2: 600,
+    })),
+  )} returning id`;
+
+  // an embedding per face, clustered around one centre per person.
+  const vector = (centre: number[] | null) =>
+    Array.from({ length: 512 }, (_, i) => (centre ? centre[i] : 0) + (next() - 0.5) * (centre ? 0.3 : 2));
+  const format = (values: number[]) => `[${values.map((v) => v.toFixed(5)).join(",")}]`;
+  const allFaces = await sql`select id, "personGroupId" from asset_face order by id`;
+  const centres = new Map<string, number[]>();
+  for (const face of allFaces as { id: string; personGroupId: string | null }[]) {
+    const key = face.personGroupId ?? `face:${face.id}`;
+    if (!centres.has(key)) centres.set(key, vector(null));
+    await sql`insert into face_search ("faceId", embedding) values (${face.id}, ${format(vector(centres.get(key)!))}::vector)`;
+  }
+  const rex = people.find((p) => p.name === "Rex")!;
+  for (const faceId of faceIds[rex.group]) {
+    await sql`insert into pet_search ("faceId", embedding, species) select "faceId", embedding, 'dog' from face_search where "faceId" = ${faceId}`;
+  }
+
+  // suggestions for Carol: three in the band, one too close to count, one already rejected.
+  const carol = people.find((p) => p.name === "Carol")!;
+  const verdict = (assetFaceId: string, distance: number | null, status = "pending") => ({
+    personGroupId: carol.group, identityId: carol.identityId, assetFaceId, distance, status, source: "suggestion",
+  });
+  const faces = unassigned.map((row: { id: string }) => row.id);
+  await sql`insert into face_person_verdict ${sql([
+    verdict(faces[0], 0.55),
+    verdict(faces[1], 0.62),
+    verdict(faces[2], 0.68),
+    verdict(faces[3], 0.4),
+    verdict(faces[4], null, "rejected"),
+  ])}`;
 }

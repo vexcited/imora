@@ -80,6 +80,14 @@ const cases: Case[] = [
   { method: "GET", path: "/oauth/mobile-redirect" },
   { method: "POST", path: "/oauth/link", ...json({}) },
 
+  // people, none of these get past authentication.
+  { method: "GET", path: "/people" },
+  { method: "GET", path: "/people/statistics" },
+  { method: "GET", path: `/people/${zeroUuid}/thumbnail` },
+  { method: "GET", path: "/faces?id=nope" },
+  { method: "GET", path: "/search/person?name=a" },
+  { method: "POST", path: "/people/merge", ...json({ ids: [] }) },
+
   // authenticated reads and requests rejected by validation.
   { auth: true, method: "GET", path: "/users/me" },
   { auth: true, method: "GET", path: "/auth/status" },
@@ -107,6 +115,15 @@ const cases: Case[] = [
   { auth: true, method: "PUT", path: "/auth/pin-code", ...json({ pinCode: "abc", password: false }) },
   { auth: true, method: "POST", path: "/auth/session/unlock", ...json({}) },
   { auth: true, method: "POST", path: "/auth/session/lock" },
+  { auth: true, method: "GET", path: "/people?withSharedSpaces=true&withHidden=true&size=5" },
+  { auth: true, method: "GET", path: "/people?size=5&type=pet" },
+  { auth: true, method: "GET", path: "/people/statistics?withSharedSpaces=true" },
+  { auth: true, method: "GET", path: "/people/face-statistics?withSharedSpaces=true" },
+  { auth: true, method: "GET", path: "/search/person?name=a&withSharedSpaces=true" },
+  { auth: true, method: "GET", path: `/people/${zeroUuid}` },
+  { auth: true, method: "GET", path: "/people?size=0&type=animal" },
+  { auth: true, method: "POST", path: "/people/merge", ...json({ ids: ["nope"] }) },
+  { auth: true, method: "PUT", path: `/people/${zeroUuid}`, ...json({ color: "blue", birthDate: 1 }) },
 ];
 
 const HEADERS = [

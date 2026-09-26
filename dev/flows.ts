@@ -28,16 +28,33 @@ const sql = new SQL({
   max: 2,
 });
 
-// gallery's workers run the jobs both servers queue, a run only starts once they are done.
+// imora runs no jobs, so gallery's queues stay paused and only its api is compared. the notification
+// queue still runs, imora writes those rows itself.
 const redis = new RedisClient("redis://127.0.0.1:6380");
+const QUEUES = [
+  "thumbnailGeneration", "metadataExtraction", "videoConversion", "faceDetection", "facialRecognition",
+  "smartSearch", "duplicateDetection", "backgroundTask", "peopleBackfill", "storageTemplateMigration", "migration",
+  "search", "sidecar", "library", "backupDatabase", "ocr", "petDetection", "petRecognition", "workflow",
+  "integrityCheck", "editor", "storageBackendMigration", "classification",
+];
+async function pauseQueues() {
+  for (const name of QUEUES) {
+    await redis.send("HSET", [`immich_bull:${name}:meta`, "paused", "1"]);
+    // what gallery queued into a paused queue is dropped, it would never run.
+    await redis.send("DEL", [`immich_bull:${name}:paused`]);
+  }
+}
+
+// a run only starts once the notification jobs of the previous one are done.
 async function drainQueues(timeout = 60_000) {
+  await pauseQueues();
   const start = Date.now();
   let quiet = 0;
   while (Date.now() - start < timeout) {
     const keys = await redis.send("KEYS", ["immich_bull:*"]);
     let busy = 0;
     for (const key of keys as string[]) {
-      if (/:(wait|active|paused)$/.test(key)) busy += Number(await redis.send("LLEN", [key]));
+      if (/:(wait|active)$/.test(key)) busy += Number(await redis.send("LLEN", [key]));
       else if (/:prioritized$/.test(key)) busy += Number(await redis.send("ZCARD", [key]));
     }
     // jobs queue follow up jobs, so the queues must stay empty for a moment.
@@ -193,7 +210,14 @@ class Client {
     const isText = /json|text|html/.test(response.headers.get("content-type") ?? "");
     this.run.record(`${this.role} ${method} ${path}`, {
       status: response.status,
-      body: isText ? data : bytes[0] === 0x50 && bytes[1] === 0x4b ? zipEntries(bytes) : `<${bytes.length} bytes ${Bun.hash(bytes).toString(16)}>`,
+      body: isText
+        ? data
+        : bytes[0] === 0x50 && bytes[1] === 0x4b
+          ? zipEntries(bytes)
+          : // face crops are encoded on request, libvips and imora do not produce the same bytes.
+            /\/faces\/[^/]+\/thumbnail/.test(path)
+            ? describeImage(bytes)
+            : `<${bytes.length} bytes ${Bun.hash(bytes).toString(16)}>`,
       headers: Object.fromEntries(
         HEADERS.map((name) => [name, response.headers.get(name)]).filter(([name, value]) => value !== null && name !== "etag"),
       ),
@@ -369,7 +393,16 @@ function describeImage(bytes: Uint8Array) {
       return { format: "webp", width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
     }
   }
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) return { format: "jpeg" };
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    // the first start of frame marker carries the size.
+    for (let offset = 2; offset + 9 < bytes.length; ) {
+      const marker = bytes[offset + 1];
+      const length = view.getUint16(offset + 2);
+      if (marker >= 0xc0 && marker <= 0xc3) return { format: "jpeg", width: view.getUint16(offset + 7), height: view.getUint16(offset + 5) };
+      offset += 2 + length;
+    }
+    return { format: "jpeg" };
+  }
   return { format: "unknown", length: bytes.length };
 }
 
@@ -1444,7 +1477,7 @@ const assetRows = (ids: string[]) =>
 const auditRows = () =>
   sql`select (select count(*) from shared_space_asset_audit)::int as direct, (select count(*) from shared_space_album_asset_audit)::int as album,
         (select count(*) from shared_space_library_asset_audit)::int as library`;
-// gallery's workers run the sidecar and trash jobs both servers queue.
+// gallery's paused queues drop the sidecar and trash jobs its api queues, imora queues none.
 const settle = () => drainQueues();
 
 flow("asset viewer", async ({ login, ids, client }) => {
@@ -1589,6 +1622,257 @@ flow("asset trash", async ({ login, ids, db }) => {
   await other.post("/trash/restore/assets", { ids: [theirs] });
   await admin.post("/trash/restore/assets", { ids: ["x"] });
   await db("assets", sql`select status, "deletedAt" is not null as deleted from asset where id in ${sql([...mine, trashed, theirs])} order by id`);
+});
+
+// people. fixtures hold named, favourite, unnamed, pet, hidden and identity-less people plus suggestions.
+const personId = async (name: string) =>
+  (await sql`select "personGroupId" as id from person where name = ${name} order by "personGroupId" limit 1`)[0]?.id as string;
+const unnamedPeople = async (owner: string) =>
+  assetsOf(sql`select p."personGroupId" as id from person p where p.name = '' and p."ownerId" = ${owner}
+    order by (select count(*) from asset_face f where f."personGroupId" = p."personGroupId") desc, p."personGroupId"`);
+const facesOf = async (person: string) =>
+  assetsOf(sql`select f.id from asset_face f where f."personGroupId" = ${person} and f."deletedAt" is null order by f."assetId", f.id`);
+const peopleRows = () =>
+  sql`select p.name, p."birthDate"::text as "birthDate", p."isHidden", p."isFavorite", p.color, p.type, p.species,
+        p."ownerId", p."thumbnailPath" <> '' as thumbnail,
+        (select count(*)::int from asset_face f where f."personGroupId" = p."personGroupId" and f."deletedAt" is null) as faces,
+        (select count(*)::int from asset_face f where f."personGroupId" = p."personGroupId" and f."deletedAt" is not null) as "deletedFaces",
+        (select array_agg(f."assetId"::text order by f."assetId") from asset_face f where f.id = p."faceAssetId") as "featureAsset",
+        p."identityId" is not null as identity,
+        (select count(*)::int from face_identity_face l where l."identityId" = p."identityId") as links,
+        (select count(*)::int from face_identity_face l where l."identityId" = p."identityId" and l.source = 'manual') as manual,
+        (select count(*)::int from person o where o."identityId" = p."identityId") as "sharing"
+      from person p order by p.name, p."ownerId", p.type, faces desc`;
+const identityRows = () =>
+  sql`select i.type, (select count(*)::int from face_identity_face l where l."identityId" = i.id) as links,
+        (select count(*)::int from person p where p."identityId" = i.id) as people,
+        (select string_agg(p.name, ',' order by p.name) from person p where p."identityId" = i.id) as names,
+        i."representativeFaceId" is not null as representative
+      from face_identity i order by names nulls first, links desc, people desc`;
+const verdictRows = () =>
+  sql`select p.name, v.status, v.source, v.distance, v."identityId" = p."identityId" as "sameIdentity", v."actorId" is not null as actor,
+        f."assetId", f."personGroupId" is not null as assigned
+      from face_person_verdict v left join person p on p."personGroupId" = v."personGroupId"
+      join asset_face f on f.id = v."assetFaceId" order by f."assetId", p.name, v.status`;
+const groupCount = () => sql`select count(*)::int as groups from person_group`;
+
+flow("people lists", async ({ login, ids }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const carol = await personId("Carol");
+  const [carolFace] = await facesOf(carol);
+  for (const query of [
+    "", "?withHidden=true", "?withHidden=false&size=2", "?size=2&page=2", "?size=3&page=9", "?type=pet", "?type=person&withHidden=true",
+    `?closestPersonId=${carol}`, `?closestAssetId=${carolFace}`, `?closestPersonId=${ids.admin}`,
+    "?withSharedSpaces=true", "?withSharedSpaces=true&withHidden=true", "?withSharedSpaces=true&size=2&page=2",
+    "?withSharedSpaces=true&size=2&page=99", "?withSharedSpaces=true&type=pet", "?withSharedSpaces=true&type=person&withHidden=true",
+    "?type=animal", "?size=0", "?size=1001", "?page=0", "?page=abc&size=x", "?withHidden=yes", "?closestAssetId=nope",
+  ]) {
+    await admin.get(`/people${query}`);
+  }
+  for (const query of ["", "?withSharedSpaces=true", `?closestPersonId=${carol}`, "?closestAssetId=x"]) {
+    await other.get(`/people/statistics${query}`);
+    await admin.get(`/people/face-statistics${query}`);
+  }
+  for (const query of ["", "?name=", "?name=car", "?name=CAR&withHidden=true", "?name=eve&withHidden=true", "?name=eve",
+    "?name=car&withSharedSpaces=true", "?name=e&withSharedSpaces=true&withHidden=true", "?name=zzz", "?name=car&withHidden=maybe"]) {
+    await admin.get(`/search/person${query}`);
+  }
+  const user = await login(users.user, "password", "other");
+  await user.get("/people?withSharedSpaces=true&withHidden=true");
+  await user.get("/people/statistics");
+  await user.get("/search/person?name=bob&withSharedSpaces=true");
+});
+
+flow("people details", async ({ login, client }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const people = await assetsOf(sql`select "personGroupId" as id from person order by name, "ownerId"`);
+  for (const id of people) {
+    await admin.get(`/people/${id}`);
+    await other.get(`/people/${id}/statistics`);
+    await admin.get(`/people/${id}/faces?size=3`);
+  }
+  const carol = await personId("Carol");
+  const faces = await facesOf(carol);
+  await admin.get(`/people/${carol}/faces?page=2&size=4`);
+  await admin.get(`/people/${carol}/faces?size=101`);
+  await admin.get("/people/not-a-uuid");
+  await admin.get("/people/00000000-0000-4000-8000-000000000000");
+  await admin.get("/people/00000000-0000-4000-8000-000000000000/statistics");
+  for (const face of faces.slice(0, 2)) await admin.get(`/people/${carol}/faces/${face}/thumbnail`);
+  await other.get(`/people/${carol}/faces/${(await facesOf(await personId("Alice")))[0]}/thumbnail`);
+  await admin.get(`/people/${carol}/faces/nope/thumbnail`);
+  await admin.get(`/people/nope/faces/${faces[0]}/thumbnail`);
+  await admin.get(`/people/${carol}/thumbnail`);
+
+  const [faceAsset] = await assetsOf(sql`select f."assetId" as id from asset_face f join person p on p."personGroupId" = f."personGroupId"
+    where p.name = 'Carol' order by f."assetId" limit 1`);
+  const [hiddenAsset] = await assetsOf(sql`select f."assetId" as id from asset_face f join person p on p."personGroupId" = f."personGroupId"
+    where p.name = 'Eve' order by f."assetId" limit 1`);
+  const [unassignedAsset] = await assetsOf(sql`select "assetId" as id from asset_face where "personGroupId" is null order by "assetId" limit 1`);
+  for (const asset of [faceAsset, hiddenAsset, unassignedAsset]) await admin.get(`/faces?id=${asset}`);
+  await admin.get("/faces");
+  await admin.get("/faces?id=bad");
+  const user = await login(users.user, "password", "other");
+  await user.get(`/faces?id=${faceAsset}`);
+  await user.get(`/people/${carol}`);
+  await user.get(`/people/${carol}/thumbnail`);
+  await client().get(`/people/${carol}`);
+});
+
+flow("people edits", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const snapshot = async (label: string) => {
+    await db(`${label} people`, peopleRows());
+    await db(`${label} groups`, groupCount());
+    await db(`${label} identities`, identityRows());
+  };
+
+  await admin.post("/people", {});
+  await other.post("/people", { name: "Frank", birthDate: "1970-01-01", isHidden: false, isFavorite: true, color: "12ab34" });
+  await admin.post("/people", { name: 1, birthDate: "2999-01-01", color: "blue", isHidden: "no" });
+  await admin.post("/people", { birthDate: "not a date" });
+  await admin.post("/people", { birthDate: null, color: null, name: "Grace" });
+  await snapshot("created");
+
+  const carol = await personId("Carol");
+  const dana = await personId("Dana");
+  const eve = await personId("Eve");
+  const [danaAsset] = await assetsOf(sql`select "assetId" as id from asset_face where "personGroupId" = ${dana} order by "assetId" offset 1 limit 1`);
+  await admin.put(`/people/${carol}`, { name: "Carol B", birthDate: "1995-06-07", color: "#abc" });
+  await other.patch(`/people/${dana}`, { featureFaceAssetId: danaAsset, isHidden: true });
+  await admin.put(`/people/${dana}`, { featureFaceAssetId: ids.admin });
+  await admin.put(`/people/${eve}`, { isHidden: false, birthDate: null, isFavorite: true });
+  await admin.put(`/people/${eve}`, { birthDate: "2999-12-31" });
+  await admin.put("/people/00000000-0000-4000-8000-000000000000", { name: "x" });
+  await admin.put("/people", { people: [{ id: carol, name: "Carol C", color: "#000" }, { id: ids.admin, name: "nobody" }, { id: eve }] });
+  await admin.put("/people", { people: [{ name: "missing id" }] });
+  await snapshot("updated");
+
+  const faces = await facesOf(carol);
+  await other.put(`/people/${carol}/representative-face`, { assetFaceId: faces[2] });
+  await admin.put(`/people/${carol}/representative-face`, { assetFaceId: (await facesOf(dana))[0] });
+  await admin.put(`/people/${carol}/representative-face`, { assetFaceId: "nope" });
+
+  const [created] = await assetsOf(sql`select "personGroupId" as id from person where name = 'Grace'`);
+  const [danaFace] = await facesOf(dana);
+  const [danaFaceAsset] = await assetsOf(sql`select "assetId" as id from asset_face where id = ${danaFace}`);
+  await admin.put(`/people/${created}/reassign`, { data: [{ personId: dana, assetId: danaFaceAsset }] });
+  await other.put(`/people/${eve}/reassign`, { data: [{ personId: carol, assetId: ids.admin }] });
+  await admin.put(`/people/${eve}/reassign`, { data: [{ personId: "x" }] });
+  const [unassigned] = await assetsOf(sql`select id from asset_face where "personGroupId" is null order by "assetId" limit 1`);
+  await other.put(`/faces/${unassigned}`, { id: unassigned });
+  await admin.put(`/faces/${carol}`, { id: unassigned });
+  await admin.put(`/faces/${carol}`, { id: (await facesOf(eve))[0] });
+  await snapshot("reassigned");
+
+  const [asset] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'timeline' and "deletedAt" is null order by id limit 1`);
+  await admin.post("/faces", { personId: created, assetId: asset, imageWidth: 1000, imageHeight: 800, x: 10, y: 20, width: 100, height: 120 });
+  await other.post("/faces", { personId: eve, assetId: asset, imageWidth: 1000, imageHeight: 800, x: 1, y: 2, width: 3, height: 4 });
+  await admin.post("/faces", { personId: carol, assetId: asset, imageWidth: 1.5, x: "1" });
+  await admin.get(`/faces?id=${asset}`);
+  const carolFaces = await facesOf(carol);
+  await admin.delete(`/faces/${carolFaces[0]}`, { force: false });
+  await other.delete(`/faces/${carolFaces[1]}`, { force: true });
+  await admin.delete(`/faces/${carolFaces[2]}`, {});
+  await snapshot("faces");
+
+  await admin.delete(`/people/${created}`);
+  await other.delete("/people", { ids: [eve, ids.admin] });
+  await admin.delete("/people", { ids: [eve] });
+  await admin.delete("/people", { ids: [] });
+  const user = await login(users.user, "password", "other");
+  await user.put(`/people/${carol}`, { name: "hijack" });
+  await user.delete(`/people/${carol}`);
+  await snapshot("deleted");
+});
+
+flow("people merges", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const snapshot = async (label: string) => {
+    await db(`${label} people`, peopleRows());
+    await db(`${label} groups`, groupCount());
+    await db(`${label} identities`, identityRows());
+    await db(`${label} verdicts`, verdictRows());
+  };
+  const [carol, caroline, dana, alice, bob] = await Promise.all(["Carol", "Caroline", "Dana", "Alice", "Bob"].map(personId));
+  const [big, small] = await unnamedPeople(ids.admin);
+
+  await admin.post("/people/merge", { ids: [carol] });
+  await admin.post("/people/merge", { ids: [carol, carol] });
+  await admin.post("/people/merge", { ids: Array.from({ length: 21 }, () => carol) });
+  await admin.post(`/people/${carol}/merge`, { ids: [] });
+  await admin.post(`/people/${carol}/merge`, { ids: [carol] });
+  await other.post(`/people/${carol}/merge`, { ids: [bob, "00000000-0000-4000-8000-000000000000"] });
+  await admin.post(`/people/${ids.admin}/merge`, { ids: [caroline] });
+  await admin.post("/people/merge", { ids: [carol, caroline] });
+  await snapshot("merged");
+
+  await other.post(`/people/${dana}/merge`, { ids: [small] });
+  await admin.post("/people/merge", { ids: [alice, big] });
+  await snapshot("merged across identities");
+
+  await admin.post("/people/same-person", { target: { type: "person", id: carol }, sources: [] });
+  await admin.post("/people/same-person", { target: { type: "space-person", id: carol }, sources: [{ type: "person", id: dana }] });
+  await admin.post("/people/same-person", { target: { type: "person", id: carol }, sources: [{ type: "space-person", id: dana, spaceId: ids.admin }] });
+  await admin.post("/people/same-person", { target: { type: "person", id: carol }, sources: [{ type: "person", id: bob }] });
+  await other.post("/people/same-person", { target: { type: "person", id: carol }, sources: [{ type: "person", id: dana }, { type: "person", id: carol }] });
+  await snapshot("same person");
+
+  await admin.post("/people/detach-profile", { profile: { type: "person", id: alice } });
+  await other.post("/people/detach-profile", { profile: { type: "person", id: carol } });
+  await admin.post("/people/detach-profile", { profile: { type: "person", id: bob } });
+  await admin.post("/people/detach-profile", { profile: { type: "space-person", id: carol } });
+  await admin.post("/people/detach-profile", { profile: {} });
+  await snapshot("detached");
+});
+
+flow("face suggestions", async ({ login, ids, db, config }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const carol = await personId("Carol");
+  const [first, second, third, near, rejected] = await assetsOf(sql`select v."assetFaceId" as id from face_person_verdict v
+    order by v.status = 'rejected', v.distance < 0.5, v.distance`);
+  await admin.get(`/people/${carol}/face-suggestions`);
+  await other.get(`/people/${carol}/face-suggestions?size=1&page=2`);
+  await admin.get(`/people/${carol}/face-suggestions?size=0`);
+  await admin.get(`/people/${await personId("Alice")}/face-suggestions`);
+  await admin.post(`/people/${carol}/face-suggestions/${first}/confirm`);
+  await other.post(`/people/${carol}/face-suggestions/${first}/confirm`);
+  await admin.post(`/people/${carol}/face-suggestions/${near}/confirm`);
+  await admin.post(`/people/${carol}/face-suggestions/${second}/reject`);
+  await other.post(`/people/${carol}/face-suggestions/${third}/ignore`);
+  await admin.post(`/people/${carol}/face-suggestions/${rejected}/dismiss`);
+  await admin.post(`/people/${carol}/face-suggestions/nope/confirm`);
+  await admin.get(`/people/${carol}/face-suggestions`);
+  await db("verdicts", verdictRows());
+  await db("people", peopleRows());
+  const user = await login(users.user, "password", "other");
+  await user.get(`/people/${carol}/face-suggestions`);
+  await config((c) => (c.machineLearning.facialRecognition.suggestions = { enabled: false, maxDistance: 0.7 }));
+  await admin.get(`/people/${carol}/face-suggestions`);
+  await admin.post(`/people/${carol}/face-suggestions/${third}/confirm`);
+});
+
+flow("person timeline", async ({ login, ids }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const [carol, dana, alice] = await Promise.all(["Carol", "Dana", "Alice"].map(personId));
+  const base = `/timeline/buckets?withSharedSpaces=true`;
+  for (const people of [[`person:${carol}`], [carol], [`person:${carol}`, `person:${alice}`], [`person:${dana}`], [`person:${ids.admin}`], [`space-person:${carol}`]]) {
+    const query = people.map((p) => `personIds=${encodeURIComponent(p)}`).join("&");
+    await admin.get(`${base}&${query}`);
+    await other.get(`/timeline/buckets?${query}`);
+  }
+  const owned = `/timeline/buckets?userId=${ids.admin}&visibility=timeline&withSharedSpaces=true&withPartners=true`;
+  const { data } = await admin.get(`${owned}&personIds=person:${carol}`);
+  await other.get(`${owned}&personIds=${carol}&personIds=person:${dana}`);
+  for (const bucket of Array.isArray(data) ? data.slice(0, 2) : []) {
+    await other.get(`/timeline/bucket?userId=${ids.admin}&visibility=timeline&withSharedSpaces=true&personIds=person:${carol}&timeBucket=${bucket.timeBucket}`);
+  }
 });
 
 // runner.
