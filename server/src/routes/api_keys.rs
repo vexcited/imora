@@ -1,17 +1,18 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::State,
     http::StatusCode,
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
     auth::{Auth, crypto, is_granted, perm, permissions},
     db::ApiKey,
     dto::iso,
-    error::{ApiError, ApiResult, Body, ok},
+    error::{ApiError, ApiResult, ok},
+    http::{Body, Dto, Id, Validator},
     state::AppState,
 };
 
@@ -60,17 +61,6 @@ impl ApiKeyCreated {
     }
 }
 
-fn validate_permissions(requested: &[String]) -> ApiResult<()> {
-    if requested.is_empty() {
-        return Err(ApiError::bad_request("permissions must contain at least 1 element"));
-    }
-
-    match requested.iter().find(|p| !permissions::ALL.contains(&p.as_str())) {
-        Some(unknown) => Err(ApiError::bad_request(format!("Invalid permission: {unknown}"))),
-        None => Ok(()),
-    }
-}
-
 /// an api key may only hand out permissions it holds itself.
 fn check_grant(auth: &Auth<impl crate::auth::Requirement>, requested: &[String], message: &str) -> ApiResult<()> {
     match &auth.api_key {
@@ -95,10 +85,18 @@ async fn list(State(state): State<AppState>, auth: Auth<perm::ApiKeyRead>) -> Ap
     ok(keys.iter().map(ApiKeyResponse::from).collect())
 }
 
-#[derive(Deserialize)]
 struct CreateApiKey {
     name: Option<String>,
     permissions: Vec<String>,
+}
+
+impl Dto for CreateApiKey {
+    fn validate(v: &mut Validator) -> Self {
+        Self {
+            name: v.optional_string("name"),
+            permissions: v.enum_array("permissions", permissions::ALL, false).unwrap_or_default(),
+        }
+    }
 }
 
 async fn create(
@@ -106,7 +104,6 @@ async fn create(
     auth: Auth<perm::ApiKeyCreate>,
     Body(body): Body<CreateApiKey>,
 ) -> ApiResult<(StatusCode, Json<ApiKeyCreated>)> {
-    validate_permissions(&body.permissions)?;
     check_grant(&auth, &body.permissions, "Cannot grant permissions you do not have")?;
 
     let mut db = state.db();
@@ -133,31 +130,40 @@ async fn me(State(state): State<AppState>, auth: Auth<perm::Any>) -> ApiResult<J
 async fn get_one(
     State(state): State<AppState>,
     auth: Auth<perm::ApiKeyRead>,
-    Path(id): Path<Uuid>,
+    Id(id): Id,
 ) -> ApiResult<Json<ApiKeyResponse>> {
     let mut db = state.db();
     let key = owned(&mut db, auth.user.id, id).await?;
     ok(ApiKeyResponse::from(&key))
 }
 
-#[derive(Deserialize)]
 struct UpdateApiKey {
     name: Option<String>,
     permissions: Option<Vec<String>>,
 }
 
+impl Dto for UpdateApiKey {
+    fn validate(v: &mut Validator) -> Self {
+        Self { name: v.optional_string("name"), permissions: v.enum_array("permissions", permissions::ALL, true) }
+    }
+}
+
 async fn update(
     State(state): State<AppState>,
     auth: Auth<perm::ApiKeyUpdate>,
-    Path(id): Path<Uuid>,
+    Id(id): Id,
     Body(body): Body<UpdateApiKey>,
 ) -> ApiResult<Json<ApiKeyResponse>> {
     let mut db = state.db();
     let mut key = owned(&mut db, auth.user.id, id).await?;
 
     if let Some(permissions) = &body.permissions {
-        validate_permissions(permissions)?;
         check_grant(&auth, permissions, "Cannot grant permissions you do not have")?;
+    }
+
+    // gallery builds an update without columns, which the database rejects.
+    if body.name.is_none() && body.permissions.is_none() {
+        return Err(ApiError::internal("api key update without fields"));
     }
 
     let name = body.name.unwrap_or_else(|| key.name.clone());
@@ -170,7 +176,7 @@ async fn update(
 async fn rotate(
     State(state): State<AppState>,
     auth: Auth<perm::ApiKeyRotate>,
-    Path(id): Path<Uuid>,
+    Id(id): Id,
 ) -> ApiResult<(StatusCode, Json<ApiKeyCreated>)> {
     let mut db = state.db();
     let mut key = owned(&mut db, auth.user.id, id).await?;
@@ -182,11 +188,7 @@ async fn rotate(
     Ok((StatusCode::CREATED, Json(ApiKeyCreated::new(&key, secret))))
 }
 
-async fn delete(
-    State(state): State<AppState>,
-    auth: Auth<perm::ApiKeyDelete>,
-    Path(id): Path<Uuid>,
-) -> ApiResult<StatusCode> {
+async fn delete(State(state): State<AppState>, auth: Auth<perm::ApiKeyDelete>, Id(id): Id) -> ApiResult<StatusCode> {
     let mut db = state.db();
     let key = owned(&mut db, auth.user.id, id).await?;
     key.delete().exec(&mut db).await?;

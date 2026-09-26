@@ -25,8 +25,8 @@ fn avatar_color(user: &User) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct UserResponse {
     pub id: Uuid,
-    pub name: String,
     pub email: String,
+    pub name: String,
     pub profile_image_path: String,
     pub avatar_color: String,
     pub profile_changed_at: String,
@@ -36,8 +36,8 @@ impl From<&User> for UserResponse {
     fn from(user: &User) -> Self {
         Self {
             id: user.id,
-            name: user.name.clone(),
             email: user.email.clone(),
+            name: user.name.clone(),
             profile_image_path: user.profile_image_path.clone(),
             avatar_color: avatar_color(user),
             profile_changed_at: iso(user.profile_changed_at),
@@ -91,8 +91,8 @@ pub struct LoginResponse {
     pub user_id: Uuid,
     pub user_email: String,
     pub name: String,
-    pub profile_image_path: String,
     pub is_admin: bool,
+    pub profile_image_path: String,
     pub should_change_password: bool,
     pub is_onboarded: bool,
 }
@@ -106,10 +106,10 @@ pub struct SessionResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     pub current: bool,
-    pub device_type: String,
+    pub app_version: Option<String>,
     #[serde(rename = "deviceOS")]
     pub device_os: String,
-    pub app_version: Option<String>,
+    pub device_type: String,
     pub is_pending_sync_reset: bool,
 }
 
@@ -121,9 +121,9 @@ impl SessionResponse {
             updated_at: iso(session.updated_at),
             expires_at: session.expires_at.map(iso),
             current: current == Some(session.id),
-            device_type: session.device_type.clone(),
-            device_os: session.device_os.clone(),
             app_version: session.app_version.clone(),
+            device_os: session.device_os.clone(),
+            device_type: session.device_type.clone(),
             is_pending_sync_reset: session.is_pending_sync_reset,
         }
     }

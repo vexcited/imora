@@ -15,12 +15,15 @@ axum-extra = { version = "0.12", features = ["cookie", "typed-header"] }
 base64 = "0.23"
 bcrypt = "0.19"
 dotenvy = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 jiff = { version = "0.2", features = ["serde"] }
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 rand = "0.10"
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.11"
 sha2 = "0.11"
 thiserror = "2"
 time = "0.3"
@@ -31,4 +34,5 @@ tower-http = { version = "0.7", features = ["fs", "trace", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+webp = { version = "0.3", default-features = false }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }

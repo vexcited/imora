@@ -6,13 +6,18 @@ use axum::{
 };
 use axum_extra::extract::CookieJar;
 use jiff::{SignedDuration, Timestamp};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{
-    auth::{Auth, AuthContext, LoginDetails, cookies, crypto, perm},
+    auth::{
+        Auth, AuthContext, LoginDetails,
+        cookies::{self, SetCookies},
+        crypto, perm,
+    },
     db::{Session, User},
     dto::{LoginResponse, UserAdminResponse, iso},
-    error::{ApiError, ApiResult, Body, ok},
+    error::{ApiError, ApiResult, ok},
+    http::{Body, Dto, Payload, Validator},
     state::AppState,
     system_config::SystemConfig,
     users::{self, NewSession, NewUser},
@@ -33,18 +38,22 @@ pub fn router() -> Router<AppState> {
         .route("/session/lock", post(lock_session))
 }
 
-#[derive(Deserialize)]
 struct LoginCredentials {
     email: String,
     password: String,
 }
 
+impl Dto for LoginCredentials {
+    fn validate(v: &mut Validator) -> Self {
+        Self { email: v.email("email"), password: v.string("password") }
+    }
+}
+
 async fn login(
     State(state): State<AppState>,
     details: LoginDetails,
-    jar: CookieJar,
     Body(body): Body<LoginCredentials>,
-) -> ApiResult<(StatusCode, CookieJar, Json<LoginResponse>)> {
+) -> ApiResult<(StatusCode, SetCookies, Json<LoginResponse>)> {
     let mut db = state.db();
     let config = SystemConfig::load(&mut db).await?;
     if !config.password_login.enabled {
@@ -60,26 +69,34 @@ async fn login(
 
     let session = NewSession { device: &details.device, oauth_sid: None, oauth_bearer_token: None };
     let response = users::login(&mut db, &user, session).await?;
-    let jar = cookies::login(jar, &response.access_token, cookies::AUTH_TYPE_PASSWORD, details.is_secure);
+    let cookies = SetCookies::default().login(&response.access_token, cookies::AUTH_TYPE_PASSWORD, details.is_secure);
 
-    Ok((StatusCode::CREATED, jar, Json(response)))
+    Ok((StatusCode::CREATED, cookies, Json(response)))
 }
 
-#[derive(Deserialize)]
 struct SignUp {
     email: String,
     password: String,
     name: String,
 }
 
+impl Dto for SignUp {
+    fn validate(v: &mut Validator) -> Self {
+        Self { email: v.email("email"), password: v.string("password"), name: v.string("name") }
+    }
+}
+
 async fn admin_sign_up(
     State(state): State<AppState>,
-    Body(body): Body<SignUp>,
+    payload: Payload,
 ) -> ApiResult<(StatusCode, Json<UserAdminResponse>)> {
     let mut db = state.db();
-    if !state.config.allow_setup || users::has_admin(&mut db).await? {
+    // like gallery's setup guard, this runs before the body is validated.
+    let has_admin = users::has_admin(&mut db).await.map_err(ApiError::outside_route)?;
+    if !state.config.allow_setup || has_admin {
         return Err(ApiError::bad_request("Admin setup is not available"));
     }
+    let body: SignUp = payload.parse()?;
 
     let user = users::create(
         &mut db,
@@ -108,13 +125,20 @@ async fn validate_token(_: Auth<perm::Any>) -> ApiResult<Json<ValidateTokenRespo
     ok(ValidateTokenResponse { auth_status: true })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ChangePassword {
     password: String,
     new_password: String,
-    #[serde(default)]
-    invalidate_sessions: bool,
+    invalidate_sessions: Option<bool>,
+}
+
+impl Dto for ChangePassword {
+    fn validate(v: &mut Validator) -> Self {
+        Self {
+            password: v.string("password"),
+            new_password: v.string_min("newPassword", 8),
+            invalidate_sessions: v.optional_bool("invalidateSessions"),
+        }
+    }
 }
 
 async fn change_password(
@@ -122,10 +146,6 @@ async fn change_password(
     auth: Auth<perm::AuthChangePassword>,
     Body(body): Body<ChangePassword>,
 ) -> ApiResult<Json<UserAdminResponse>> {
-    if body.new_password.len() < 8 {
-        return Err(ApiError::bad_request("newPassword must be at least 8 characters"));
-    }
-
     let mut db = state.db();
     let mut user = User::get_by_id(&mut db, auth.user.id).await?;
     if !crypto::verify_secret(&body.password, user.password.as_deref()) {
@@ -164,7 +184,7 @@ async fn logout(
     State(state): State<AppState>,
     auth: Auth,
     jar: CookieJar,
-) -> ApiResult<(CookieJar, Json<LogoutResponse>)> {
+) -> ApiResult<(SetCookies, Json<LogoutResponse>)> {
     let mut db = state.db();
     let is_oauth = jar.get(cookies::AUTH_TYPE).is_some_and(|c| c.value() == cookies::AUTH_TYPE_OAUTH);
 
@@ -176,38 +196,37 @@ async fn logout(
         }
     }
 
-    let redirect_uri = if is_oauth { oauth_logout_url(&state, &mut db, id_token).await } else { LOGIN_URL.into() };
+    let redirect_uri = if is_oauth { oauth_logout_url(&state, &mut db, id_token).await? } else { LOGIN_URL.into() };
 
-    let jar = cookies::clear(jar, &[cookies::ACCESS_TOKEN, cookies::AUTH_TYPE, cookies::IS_AUTHENTICATED]);
-    Ok((jar, Json(LogoutResponse { successful: true, redirect_uri })))
+    let cookies = SetCookies::default().clear(&[cookies::ACCESS_TOKEN, cookies::AUTH_TYPE, cookies::IS_AUTHENTICATED]);
+    Ok((cookies, Json(LogoutResponse { successful: true, redirect_uri })))
 }
 
-async fn oauth_logout_url(state: &AppState, db: &mut toasty::Db, id_token: Option<String>) -> String {
-    let Ok(config) = SystemConfig::load(db).await else {
-        return LOGIN_URL.into();
-    };
-
+async fn oauth_logout_url(state: &AppState, db: &mut toasty::Db, id_token: Option<String>) -> ApiResult<String> {
+    let config = SystemConfig::load(db).await?;
     if !config.oauth.enabled {
-        return LOGIN_URL.into();
+        return Ok(LOGIN_URL.into());
     }
 
     let endpoint = match config.oauth.end_session_endpoint.as_str() {
-        "" => state.oauth.end_session_endpoint(&config.oauth).await.unwrap_or_else(|error| {
-            tracing::warn!("unable to discover the oauth logout endpoint: {error}");
-            None
-        }),
+        "" => state.oauth.end_session_endpoint(&config.oauth).await.map_err(|error| {
+            tracing::error!("error in oauth discovery: {error}");
+            ApiError::server_error(format!("Error in OAuth discovery: {error}"))
+        })?,
         endpoint => Some(endpoint.to_string()),
     };
 
-    let Some(Ok(mut url)) = endpoint.map(|e| url::Url::parse(&e)) else {
-        return LOGIN_URL.into();
+    let Some(endpoint) = endpoint else {
+        return Ok(LOGIN_URL.into());
     };
 
+    // `new URL()` throws on an invalid endpoint, an unexpected error in gallery.
+    let mut url = url::Url::parse(&endpoint).map_err(ApiError::internal)?;
     if let Some(id_token) = id_token {
         url.query_pairs_mut().append_pair("id_token_hint", &id_token);
     }
 
-    url.into()
+    Ok(url.into())
 }
 
 #[derive(Serialize)]
@@ -238,18 +257,14 @@ async fn status(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Aut
     })
 }
 
-fn validate_pin_format(pin: &str) -> ApiResult<()> {
-    if pin.len() == 6 && pin.chars().all(|c| c.is_ascii_digit()) {
-        Ok(())
-    } else {
-        Err(ApiError::bad_request("PIN code must be 6 digits"))
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct PinCodeSetup {
     pin_code: String,
+}
+
+impl Dto for PinCodeSetup {
+    fn validate(v: &mut Validator) -> Self {
+        Self { pin_code: v.pin_code("pinCode") }
+    }
 }
 
 async fn setup_pin_code(
@@ -257,8 +272,6 @@ async fn setup_pin_code(
     auth: Auth<perm::PinCodeCreate>,
     Body(body): Body<PinCodeSetup>,
 ) -> ApiResult<StatusCode> {
-    validate_pin_format(&body.pin_code)?;
-
     let mut db = state.db();
     let mut user = User::get_by_id(&mut db, auth.user.id).await?;
     if user.pin_code.is_some() {
@@ -270,12 +283,28 @@ async fn setup_pin_code(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// `PinCodeResetDto`, also used to unlock sessions.
 struct PinCodeProof {
     pin_code: Option<String>,
     password: Option<String>,
-    new_pin_code: Option<String>,
+}
+
+impl Dto for PinCodeProof {
+    fn validate(v: &mut Validator) -> Self {
+        Self { pin_code: v.optional_pin_code("pinCode"), password: v.optional_string("password") }
+    }
+}
+
+struct PinCodeChange {
+    proof: PinCodeProof,
+    new_pin_code: String,
+}
+
+impl Dto for PinCodeChange {
+    fn validate(v: &mut Validator) -> Self {
+        let proof = PinCodeProof::validate(v);
+        Self { proof, new_pin_code: v.pin_code("newPinCode") }
+    }
 }
 
 fn verify_pin_proof(user: &User, proof: &PinCodeProof) -> ApiResult<()> {
@@ -303,16 +332,13 @@ fn verify_pin_proof(user: &User, proof: &PinCodeProof) -> ApiResult<()> {
 async fn change_pin_code(
     State(state): State<AppState>,
     auth: Auth<perm::PinCodeUpdate>,
-    Body(body): Body<PinCodeProof>,
+    Body(body): Body<PinCodeChange>,
 ) -> ApiResult<StatusCode> {
-    let new_pin_code = body.new_pin_code.as_deref().ok_or_else(|| ApiError::bad_request("newPinCode is required"))?;
-    validate_pin_format(new_pin_code)?;
-
     let mut db = state.db();
     let mut user = User::get_by_id(&mut db, auth.user.id).await?;
-    verify_pin_proof(&user, &body)?;
+    verify_pin_proof(&user, &body.proof)?;
 
-    let hashed = crypto::hash_secret(new_pin_code).map_err(ApiError::internal)?;
+    let hashed = crypto::hash_secret(&body.new_pin_code).map_err(ApiError::internal)?;
     toasty::update!(user { pin_code: Some(hashed) }).exec(&mut db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -350,7 +376,7 @@ async fn unlock_session(
 
     let mut db = state.db();
     let user = User::get_by_id(&mut db, auth.user.id).await?;
-    verify_pin_proof(&user, &PinCodeProof { pin_code: body.pin_code, password: None, new_pin_code: None })?;
+    verify_pin_proof(&user, &PinCodeProof { pin_code: body.pin_code, password: None })?;
 
     let expires = Timestamp::now() + SignedDuration::from_mins(15);
     toasty::update!(Session::filter_by_id(session_id) { pin_expires_at: Some(expires) }).exec(&mut db).await?;

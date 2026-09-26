@@ -30,6 +30,53 @@ const MEMORY_TYPES: [&str; 12] = [
     "person_throwback",
 ];
 
+/// the sync request types gallery accepts, advertised verbatim.
+const SYNC_REQUEST_TYPES: [&str; 43] = [
+    "AlbumsV1",
+    "AlbumsV2",
+    "AlbumUsersV1",
+    "AlbumToAssetsV1",
+    "AlbumAssetsV1",
+    "AlbumAssetsV2",
+    "AlbumAssetExifsV1",
+    "AssetsV1",
+    "AssetsV2",
+    "AssetExifsV1",
+    "AssetEditsV1",
+    "AssetMetadataV1",
+    "AssetOcrV1",
+    "AuthUsersV1",
+    "MemoriesV1",
+    "MemoryToAssetsV1",
+    "PartnersV1",
+    "PartnerAssetsV1",
+    "PartnerAssetsV2",
+    "PartnerAssetExifsV1",
+    "PartnerStacksV1",
+    "StacksV1",
+    "UsersV1",
+    "PeopleV1",
+    "AssetFacesV1",
+    "AssetFacesV2",
+    "UserMetadataV1",
+    "SharedSpacesV1",
+    "SharedSpaceMembersV1",
+    "SharedSpaceAssetsV1",
+    "SharedSpaceAssetExifsV1",
+    "SharedSpaceToAssetsV1",
+    "LibrariesV1",
+    "LibraryAssetsV1",
+    "LibraryAssetExifsV1",
+    "SharedSpaceLibrariesV1",
+    "SharedSpaceAlbumsV1",
+    "SharedSpaceAlbumLinksV1",
+    "SharedSpaceAlbumFoldersV1",
+    "SharedSpaceAlbumToAssetsV1",
+    "SharedSpaceAlbumAssetsV1",
+    "SharedSpaceAlbumAssetExifsV1",
+    "SharedSpaceAlbumHiddensV1",
+];
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ping", get(ping))
@@ -80,7 +127,7 @@ async fn features(State(state): State<AppState>) -> ApiResult<Json<Value>> {
       "email": config.notifications.smtp.enabled,
       "realtimeTranscoding": config.ffmpeg.realtime.enabled,
       "peopleStatistics": false,
-      "syncRequestTypes": [],
+      "syncRequestTypes": SYNC_REQUEST_TYPES.as_slice(),
     }))
 }
 
@@ -129,16 +176,46 @@ async fn config(State(state): State<AppState>) -> ApiResult<Json<ServerConfig>> 
     })
 }
 
-async fn about(_: Auth<perm::ServerAbout>) -> Json<Value> {
+/// gallery's build metadata comes from these variables, tool versions are left out
+/// since imora does not run node or the media tools gallery reports.
+const BUILD_METADATA: [(&str, &str); 13] = [
+    ("build", "IMMICH_BUILD"),
+    ("buildUrl", "IMMICH_BUILD_URL"),
+    ("buildImage", "IMMICH_BUILD_IMAGE"),
+    ("buildImageUrl", "IMMICH_BUILD_IMAGE_URL"),
+    ("repository", "IMMICH_REPOSITORY"),
+    ("repositoryUrl", "IMMICH_REPOSITORY_URL"),
+    ("sourceRef", "IMMICH_SOURCE_REF"),
+    ("sourceCommit", "IMMICH_SOURCE_COMMIT"),
+    ("sourceUrl", "IMMICH_SOURCE_URL"),
+    ("thirdPartySourceUrl", "IMMICH_THIRD_PARTY_SOURCE_URL"),
+    ("thirdPartyBugFeatureUrl", "IMMICH_THIRD_PARTY_BUG_FEATURE_URL"),
+    ("thirdPartyDocumentationUrl", "IMMICH_THIRD_PARTY_DOCUMENTATION_URL"),
+    ("thirdPartySupportUrl", "IMMICH_THIRD_PARTY_SUPPORT_URL"),
+];
+
+async fn about(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> ApiResult<Json<Value>> {
     let (major, minor, patch) = COMPAT_VERSION;
     let version = format!("v{major}.{minor}.{patch}");
 
-    Json(json!({
-      "version": version,
-      "versionUrl": format!("https://github.com/open-noodle/gallery/releases/tag/{version}"),
-      "licensed": false,
-      "build": env!("CARGO_PKG_VERSION"),
-      "sourceRef": "imora",
-      "sourceUrl": "https://github.com/Vexcited/imora",
-    }))
+    let metadata: serde_json::Map<String, Value> = BUILD_METADATA
+        .iter()
+        .filter_map(|(key, var)| std::env::var(var).ok().filter(|v| !v.is_empty()).map(|v| (key.to_string(), v.into())))
+        .collect();
+    let repository_url = metadata
+        .get("repositoryUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("https://github.com/immich-app/immich")
+        .to_string();
+
+    let mut db = state.db();
+    let licensed = SystemMetadata::filter_by_key("license").first().exec(&mut db).await?.is_some();
+
+    let mut about = json!({
+        "version": version,
+        "versionUrl": format!("{repository_url}/releases/tag/{version}"),
+        "licensed": licensed,
+    });
+    about.as_object_mut().expect("object").extend(metadata);
+    ok(about)
 }

@@ -8,8 +8,10 @@ use url::Url;
 pub struct Config {
     pub listen: SocketAddr,
     pub database_url: String,
+    pub media_location: PathBuf,
     pub web_root: Option<PathBuf>,
     pub allow_setup: bool,
+    pub helmet: Option<serde_json::Value>,
 }
 
 impl Config {
@@ -20,8 +22,10 @@ impl Config {
         Ok(Self {
             listen: format!("{host}:{port}").parse()?,
             database_url: database_url()?,
+            media_location: std::path::absolute(var("IMMICH_MEDIA_LOCATION").unwrap_or_else(|| "/data".into()))?,
             web_root: var("IMORA_WEB_ROOT").map(PathBuf::from),
             allow_setup: var("IMMICH_ALLOW_SETUP").is_none_or(|v| v != "false"),
+            helmet: helmet()?,
         })
     }
 }
@@ -47,4 +51,13 @@ fn database_url() -> anyhow::Result<String> {
     url.query_pairs_mut().append_pair("application_name", "imora").append_pair("sslmode", "disable");
 
     Ok(url.into())
+}
+
+/// `IMMICH_HELMET_FILE` is `true` for gallery's bundled options or a path to a json file.
+fn helmet() -> anyhow::Result<Option<serde_json::Value>> {
+    match var("IMMICH_HELMET_FILE").as_deref() {
+        None | Some("false") => Ok(None),
+        Some("true") => Ok(Some(serde_json::from_str(include_str!("../../deploy/helmet.json"))?)),
+        Some(path) => Ok(Some(serde_json::from_str(&std::fs::read_to_string(path)?)?)),
+    }
 }

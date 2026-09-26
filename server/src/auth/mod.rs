@@ -102,6 +102,7 @@ pub mod perm {
       ApiKeyDelete => Some("apiKey.delete");
       ApiKeyRotate => Some("apiKey.rotate");
       UserRead => Some("user.read");
+      UserProfileImageRead => Some("userProfileImage.read");
       ServerAbout => Some("server.about");
     }
 }
@@ -121,7 +122,7 @@ impl<R: Requirement> FromRequestParts<AppState> for Auth<R> {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let auth = authenticate(parts, state).await?;
+        let auth = authenticate(parts, state).await.map_err(ApiError::outside_route)?;
 
         if R::ADMIN && !auth.user.is_admin {
             tracing::warn!("denied access to admin only route: {}", parts.uri.path());
@@ -182,15 +183,13 @@ async fn authenticate(parts: &Parts, state: &AppState) -> ApiResult<AuthContext>
     let query_value = |key: &str| query.get(key).map(String::as_str).filter(|v| !v.is_empty());
     let cookies = CookieJar::from_headers(headers);
 
-    let has_shared_link = header_value(headers, header::SHARED_LINK_KEY)
-        .or_else(|| query_value(query::SHARED_LINK_KEY))
-        .or_else(|| header_value(headers, header::SHARED_LINK_SLUG))
-        .or_else(|| query_value(query::SHARED_LINK_SLUG))
-        .is_some();
+    if let Some(key) = header_value(headers, header::SHARED_LINK_KEY).or_else(|| query_value(query::SHARED_LINK_KEY)) {
+        return shared_link(state, SharedLinkLookup::Key(decode_share_key(key)), "Invalid share key").await;
+    }
 
-    if has_shared_link {
-        // shared links are not implemented yet, so no route accepts them.
-        return Err(ApiError::forbidden("Forbidden"));
+    if let Some(slug) = header_value(headers, header::SHARED_LINK_SLUG).or_else(|| query_value(query::SHARED_LINK_SLUG))
+    {
+        return shared_link(state, SharedLinkLookup::Slug(slug.to_string()), "Invalid share slug").await;
     }
 
     let session_token = header_value(headers, header::USER_TOKEN)
@@ -211,6 +210,81 @@ async fn authenticate(parts: &Parts, state: &AppState) -> ApiResult<AuthContext>
     }
 
     Err(ApiError::unauthorized("Authentication required"))
+}
+
+enum SharedLinkLookup {
+    Key(Vec<u8>),
+    Slug(String),
+}
+
+/// share keys are 100 hex characters or base64url, decoded as leniently as node does.
+fn decode_share_key(key: &str) -> Vec<u8> {
+    if key.len() == 100 {
+        return key
+            .as_bytes()
+            .chunks(2)
+            .map_while(|pair| std::str::from_utf8(pair).ok().and_then(|p| u8::from_str_radix(p, 16).ok()))
+            .collect();
+    }
+
+    let mut bytes = Vec::new();
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for c in key.chars().take_while(|c| *c != '=') {
+        let value = match c {
+            'A'..='Z' => c as u32 - 'A' as u32,
+            'a'..='z' => c as u32 - 'a' as u32 + 26,
+            '0'..='9' => c as u32 - '0' as u32 + 52,
+            '+' | '-' => 62,
+            '/' | '_' => 63,
+            _ => continue,
+        };
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    bytes
+}
+
+/// resolves a shared link, which no implemented route accepts yet.
+async fn shared_link(state: &AppState, lookup: SharedLinkLookup, invalid: &str) -> ApiResult<AuthContext> {
+    use toasty::stmt::Value;
+
+    let mut db = state.db();
+    let filter = match &lookup {
+        SharedLinkLookup::Key(_) => "s.key = $1",
+        SharedLinkLookup::Slug(_) => "s.slug = $1",
+    };
+    let sql = format!(
+        r#"select s."userId", s."expiresAt" is null or s."expiresAt" > now() from shared_link s
+        left join album a on a.id = s."albumId"
+        where {filter} and a."deletedAt" is null and (s.type = 'INDIVIDUAL' or a.id is not null) limit 1"#
+    );
+    let query = toasty::sql::query(sql);
+    let query = match lookup {
+        SharedLinkLookup::Key(key) => query.bind(key),
+        SharedLinkLookup::Slug(slug) => query.bind(slug),
+    };
+
+    let row = query.exec(&mut db).await?.into_iter().next();
+    let (user_id, active) = match row {
+        Some(Value::Record(row)) => match (&row[0], &row[1]) {
+            (Value::Uuid(user_id), Value::Bool(active)) => (*user_id, *active),
+            _ => return Err(ApiError::unauthorized(invalid)),
+        },
+        _ => return Err(ApiError::unauthorized(invalid)),
+    };
+
+    let user = User::filter_by_id(user_id).first().exec(&mut db).await?;
+    if user.is_none() || !active {
+        return Err(ApiError::unauthorized(invalid));
+    }
+
+    // no shared link route exists yet, so a valid link is always refused.
+    Err(ApiError::forbidden("Forbidden"))
 }
 
 async fn active_user(db: &mut toasty::Db, id: Uuid) -> ApiResult<Option<User>> {

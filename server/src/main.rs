@@ -3,6 +3,8 @@ mod config;
 mod db;
 mod dto;
 mod error;
+mod http;
+mod profile_image;
 mod routes;
 mod state;
 mod system_config;
@@ -37,7 +39,10 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("serving web app from {}", root.display());
         app = app.merge(web::router(root));
     }
-    let app = app.layer(TraceLayer::new_for_http()).with_state(state);
+    let app = app
+        .layer(axum::middleware::from_fn_with_state(state.clone(), http::middleware::conventions))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
 
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!("imora listening on http://{}", config.listen);
