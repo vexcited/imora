@@ -135,7 +135,7 @@ async fn search(db: &mut toasty::Db, search: Search) -> ApiResult<Vec<Value>> {
         .into_iter()
         .map(|mut row| {
             if let Some(map) = row.as_object_mut() {
-                map.remove("sort");
+                map.shift_remove("sort");
             }
             with_avatar_color(row)
         })

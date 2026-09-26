@@ -856,7 +856,7 @@ pub async fn map_markers(db: &mut toasty::Db, auth: &AuthContext, id: Uuid) -> A
     // the sort column is only there to order the aggregation.
     let mut markers: Vec<Map<String, Value>> = serde_json::from_str(&text)?;
     for marker in &mut markers {
-        marker.remove("sort");
+        marker.shift_remove("sort");
     }
     Ok(serde_json::to_string(&markers)?)
 }

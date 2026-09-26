@@ -134,7 +134,7 @@ fn asset_columns() -> String {
 /// swaps the postgres json dates of the asset row for their javascript form.
 fn use_iso_dates(asset: &mut Value) {
     for column in DATE_COLUMNS {
-        if let Some(value) = asset.as_object_mut().and_then(|a| a.remove(&format!("iso:{column}"))) {
+        if let Some(value) = asset.as_object_mut().and_then(|a| a.shift_remove(&format!("iso:{column}"))) {
             asset[column] = value;
         }
     }
@@ -237,7 +237,7 @@ pub async fn get(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, space: Optio
         map_asset(&asset, &MapOptions { viewer: Some(auth.user.id), with_stack: true, ..Default::default() });
 
     if auth.shared_link.is_some() {
-        data.as_object_mut().map(|d| d.remove("owner"));
+        data.as_object_mut().map(|d| d.shift_remove("owner"));
         data["people"] = json!([]);
     } else if let Some(space) = space.filter(|s| !s.is_empty()) {
         let space: Uuid = space
