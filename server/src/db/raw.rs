@@ -30,7 +30,7 @@ impl Sql {
         self
     }
 
-    async fn try_rows(self, db: &mut toasty::Db) -> Result<Vec<Vec<Value>>, toasty::Error> {
+    async fn try_rows(self, db: &mut dyn toasty::Executor) -> Result<Vec<Vec<Value>>, toasty::Error> {
         let mut query = toasty::sql::query(self.text);
         for param in self.params {
             query = query.bind(param);
@@ -46,17 +46,17 @@ impl Sql {
             .collect())
     }
 
-    async fn rows(self, db: &mut toasty::Db) -> ApiResult<Vec<Vec<Value>>> {
+    async fn rows(self, db: &mut dyn toasty::Executor) -> ApiResult<Vec<Vec<Value>>> {
         Ok(self.try_rows(db).await?)
     }
 
     /// runs the statement, handing database errors back as text, to tell constraint violations apart.
-    pub async fn try_execute(self, db: &mut toasty::Db) -> Result<usize, String> {
+    pub async fn try_execute(self, db: &mut dyn toasty::Executor) -> Result<usize, String> {
         self.try_rows(db).await.map(|rows| rows.len()).map_err(|error| format!("{error:?}"))
     }
 
     /// the first column of the first row, as text.
-    pub async fn text(self, db: &mut toasty::Db) -> ApiResult<Option<String>> {
+    pub async fn text(self, db: &mut dyn toasty::Executor) -> ApiResult<Option<String>> {
         Ok(self.rows(db).await?.into_iter().next().and_then(|row| match row.into_iter().next() {
             Some(Value::String(text)) => Some(text),
             _ => None,
@@ -64,7 +64,7 @@ impl Sql {
     }
 
     /// the first column of every row, as uuids.
-    pub async fn uuids_column(self, db: &mut toasty::Db) -> ApiResult<Vec<Uuid>> {
+    pub async fn uuids_column(self, db: &mut dyn toasty::Executor) -> ApiResult<Vec<Uuid>> {
         Ok(self
             .rows(db)
             .await?
@@ -77,12 +77,12 @@ impl Sql {
     }
 
     /// every row, as the text of each column.
-    pub async fn text_rows(self, db: &mut toasty::Db) -> ApiResult<Vec<Vec<Option<String>>>> {
+    pub async fn text_rows(self, db: &mut dyn toasty::Executor) -> ApiResult<Vec<Vec<Option<String>>>> {
         self.try_text_rows(db).await.map_err(crate::error::ApiError::internal)
     }
 
     /// [`Sql::text_rows`], handing database errors back as text.
-    pub async fn try_text_rows(self, db: &mut toasty::Db) -> Result<Vec<Vec<Option<String>>>, String> {
+    pub async fn try_text_rows(self, db: &mut dyn toasty::Executor) -> Result<Vec<Vec<Option<String>>>, String> {
         Ok(self
             .try_rows(db)
             .await

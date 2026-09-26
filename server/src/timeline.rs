@@ -148,6 +148,9 @@ struct Options {
     query: TimeBucketQuery,
     user_ids: Option<Vec<Uuid>>,
     person_ids: Vec<Uuid>,
+    identity_ids: Vec<Uuid>,
+    /// a person token the caller cannot reach empties the timeline instead of widening it.
+    force_empty: bool,
     tag_ids: Vec<Uuid>,
 }
 
@@ -284,17 +287,25 @@ async fn options(db: &mut toasty::Db, auth: &AuthContext, dto: TimeBucketQuery) 
     }
 
     let scoped = person_tokens.iter().any(|token| token.contains(':'));
+    let (mut person_ids, mut identity_ids, mut force_empty) = (Vec::new(), Vec::new(), false);
     if !person_tokens.is_empty() && (dto.with_shared_spaces == Some(true) || scoped) {
-        return Err(unsupported("person filters across shared spaces"));
-    }
-    let mut person_ids: Vec<Uuid> = Vec::new();
-    for id in person_tokens.iter().filter_map(|token| token.parse().ok()) {
-        if !person_ids.contains(&id) {
-            person_ids.push(id);
+        let resolved = crate::people::resolve_person_tokens(
+            db,
+            auth.user.id,
+            &person_tokens,
+            dto.with_shared_spaces == Some(true),
+        )
+        .await?;
+        (person_ids, identity_ids, force_empty) = (resolved.person_ids, resolved.identity_ids, resolved.inaccessible);
+    } else {
+        for id in person_tokens.iter().filter_map(|token| token.parse().ok()) {
+            if !person_ids.contains(&id) {
+                person_ids.push(id);
+            }
         }
     }
 
-    Ok(Options { query: dto, user_ids, person_ids, tag_ids })
+    Ok(Options { query: dto, user_ids, person_ids, identity_ids, force_empty, tag_ids })
 }
 
 fn escape_like(value: &str) -> String {
@@ -397,6 +408,9 @@ fn filters(sql: &mut Sql, options: &Options, viewer: Option<Uuid>) -> ApiResult<
     let mut joins = String::new();
     let mut conditions = Vec::new();
 
+    if options.force_empty {
+        conditions.push("false".to_string());
+    }
     if q.is_trashed == Some(true) {
         conditions.push(r#""asset"."status" != 'deleted'"#.to_string());
     }
@@ -467,6 +481,14 @@ fn filters(sql: &mut Sql, options: &Options, viewer: Option<Uuid>) -> ApiResult<
         joins.push_str(&format!(
             r#" inner join (select "assetId" from "asset_face" where "personGroupId" = any({ids}) and "deletedAt" is null and "isVisible" is true group by "assetId" having count(distinct "personGroupId") = {}) as "has_people" on "has_people"."assetId" = "asset"."id""#,
             options.person_ids.len()
+        ));
+    }
+
+    if !options.identity_ids.is_empty() {
+        let ids = sql.uuids(&options.identity_ids);
+        joins.push_str(&format!(
+            r#" inner join (select "asset_face"."assetId" from "asset_face" inner join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "face_identity_face"."identityId" = any({ids}) and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true group by "asset_face"."assetId" having count(distinct "face_identity_face"."identityId") = {}) as "has_face_identities" on "has_face_identities"."assetId" = "asset"."id""#,
+            options.identity_ids.len()
         ));
     }
 

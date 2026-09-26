@@ -33,6 +33,12 @@ pub enum Permission {
     TimelineDownload,
     ArchiveRead,
     SharedSpaceRead,
+    PersonRead,
+    PersonCreate,
+    PersonUpdate,
+    PersonDelete,
+    PersonMerge,
+    FaceDelete,
 }
 
 impl Permission {
@@ -58,6 +64,12 @@ impl Permission {
             Self::TimelineDownload => "timeline.download",
             Self::ArchiveRead => "archive.read",
             Self::SharedSpaceRead => "sharedSpace.read",
+            Self::PersonRead => "person.read",
+            Self::PersonCreate => "person.create",
+            Self::PersonUpdate => "person.update",
+            Self::PersonDelete => "person.delete",
+            Self::PersonMerge => "person.merge",
+            Self::FaceDelete => "face.delete",
         }
     }
 }
@@ -110,6 +122,16 @@ pub async fn check(
             let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
             asset_owner(db, user, ids, elevated).await?
         }
+        Permission::PersonRead => {
+            let mut granted = person_owner(db, user, ids).await?;
+            let rest: HashSet<Uuid> = ids.difference(&granted).copied().collect();
+            granted.extend(person_space(db, user, &rest, false).await?);
+            granted
+        }
+        Permission::PersonUpdate | Permission::PersonDelete | Permission::PersonMerge => {
+            person_owner(db, user, ids).await?
+        }
+        Permission::PersonCreate | Permission::FaceDelete => face_owner(db, user, ids).await?,
         Permission::StackRead => {
             let mut sql = Sql::default();
             let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
@@ -470,6 +492,93 @@ async fn partner_timeline(db: &mut toasty::Db, user: Uuid, ids: &[Uuid]) -> ApiR
     let (ids, user) = (sql.uuids(ids), sql.param(user));
     sql.push(&format!(
         r#"select "sharedById" from partner where "sharedById" = any({ids}) and "sharedWithId" = {user}::uuid"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
+/// `person.checkOwnerAccess`.
+pub async fn person_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    sql.push(&format!(
+        r#"select "person"."personGroupId" from "person" where "person"."personGroupId" = any({ids}) and "person"."ownerId" = {user}::uuid"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
+/// `person.checkSharedSpaceAccess`, or `checkSharedSpaceEditAccess` for owners and editors.
+pub async fn person_space(
+    db: &mut toasty::Db,
+    user: Uuid,
+    ids: &HashSet<Uuid>,
+    edit: bool,
+) -> ApiResult<HashSet<Uuid>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    let role = if edit { r#" and "shared_space_member"."role" in ('owner', 'editor')"# } else { "" };
+    sql.push(&format!(
+        r#"select "person"."personGroupId" from "person" where "person"."personGroupId" = any({ids}) and exists (
+          select from "asset_face"
+          inner join "asset" on "asset"."id" = "asset_face"."assetId" and "asset"."deletedAt" is null
+            and "asset"."visibility" in ('archive', 'timeline')
+          where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."deletedAt" is null
+            and "asset_face"."isVisible" is true
+            and (
+              exists (select 1 as "exists" from "shared_space_asset"
+                inner join "shared_space_member" on "shared_space_member"."spaceId" = "shared_space_asset"."spaceId"
+                where "shared_space_member"."userId" = {user}::uuid{role} and "shared_space_asset"."assetId" = "asset"."id")
+              or exists (select 1 as "exists" from "shared_space_library"
+                inner join "shared_space_member" on "shared_space_member"."spaceId" = "shared_space_library"."spaceId"
+                where "shared_space_member"."userId" = {user}::uuid{role} and "shared_space_library"."libraryId" = "asset"."libraryId")
+              or (
+                exists (select 1 as "exists" from "shared_space_album"
+                  inner join "album_asset" on "album_asset"."albumId" = "shared_space_album"."albumId"
+                  inner join "album" on "album"."id" = "shared_space_album"."albumId" and "album"."deletedAt" is null
+                  inner join "shared_space_member" on "shared_space_member"."spaceId" = "shared_space_album"."spaceId"
+                  where "shared_space_member"."userId" = {user}::uuid{role} and "album_asset"."assetId" = "asset"."id")
+                or exists (select 1 as "exists" from "shared_space_album"
+                  inner join "album_space_asset" on "album_space_asset"."albumId" = "shared_space_album"."albumId"
+                    and "album_space_asset"."spaceId" = "shared_space_album"."spaceId"
+                  inner join "album" on "album"."id" = "shared_space_album"."albumId" and "album"."deletedAt" is null
+                  inner join "shared_space_member" on "shared_space_member"."spaceId" = "shared_space_album"."spaceId"
+                  where "shared_space_member"."userId" = {user}::uuid{role} and "album_space_asset"."assetId" = "asset"."id")
+              )
+            )
+        )"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
+/// `person.checkUnlockedThumbnailAccess`: the representative face is not in the locked folder.
+pub async fn person_unlocked_thumbnail(db: &mut toasty::Db, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut sql = Sql::default();
+    let ids = sql.uuids(&list(ids));
+    sql.push(&format!(
+        r#"select "person"."personGroupId" from "person"
+        left join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+        left join "asset" on "asset"."id" = "asset_face"."assetId"
+        where "person"."personGroupId" = any({ids}) and ("asset"."visibility" is null or "asset"."visibility" != 'locked')"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
+/// `person.checkFaceOwnerAccess`: faces on the user's own live assets.
+async fn face_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    sql.push(&format!(
+        r#"select "asset_face"."id" from "asset_face"
+        left join "asset" on "asset"."id" = "asset_face"."assetId" and "asset"."deletedAt" is null
+        where "asset_face"."id" = any({ids}) and "asset"."ownerId" = {user}::uuid"#
     ));
     Ok(sql.uuids_column(db).await?.into_iter().collect())
 }

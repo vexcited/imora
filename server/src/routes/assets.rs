@@ -190,14 +190,14 @@ fn search_without_size(query: Option<&str>, size: Option<&str>) -> String {
     serializer.finish()
 }
 
-struct Thumbnail {
-    original_path: String,
-    original_file_name: String,
-    path: Option<String>,
+pub struct Thumbnail {
+    pub original_path: String,
+    pub original_file_name: String,
+    pub path: Option<String>,
 }
 
 /// `getForThumbnail`: the requested file, a thumbnail falling back to the preview.
-async fn find_thumbnail(db: &mut toasty::Db, id: Uuid, size: &str, edited: bool) -> ApiResult<Thumbnail> {
+pub async fn find_thumbnail(db: &mut toasty::Db, id: Uuid, size: &str, edited: bool) -> ApiResult<Thumbnail> {
     let types: &[&str] = if size == "thumbnail" { &["thumbnail", "preview"] } else { &[size] };
     let mut sql = Sql::default();
     let list = types.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ");

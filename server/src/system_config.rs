@@ -52,7 +52,7 @@ fn defaults() -> Value {
         "enabled": true,
         "clip": { "enabled": true, "maxDistance": 0 },
         "duplicateDetection": { "enabled": true },
-        "facialRecognition": { "enabled": true, "minFaces": 3 },
+        "facialRecognition": { "enabled": true, "maxDistance": 0.5, "minFaces": 3, "suggestions": { "enabled": true, "maxDistance": 0.7 } },
         "ocr": { "enabled": true }
       }
     })
@@ -204,7 +204,23 @@ pub struct ClipConfig {
 #[serde(rename_all = "camelCase")]
 pub struct FacialRecognitionConfig {
     pub enabled: bool,
+    pub max_distance: f64,
     pub min_faces: u32,
+    pub suggestions: SuggestionsConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestionsConfig {
+    pub enabled: bool,
+    pub max_distance: f64,
+}
+
+impl FacialRecognitionConfig {
+    /// `isFaceSuggestionEnabled`, which reads the recognition toggle but not the machine learning one.
+    pub fn suggestions_enabled(&self) -> bool {
+        self.enabled && self.suggestions.enabled && self.suggestions.max_distance > self.max_distance
+    }
 }
 
 impl MachineLearningConfig {

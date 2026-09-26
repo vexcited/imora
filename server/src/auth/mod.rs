@@ -155,6 +155,16 @@ pub mod perm {
       AssetDelete => Some("asset.delete");
       StackRead => Some("stack.read");
       PersonRead => Some("person.read");
+      PersonCreate => Some("person.create");
+      PersonUpdate => Some("person.update");
+      PersonDelete => Some("person.delete");
+      PersonMerge => Some("person.merge");
+      PersonReassign => Some("person.reassign");
+      PersonStatistics => Some("person.statistics");
+      FaceCreate => Some("face.create");
+      FaceRead => Some("face.read");
+      FaceUpdate => Some("face.update");
+      FaceDelete => Some("face.delete");
       SharedLinkRead => Some("sharedLink.read");
       SharedLinkCreate => Some("sharedLink.create");
       SharedLinkUpdate => Some("sharedLink.update");

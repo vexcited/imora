@@ -12,6 +12,7 @@ mod error;
 mod http;
 mod media;
 mod notifications;
+mod people;
 mod profile_image;
 mod routes;
 mod shared_links;

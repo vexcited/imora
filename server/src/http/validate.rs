@@ -748,6 +748,30 @@ impl Validator<'_> {
         self.int_value(key, value, None, None)
     }
 
+    /// `z.int()`, required.
+    pub fn int(&mut self, key: &str) -> i64 {
+        match self.field(key) {
+            Some(value) => self.int_value(key, value, None, None).unwrap_or_default(),
+            None => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("number", path, None));
+                0
+            }
+        }
+    }
+
+    /// `z.boolean()`, required.
+    pub fn bool(&mut self, key: &str) -> bool {
+        match self.field(key) {
+            Some(Value::Bool(value)) => *value,
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("boolean", path, other));
+                false
+            }
+        }
+    }
+
     /// `z.int().min(min).max(max).nullish()`, the outer option is presence.
     pub fn optional_nullable_int_range(&mut self, key: &str, min: i64, max: i64) -> Option<Option<i64>> {
         match self.field(key)? {
@@ -801,6 +825,49 @@ impl Validator<'_> {
         }
     }
 
+    /// gallery's `hexColor.nullable().optional()`, a hex color given a leading `#`.
+    pub fn optional_hex_color(&mut self, key: &str) -> Option<Option<String>> {
+        const PATTERN: &str = "/^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/";
+        static HEX: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new("^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$").unwrap());
+        match self.field(key)? {
+            Value::Null => Some(None),
+            Value::String(value) if HEX.is_match(value) => {
+                Some(Some(if value.starts_with('#') { value.clone() } else { format!("#{value}") }))
+            }
+            Value::String(_) => {
+                let message = format!("Invalid string: must match pattern {PATTERN}");
+                let path = self.path(key);
+                self.issues.push(invalid_format("regex", PATTERN, path, message));
+                None
+            }
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("string", path, Some(other)));
+                None
+            }
+        }
+    }
+
+    /// the person `birthDate`: any string or null, refined to not be in the future the way
+    /// `new Date(value) <= new Date()` reads it, so an unparsable date fails the refinement too.
+    pub fn optional_birth_date(&mut self, key: &str) -> Option<Option<String>> {
+        let value = match self.field(key)? {
+            Value::Null => return Some(None),
+            Value::String(value) => value.clone(),
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("string", path, Some(other)));
+                return None;
+            }
+        };
+        if !value.is_empty() && !js_date_not_future(&value) {
+            let path = self.path(key);
+            self.issues.push(custom(path, "Birth date cannot be in the future"));
+        }
+        Some(Some(value))
+    }
+
     /// gallery's `isoDatetimeToDate`, an iso datetime with an offset.
     pub fn optional_iso_datetime(&mut self, key: &str) -> Option<String> {
         let value = self.field(key)?;
@@ -843,6 +910,43 @@ impl Validator<'_> {
     }
 
     /// `z.array(z.object(...))` with an optional minimum length.
+    /// a nested object schema, validated with paths below `key`.
+    pub fn object<T>(&mut self, key: &str, item: impl FnOnce(&mut Validator) -> T) -> Option<T> {
+        let prefix = match self.path(key) {
+            Value::Array(segments) => segments,
+            _ => unreachable!(),
+        };
+        match self.field(key) {
+            Some(Value::Object(map)) => {
+                let mut nested = Validator { map, issues: Vec::new(), prefix };
+                let result = item(&mut nested);
+                self.issues.extend(nested.issues);
+                Some(result)
+            }
+            other => {
+                self.issues.push(invalid_type("object", Value::Array(prefix), other));
+                None
+            }
+        }
+    }
+
+    /// `z.array(...).max(max)`, checked once the items were read.
+    pub fn refine_max_items(&mut self, key: &str, max: usize) {
+        if let Some(Value::Array(items)) = self.field(key)
+            && items.len() > max
+        {
+            let path = self.path(key);
+            self.issues.push(json!({
+                "origin": "array",
+                "code": "too_big",
+                "maximum": max,
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected array to have <={max} items"),
+            }));
+        }
+    }
+
     pub fn object_list<T>(
         &mut self,
         key: &str,
@@ -961,4 +1065,22 @@ mod tests {
         let error = uuid_param("nope").unwrap_err();
         assert_eq!(error.errors.unwrap()[0]["message"], "Invalid UUID");
     }
+}
+
+/// whether javascript's `new Date(value)` is a valid date no later than now, for the date only and
+/// date time forms `Date.parse` guarantees.
+fn js_date_not_future(value: &str) -> bool {
+    static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$").unwrap());
+    let now = jiff::Timestamp::now();
+    if let Some(captures) = DATE.captures(value) {
+        let number = |i: usize, default: i16| captures.get(i).map_or(Some(default), |m| m.as_str().parse().ok());
+        let (Some(year), Some(month), Some(day)) = (number(1, 1), number(2, 1), number(3, 1)) else {
+            return false;
+        };
+        // date only forms are utc midnight.
+        return jiff::civil::Date::new(year, month as i8, day as i8)
+            .and_then(|date| date.to_zoned(jiff::tz::TimeZone::UTC))
+            .is_ok_and(|date| date.timestamp() <= now);
+    }
+    value.parse::<jiff::Timestamp>().is_ok_and(|t| t <= now)
 }

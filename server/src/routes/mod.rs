@@ -1,11 +1,13 @@
 mod activities;
 mod albums;
 mod api_keys;
-mod assets;
+pub(crate) mod assets;
 mod auth;
 mod download;
+mod faces;
 mod oauth;
 mod people;
+mod search;
 mod server;
 mod sessions;
 mod shared_links;
@@ -38,6 +40,8 @@ pub fn api() -> Router<AppState> {
         .nest("/trash", trash::router())
         .nest("/stacks", stacks::router())
         .nest("/people", people::router())
+        .nest("/faces", faces::router())
+        .nest("/search", search::router())
         // a panic in a handler is an unexpected error, answered like gallery's `Failed to <handler>`.
         .route_layer(tower_http::catch_panic::CatchPanicLayer::custom(|_| {
             axum::response::IntoResponse::into_response(crate::error::ApiError::internal("handler panicked"))
@@ -125,6 +129,35 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("POST", "/trash/restore/assets") => "restoreAssets",
         ("GET", "/stacks/{id}") => "getStack",
         ("GET", "/people/{id}/thumbnail") => "getPersonThumbnail",
+        ("GET", "/people") => "getAllPeople",
+        ("POST", "/people") => "createPerson",
+        ("PUT", "/people") => "updatePeople",
+        ("DELETE", "/people") => "deletePeople",
+        ("POST", "/people/same-person") => "mergeScopedPeople",
+        ("POST", "/people/detach-profile") => "detachScopedPerson",
+        ("GET", "/people/statistics") => "getPeopleStatistics",
+        ("GET", "/people/face-statistics") => "getPeopleFaceStatistics",
+        ("POST", "/people/merge") => "mergePeople",
+        ("GET", "/people/{id}") => "getPerson",
+        ("PUT", "/people/{id}") => "updatePerson",
+        ("PATCH", "/people/{id}") => "updatePersonV3",
+        ("DELETE", "/people/{id}") => "deletePerson",
+        ("GET", "/people/{id}/faces") => "getPersonFaces",
+        ("GET", "/people/{id}/faces/{faceId}/thumbnail") => "getPersonFaceThumbnail",
+        ("PUT", "/people/{id}/representative-face") => "updateRepresentativeFace",
+        ("GET", "/people/{id}/statistics") => "getPersonStatistics",
+        ("PUT", "/people/{id}/reassign") => "reassignFaces",
+        ("POST", "/people/{id}/merge") => "mergePersonLegacy",
+        ("GET", "/people/{id}/face-suggestions") => "getPersonFaceSuggestions",
+        ("POST", "/people/{id}/face-suggestions/{assetFaceId}/confirm") => "confirmPersonFaceSuggestion",
+        ("POST", "/people/{id}/face-suggestions/{assetFaceId}/reject") => "rejectPersonFaceSuggestion",
+        ("POST", "/people/{id}/face-suggestions/{assetFaceId}/ignore") => "ignorePersonFaceSuggestion",
+        ("POST", "/people/{id}/face-suggestions/{assetFaceId}/dismiss") => "dismissPersonFaceSuggestion",
+        ("POST", "/faces") => "createFace",
+        ("GET", "/faces") => "getFaces",
+        ("PUT", "/faces/{id}") => "reassignFacesById",
+        ("DELETE", "/faces/{id}") => "deleteFace",
+        ("GET", "/search/person") => "searchPerson",
         ("GET", "/shared-links") => "getAllSharedLinks",
         ("POST", "/shared-links") => "createSharedLink",
         ("POST", "/shared-links/login") => "sharedLinkLogin",

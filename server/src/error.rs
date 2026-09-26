@@ -19,12 +19,14 @@ pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
     pub errors: Option<serde_json::Value>,
+    /// an object `HttpException` body, sent as it is.
+    pub body: Option<Box<serde_json::Value>>,
     in_route: bool,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into(), errors: None, in_route: false }
+        Self { status, message: message.into(), errors: None, body: None, in_route: false }
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -57,6 +59,12 @@ impl ApiError {
         Self { in_route: true, ..Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error") }
     }
 
+    /// an http error thrown with an object, like `new BadRequestException({ code, message })`.
+    pub fn with_body(status: StatusCode, body: serde_json::Value) -> Self {
+        let message = body["message"].as_str().unwrap_or_default().to_string();
+        Self { body: Some(Box::new(body)), ..Self::new(status, message) }
+    }
+
     /// an http error with status 500 and an explicit message.
     pub fn server_error(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
@@ -71,9 +79,10 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = match self.errors {
-            Some(errors) => json!({ "message": self.message, "errors": errors }),
-            None => json!({ "message": self.message }),
+        let body = match (self.body, self.errors) {
+            (Some(body), _) => *body,
+            (None, Some(errors)) => json!({ "message": self.message, "errors": errors }),
+            (None, None) => json!({ "message": self.message }),
         };
 
         let mut response = (self.status, Json(body)).into_response();
