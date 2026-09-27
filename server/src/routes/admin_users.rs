@@ -21,6 +21,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}", get(get_one).put(update).patch(update).delete(delete))
         .route("/{id}/sessions", get(sessions))
         .route("/{id}/statistics", get(statistics))
+        .route("/{id}/calendar-heatmap", get(calendar_heatmap))
         .route("/{id}/preferences", get(get_preferences).put(update_preferences).patch(update_preferences))
         .route("/{id}/restore", post(restore))
 }
@@ -103,4 +104,15 @@ async fn update_preferences(
     let mut db = state.db();
     require_user(&mut db, id, false).await?;
     Ok(Json(preferences::update(&mut db, id, dto).await?))
+}
+
+async fn calendar_heatmap(
+    State(state): State<AppState>,
+    _: Auth<perm::AdminUserRead>,
+    Id(id): Id,
+    Query(query): Query<crate::server_stats::CalendarHeatmap>,
+) -> ApiResult<Json<Value>> {
+    let mut db = state.db();
+    require_user(&mut db, id, false).await?;
+    Ok(Json(crate::server_stats::calendar_heatmap(&mut db, id, query).await?))
 }

@@ -25,6 +25,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(search))
         .route("/me", get(me).put(update_me).patch(update_me))
+        .route("/me/calendar-heatmap", get(my_calendar_heatmap))
         .route("/me/preferences", get(my_preferences).put(update_my_preferences).patch(update_my_preferences))
         .route("/{id}/profile-image", get(profile_image))
 }
@@ -89,4 +90,12 @@ async fn profile_image(
     let options =
         SendFile { content_type: None, cache_control: "public, max-age=0", file_name: None, disposition: "inline" };
     send_file(&path, request, options).await
+}
+
+async fn my_calendar_heatmap(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserRead>,
+    crate::http::Query(query): crate::http::Query<crate::server_stats::CalendarHeatmap>,
+) -> ApiResult<Json<serde_json::Value>> {
+    Ok(Json(crate::server_stats::calendar_heatmap(&mut state.db(), auth.user.id, query).await?))
 }

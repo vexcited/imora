@@ -69,6 +69,16 @@ pub fn router() -> Router<AppState> {
         .route("/features", get(features))
         .route("/config", get(config))
         .route("/about", get(about))
+        .route("/statistics", get(statistics))
+        .route("/storage", get(storage))
+}
+
+async fn statistics(State(state): State<AppState>, _: Auth<perm::ServerStatistics>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::server_stats::statistics(&mut state.db()).await?))
+}
+
+async fn storage(State(state): State<AppState>, _: Auth<perm::ServerStorage>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::server_stats::storage(&state.config.media_location.join("library"))?))
 }
 
 async fn ping() -> Json<Value> {
