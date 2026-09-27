@@ -1,6 +1,6 @@
 // the account endpoints behind user settings: profile, preferences, security and api keys.
 
-import { api, type User } from "../api";
+import { api, ApiError, type User } from "../api";
 
 export const AVATAR_COLORS = [
   "primary",
@@ -83,7 +83,22 @@ export const account = {
   changePin: (proof: { pinCode?: string; password?: string }, newPinCode: string) =>
     api<void>("PUT", "/auth/pin-code", { ...proof, newPinCode }),
   resetPin: (proof: { pinCode?: string; password?: string }) => api<void>("DELETE", "/auth/pin-code", proof),
+  uploadPicture: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const response = await fetch("/api/users/profile-image", {
+      method: "POST",
+      credentials: "same-origin",
+      body: form,
+    });
+    const data = await response.json().catch(() => undefined);
+    if (!response.ok) throw new ApiError(response.status, data?.message ?? response.statusText);
+  },
+  removePicture: () => api<void>("DELETE", "/users/profile-image"),
 };
+
+/** the extensions gallery accepts for profile pictures. */
+export const PROFILE_EXTENSIONS = [".avif", ".jpeg", ".jpg", ".png", ".webp", ".dng", ".heic", ".heif", ".svg"];
 
 export const apiKeys = {
   list: () => api<ApiKey[]>("GET", "/api-keys"),

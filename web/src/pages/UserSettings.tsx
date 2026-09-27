@@ -1,6 +1,7 @@
 import { Title } from "@solidjs/meta";
 import { revalidate, useNavigate, useParams } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show, untrack } from "solid-js";
+import IconCamera from "~icons/tabler/camera";
 import IconCheck from "~icons/tabler/check";
 import IconCopy from "~icons/tabler/copy";
 import IconDeviceDesktop from "~icons/tabler/device-desktop";
@@ -27,7 +28,9 @@ import {
   formatSize,
   MEMORY_TYPES,
   type PreferencesUpdate,
+  PROFILE_EXTENSIONS,
 } from "../settings/api";
+import { pickFiles } from "../upload/uploads";
 
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
 
@@ -108,6 +111,18 @@ function AccountSection(props: { user: User }) {
     setBusy(false);
   };
 
+  const changePicture = async () => {
+    const [file] = await pickFiles({ multiple: false, accept: PROFILE_EXTENSIONS });
+    if (!file) return;
+    await attempt(() => account.uploadPicture(file), "Profile picture updated");
+    revalidate(getMe.key);
+  };
+
+  const removePicture = async () => {
+    await attempt(() => account.removePicture(), "Profile picture removed");
+    revalidate(getMe.key);
+  };
+
   const setColor = async (avatarColor: (typeof AVATAR_COLORS)[number]) => {
     await attempt(() => account.update({ avatarColor }));
     revalidate(getMe.key);
@@ -146,7 +161,19 @@ function AccountSection(props: { user: User }) {
   return (
     <>
       <section class="surface flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
-        <Avatar user={props.user} size={72} />
+        <div class="flex flex-col items-start gap-2 sm:items-center">
+          <button class="group relative rounded-full" aria-label="Change profile picture" onClick={changePicture}>
+            <Avatar user={props.user} size={72} />
+            <span class="absolute inset-0 grid place-items-center rounded-full bg-black/45 text-white opacity-0 transition group-hover:opacity-100">
+              <IconCamera class="size-6" />
+            </span>
+          </button>
+          <Show when={props.user.profileImagePath}>
+            <button class="text-xs muted transition hover:text-danger" onClick={removePicture}>
+              Remove photo
+            </button>
+          </Show>
+        </div>
         <div class="min-w-0 flex-1">
           <p class="display flex items-center gap-2 text-2xl">
             {props.user.name}
