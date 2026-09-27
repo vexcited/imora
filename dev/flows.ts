@@ -118,12 +118,14 @@ class Run {
     readonly other: Who,
   ) {}
 
+  listeners: Listener[] = [];
+
   record(label: string, value: unknown) {
     this.entries.push({ label: this.normalizer.text(label), value: this.normalizer.value(value) });
   }
 }
 
-const HEADERS = ["content-type", "location", "cache-control", "content-disposition", "etag", "content-range"];
+const HEADERS = ["content-type", "location", "cache-control", "content-disposition", "etag", "content-range", "vary", "content-encoding"];
 
 // the entries of a zip from its central directory, archive bytes carry timestamps.
 function zipEntries(bytes: Uint8Array) {
@@ -214,7 +216,10 @@ class Client {
         ? // random search picks with `random()`, only how many came back compares.
           /^\/search\/random/.test(path) && Array.isArray(data)
           ? `<${data.length} random assets>`
-          : data
+          : // random memory order, the same memories compare as a set.
+            /^\/memories\?.*order=random/.test(path) && Array.isArray(data)
+            ? [...data].sort((a, b) => (a.id < b.id ? -1 : 1))
+            : data
         : bytes[0] === 0x50 && bytes[1] === 0x4b
           ? zipEntries(bytes)
           : // face crops are encoded on request, libvips and imora do not produce the same bytes.
@@ -241,6 +246,60 @@ class Client {
   put = (path: string, body: unknown = {}, extra?: Record<string, string>) => this.call("PUT", path, body, extra);
   patch = (path: string, body: unknown = {}) => this.call("PATCH", path, body);
   delete = (path: string, body?: unknown) => this.call("DELETE", path, body);
+}
+
+// a raw websocket on one server, with a client's credentials, recording the socket.io frames it
+// gets. both servers sit in one redis cluster, so each sees events sent by either.
+class Listener {
+  frames: unknown[] = [];
+  closed = "";
+  ws: WebSocket;
+
+  constructor(
+    readonly run: Run,
+    readonly role: "self" | "other",
+    headers: Record<string, string>,
+  ) {
+    const url = `${servers[run[role]].replace(/^http/, "ws")}/api/socket.io/?EIO=4&transport=websocket`;
+    this.ws = new WebSocket(url, { headers } as never);
+    this.ws.onmessage = (event) => {
+      const text = String(event.data).replace(/"sid":"[A-Za-z0-9_-]{20}"/g, '"sid":"<sid>"');
+      if (text === "2") return this.ws.send("3");
+      const match = /^(\d+)(.*)$/s.exec(text);
+      let data: unknown = match?.[2];
+      try {
+        data = JSON.parse(match![2]);
+      } catch {}
+      this.frames.push(match?.[2] ? [match[1], data] : [text]);
+    };
+    this.ws.onclose = (event) => (this.closed = `closed ${event.code}`);
+    run.listeners.push(this);
+  }
+
+  send(text: string) {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(text);
+  }
+
+  opened() {
+    return new Promise<void>((resolve) => {
+      if (this.ws.readyState === WebSocket.OPEN) return resolve();
+      this.ws.addEventListener("open", () => resolve(), { once: true });
+      this.ws.addEventListener("close", () => resolve(), { once: true });
+    });
+  }
+
+  // waits until no frame arrived for a moment, then records and clears what came in.
+  async take(label: string, max = 3000) {
+    const start = Date.now();
+    let seen = -1;
+    let quiet = 0;
+    while (Date.now() - start < max && quiet < 4) {
+      quiet = this.frames.length === seen ? quiet + 1 : 0;
+      seen = this.frames.length;
+      await Bun.sleep(150);
+    }
+    this.run.record(`${this.role} socket ${label}`, { frames: this.frames.splice(0), closed: this.closed });
+  }
 }
 
 // fixtures. the first run bootstraps the database through gallery and saves
@@ -423,6 +482,8 @@ type Ctx = {
   config: (patch: (config: any) => void) => Promise<void>;
   db: (label: string, query: Promise<unknown>) => Promise<void>;
   expect: (label: string, condition: unknown, detail?: unknown) => void;
+  // a connected socket on `role` with the client's credentials, its connect frames recorded.
+  listen: (client: Client | Record<string, string>, role?: "self" | "other", label?: string) => Promise<Listener>;
   ids: Record<string, string>;
 };
 
@@ -2054,6 +2115,466 @@ flow("search suggestions", async ({ login, ids }) => {
   await user.get("/search/suggestions/tags");
 });
 
+// memories. gallery's nightly job wrote the fixtures, the flows read and edit them.
+
+const memoryRows = () =>
+  sql`select m.id, m."ownerId", m.type, m.data, m."isSaved", m."memoryAt", m."seenAt", m."showAt", m."hideAt", m."deletedAt",
+        m."createdAt" = m."updatedAt" as untouched,
+        coalesce((select array_agg(ma."assetId" order by ma."assetId") from memory_asset ma where ma."memoriesId" = m.id), '{}') as assets
+      from memory m order by m."memoryAt", m.id`;
+const memoryIds = async (where = sql`true`) =>
+  (await sql`select id from memory where ${where} order by "memoryAt", id`).map((row: { id: string }) => row.id);
+
+flow("memories read", async ({ login, ids, client, config }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const today = new Date().toISOString().slice(0, 10);
+  const lastWeek = new Date(Date.now() - 9 * 86_400_000).toISOString().slice(0, 10);
+  for (const query of [
+    "", "?order=desc&isUpcoming=false", "?order=asc", "?order=random", "?isUpcoming=true", "?isUpcoming=false&isSaved=true",
+    "?isSaved=false", "?isTrashed=true", "?type=rule", "?type=on_this_day&order=asc", `?for=${today}`, `?for=${lastWeek}`,
+    `?for=${today}&isUpcoming=true`, "?size=2", "?size=2&page=2", "?size=3&page=99", "?page=2", "?size=1&order=asc",
+    "?for=2024-13-01&size=0&page=1.5&order=x&type=y&id=nope&isSaved=yes", "?for=2024-01-01T00:00:00Z&size=", "?size=99999999999999999",
+    "?isUpcoming=1&isTrashed=TRUE", "?for=2024-02-29", "?for=2023-02-29",
+  ]) {
+    await admin.get(`/memories${query}`);
+    if (!query.includes("random")) await other.get(`/memories/statistics${query}`);
+  }
+  const [first, second] = await memoryIds(sql`"ownerId" = ${ids.admin} and "deletedAt" is null`);
+  const [trashed] = await memoryIds(sql`"deletedAt" is not null`);
+  const [theirs] = await memoryIds(sql`"ownerId" = ${ids.user}`);
+  for (const id of [first, second, trashed, theirs, ids.admin, "nope"]) {
+    await admin.get(`/memories/${id}`);
+    await other.get(`/memories?id=${id}`);
+  }
+  // the other user reads their own, and the admin's through the partner share.
+  const user = await login(users.user, "password", "other");
+  await user.get("/memories");
+  await user.get("/memories/statistics");
+  await user.get(`/memories/${theirs}`);
+  await user.get(`/memories/${first}`);
+  // type switches: the admin turns one off, the user turns another off.
+  await config((c) => (c.memories = { ...c.memories, types: { recent_trip: false }, birthday: false }));
+  await admin.get("/memories");
+  await sql`insert into user_metadata ("userId", key, value) values (${ids.admin}, 'preferences', ${{ memories: { types: { on_this_day: false } } }})
+    on conflict ("userId", key) do update set value = excluded.value`;
+  await admin.get("/memories?order=asc");
+  await other.get("/memories/statistics");
+  const { data } = await admin.post("/api-keys", { name: "viewer", permissions: ["memory.read"] });
+  const viewer = client().apiKey(data.secret);
+  await viewer.get("/memories?size=1");
+  await viewer.swap().get("/memories/statistics");
+  await viewer.get(`/memories/${first}`);
+});
+
+flow("memories write", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'timeline' and "deletedAt" is null order by "localDateTime", id limit 4`);
+  const [theirs] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and "deletedAt" is null order by id limit 1`);
+  const [locked] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'locked' and "deletedAt" is null order by id limit 1`);
+  for (const body of [
+    {}, { type: "on_this_day", data: {}, memoryAt: "2024-01-01T00:00:00Z" }, { type: "on_this_day", data: { year: 99 }, memoryAt: "2024-01-01T00:00:00Z" },
+    { type: "on_this_day", data: [1], memoryAt: "2024", assetIds: ["x"], isSaved: 1, seenAt: null }, { type: "rule", data: null, memoryAt: 5 },
+    { type: "on_this_day", data: { year: 2000 }, memoryAt: "2024" }, { type: "nope", data: {}, memoryAt: "2024-01-01T00:00:00Z" },
+  ]) {
+    await admin.post("/memories", body);
+  }
+  const created = await admin.post("/memories", {
+    type: "on_this_day",
+    data: { year: 2023, extra: { nested: [1, 2.5, "x"] } },
+    memoryAt: "2023-09-27T12:34:56.789123+02:00",
+    assetIds: [mine[1], mine[0], mine[1], theirs, locked, ids.admin],
+    showAt: "2026-01-01T00:00:00Z",
+    hideAt: "2030-01-01T00:00:00Z",
+  });
+  const rule = await other.post("/memories", {
+    type: "rule",
+    data: { ruleId: "recent_trip", title: "Custom title", subtitle: 3, context: { placeLabel: "Paris" } },
+    memoryAt: "2026-09-01T00:00:00.000Z",
+    isSaved: true,
+    seenAt: "2026-09-02T10:00:00Z",
+  });
+  const empty = await admin.post("/memories", { type: "rule", data: {}, memoryAt: "2026-08-31T00:00:00Z", assetIds: [] });
+  const id = created.data?.id ?? ids.admin;
+  const ruleId = rule.data?.id ?? ids.admin;
+  await admin.get(`/memories/${id}`);
+  await other.get(`/memories/${ruleId}`);
+  await admin.get(`/memories/${empty.data?.id ?? ids.admin}`);
+
+  for (const body of [{}, { isSaved: "x", foo: 1 }, { seenAt: null }, { isSaved: true }, { seenAt: "2026-09-26T08:00:00.5Z" },
+    { memoryAt: "2020-02-29T23:59:59+01:00", isSaved: false }]) {
+    await admin.put(`/memories/${id}`, body);
+  }
+  await other.patch(`/memories/${ruleId}`, { isSaved: false });
+  await admin.put(`/memories/${ids.admin}`, { isSaved: true });
+
+  await admin.put(`/memories/${id}/assets`, { ids: [mine[2], mine[0], theirs, locked, mine[2]] });
+  await other.put(`/memories/${id}/assets`, { ids: [] });
+  await admin.put(`/memories/${id}/assets`, { ids: ["x"] });
+  await admin.delete(`/memories/${id}/assets`, { ids: [mine[0], mine[3], theirs] });
+  await other.delete(`/memories/${id}/assets`, { ids: [mine[3]] });
+  await admin.put(`/memories/${ids.admin}/assets`, { ids: [mine[0]] });
+
+  // someone else's memory: reading goes through, editing does not.
+  const user = await login(users.user, "password", "other");
+  await user.put(`/memories/${id}`, { isSaved: true });
+  await user.put(`/memories/${id}/assets`, { ids: [theirs] });
+  await user.delete(`/memories/${id}/assets`, { ids: [mine[1]] });
+  await user.delete(`/memories/${id}`);
+  await db("memories after edits", memoryRows());
+
+  await admin.delete(`/memories/${ruleId}`);
+  await other.delete(`/memories/${ruleId}`);
+  await admin.delete(`/memories/nope`);
+  await admin.get("/memories?order=asc");
+  await db("memories after delete", memoryRows());
+});
+
+// admin settings, accounts and preferences.
+
+const userRows = () =>
+  sql`select email, name, "isAdmin", "shouldChangePassword", "storageLabel", "quotaSizeInBytes", "quotaUsageInBytes", status,
+        "deletedAt" is not null as deleted, "avatarColor", "pinCode" is not null as "hasPin", password = '' as "emptyPassword",
+        password is null as "noPassword", "oauthId"
+      from "user" order by email`;
+const configRow = () => sql`select value from system_metadata where key = 'system-config'`;
+const preferenceRows = () => sql`select u.email, m.value from user_metadata m join "user" u on u.id = m."userId" where m.key = 'preferences' order by u.email`;
+
+flow("system config", async ({ login, client, config, db }) => {
+  // gallery caches the config, the runner resets it after a flow that touched it.
+  await config((c) => c);
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const { data: current } = await admin.get("/system-config");
+  await other.get("/system-config/defaults");
+  const user = await login(users.user, "password", "other");
+  await user.get("/system-config");
+  await user.put("/system-config", current);
+  const { data: key } = await admin.post("/api-keys", { name: "reader", permissions: ["systemConfig.read"] });
+  const reader = client().apiKey(key.secret);
+  await reader.get("/system-config");
+  await reader.swap().put("/system-config", current);
+
+  const edit = (patch: (c: any) => void) => {
+    const next = structuredClone(current);
+    patch(next);
+    return next;
+  };
+  for (const body of [
+    undefined, {}, [], "x",
+    edit((c) => (c.ffmpeg.crf = 99)),
+    edit((c) => Object.assign(c.backup.database, { cronExpression: "0 0 0 1 13 *", keepLastAmount: 0 })),
+    edit((c) => Object.assign(c.oauth, { issuerUrl: "notaurl", defaultStorageQuota: 1.5, tokenEndpointAuthMethod: "x" })),
+    edit((c) => Object.assign(c.nightlyTasks, { startTime: "25:00", generateMemories: "yes" })),
+    edit((c) => (c.map.lightStyle = "")),
+    edit((c) => (c.machineLearning.urls = [])),
+    edit((c) => (c.memories.types = { a: "x" })),
+    edit((c) => (c.ffmpeg.realtime.resolutions = ["p480", 480, 999])),
+    edit((c) => (c.classification.categories = [{ name: "a", prompts: ["x"], similarity: 0.5, action: "tag", enabled: true }, { name: "a", prompts: ["y"], similarity: 0.4, action: "tag", enabled: true }])),
+    edit((c) => (c.integrityChecks.checksumFiles.percentageLimit = 2)),
+    edit((c) => delete c.ffmpeg),
+    edit((c) => (c.machineLearning.petRecognition.modelName = "nope")),
+    edit((c) => (c.machineLearning.clip.modelName = "ViT-B-32__nope")),
+    edit((c) => Object.assign(c.machineLearning.facialRecognition, { maxDistance: 0.8, suggestions: { enabled: true, maxDistance: 0.6 } })),
+    edit((c) => (c.storageTemplate.template = "{{y}}/{{nope}}")),
+    edit((c) => (c.storageTemplate.template = "{{#if}}")),
+    edit((c) => Object.assign(c.notifications.smtp, { enabled: true, transport: { ...c.notifications.smtp.transport, host: "127.0.0.1", port: 1 } })),
+  ]) {
+    await admin.put("/system-config", body);
+  }
+  await db("config unchanged by failures", configRow());
+
+  await admin.put("/system-config", current);
+  await db("config after saving it unchanged", configRow());
+  await other.put("/system-config", edit((c) => {
+    Object.assign(c.oauth, { buttonText: "Sign in with SSO", autoLaunch: true, defaultStorageQuota: null });
+    Object.assign(c.server, { loginPageMessage: "Hello", externalDomain: "https://Photos.Example.com:443/some/path/", publicUsers: false });
+    c.memories.types = { recent_trip: false, themed: true };
+    Object.assign(c.trash, { enabled: false, days: 10 });
+    Object.assign(c.ffmpeg, { crf: "20", temporalAQ: "true", acceptedVideoCodecs: [] });
+    c.image.thumbnail.progressive = "false";
+    c.storageTemplate.template = "{{y}}/{{#if album}}{{album}}{{else}}Other/{{MM}}{{/if}}/{{filename}}";
+    c.backup.database.cronExpression = "@daily";
+    c.machineLearning.clip.modelName = "immich-app/ViT-B-16__openai";
+    Object.assign(c.machineLearning.facialRecognition, { maxDistance: 0.8, suggestions: { enabled: false, maxDistance: 0.7 } });
+    c.extra = { ignored: true };
+    c.oauth.unknown = 1;
+  }));
+  await db("config after edits", configRow());
+  await admin.get("/system-config");
+  await other.get("/server/config");
+  await admin.get("/server/features");
+  await admin.put("/system-config", edit((c) => (c.oauth.accountManagementUrl = undefined)));
+  await db("config back to defaults where equal", configRow());
+});
+
+flow("account and preferences", async ({ login, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  await admin.get("/users/me/preferences");
+  for (const body of [
+    {}, { memories: { duration: 0 } }, { albums: { defaultAssetOrder: "x" } }, { people: 1 }, { download: { archiveSize: 1.5 } },
+    { memories: { types: { themed: "no" } } }, { avatar: { color: "x" } },
+    { memories: { duration: 7, types: { themed: false, made_up: true } }, people: { minimumFaces: 2, sidebarWeb: true }, avatar: { color: "red" },
+      download: { archiveSize: 1073741824 }, recentlyAdded: { sidebarWeb: true }, sharedLinks: { sidebarWeb: true }, extra: { x: 1 } },
+    { memories: { duration: 5 }, people: { minimumFaces: 3 } },
+  ]) {
+    await admin.put("/users/me/preferences", body);
+  }
+  await other.patch("/users/me/preferences", { tags: { enabled: true } });
+  await other.get("/users/me/preferences");
+  await admin.put("/users/me/preferences", "x");
+  await db("preferences", preferenceRows());
+
+  for (const body of [
+    { name: "Renamed" }, { email: "USER@imora.local" }, { email: "nope" }, { avatarColor: "x" }, { avatarColor: "red", name: "" },
+    { avatarColor: null }, { email: "Admin2@Imora.Local" }, { password: "" }, { name: 5 },
+  ]) {
+    await admin.put("/users/me", body);
+  }
+  await other.patch("/users/me", { email: "admin@imora.local", name: "Admin" });
+  await admin.put("/users/me", {});
+  const user = await login(users.user, "password", "other");
+  await user.put("/users/me", { password: "changed-password" });
+  await login(users.user, "changed-password", "other");
+  await db("users after account edits", userRows());
+
+  for (const query of ["", "?isFavorite=true", "?isTrashed=true", "?visibility=archive", "?visibility=locked", "?visibility=x", "?isFavorite=yes"]) {
+    await other.get(`/assets/statistics${query}`);
+  }
+  await user.get("/assets/statistics");
+});
+
+flow("admin users", async ({ login, ids, client, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  for (const query of ["", "?withDeleted=true", `?id=${ids.user}`, "?withDeleted=x", "?id=nope"]) {
+    await admin.get(`/admin/users${query}`);
+  }
+  const user = await login(users.user, "password", "other");
+  await user.get("/admin/users");
+  await user.post("/admin/users", { email: "x@imora.local", password: "x", name: "x" });
+  const { data: key } = await admin.post("/api-keys", { name: "reader", permissions: ["adminUser.read"] });
+  const reader = client().apiKey(key.secret);
+  await reader.get("/admin/users");
+  await reader.swap().post("/admin/users", { email: "x@imora.local", password: "x", name: "x" });
+
+  for (const body of [
+    {}, { email: "nope", password: 1, name: null }, { email: "admin@imora.local", password: "x", name: "Dup" },
+    { email: "pin@imora.local", password: "x", name: "Pin", pinCode: "12", quotaSizeInBytes: -1, avatarColor: "x" },
+    { email: "Oauth@Imora.Local", password: "", name: "No Password" },
+  ]) {
+    await admin.post("/admin/users", body);
+  }
+  const created = await other.post("/admin/users", {
+    email: "New@Imora.Local", password: "secret", name: "New", avatarColor: "green", pinCode: "123456",
+    storageLabel: "new.user/label", quotaSizeInBytes: 1000, shouldChangePassword: false, notify: true, isAdmin: false,
+  });
+  const id = created.data?.id ?? ids.admin;
+  await admin.get(`/admin/users/${id}`);
+  await admin.get("/admin/users/00000000-0000-4000-8000-000000000000");
+  await admin.get("/admin/users/nope");
+
+  for (const body of [
+    { name: "Renamed", email: "user@imora.local" }, { storageLabel: "admin" }, { isAdmin: true, email: "nope" },
+    { pinCode: null, avatarColor: null, storageLabel: "", quotaSizeInBytes: 5000, shouldChangePassword: true, password: "other" },
+    { storageLabel: "..", quotaSizeInBytes: null, pinCode: "654321", isAdmin: true }, {},
+  ]) {
+    await admin.put(`/admin/users/${id}`, body);
+  }
+  await other.patch(`/admin/users/${ids.admin}`, { isAdmin: false });
+  await other.patch(`/admin/users/${ids.admin}`, { isAdmin: true, name: "Admin" });
+  await admin.put(`/admin/users/${ids.user}`, { quotaSizeInBytes: 1 });
+  await db("users after admin edits", userRows());
+
+  await admin.get(`/admin/users/${ids.admin}/sessions`);
+  await admin.get(`/admin/users/${id}/sessions`);
+  for (const query of ["", "?isFavorite=true", "?isTrashed=true", "?visibility=hidden"]) {
+    await other.get(`/admin/users/${ids.admin}/statistics${query}`);
+  }
+  await admin.get(`/admin/users/${ids.user}/preferences`);
+  await admin.put(`/admin/users/${ids.user}/preferences`, { memories: { enabled: false }, people: { minimumFaces: 0 } });
+  await admin.put(`/admin/users/${ids.user}/preferences`, { memories: { enabled: false } });
+  await other.get(`/admin/users/${ids.user}/preferences`);
+
+  await admin.delete(`/admin/users/${ids.admin}`);
+  await admin.delete(`/admin/users/${id}`, { force: "yes" });
+  await admin.delete(`/admin/users/${id}`);
+  await admin.delete(`/admin/users/${id}`);
+  await admin.get(`/admin/users/${id}`);
+  await admin.put(`/admin/users/${id}`, { name: "Ghost" });
+  await admin.get(`/admin/users/${id}/preferences`);
+  await admin.put(`/admin/users/${id}/preferences`, { memories: { enabled: false } });
+  await other.get("/admin/users?withDeleted=true");
+  await db("users after delete", userRows());
+  await admin.post(`/admin/users/${id}/restore`);
+  await admin.delete(`/admin/users/${ids.user}`, { force: true });
+  await db("users after force delete", userRows());
+  await db("albums of deleted users", sql`select "albumName", "deletedAt" is not null as deleted from album order by "albumName"`);
+  await other.post(`/admin/users/${ids.user}/restore`);
+  await admin.post("/admin/users/00000000-0000-4000-8000-000000000000/restore");
+  await db("users after restore", userRows());
+});
+
+// realtime socket.
+
+flow("socket connect", async ({ login, listen, client, ids }) => {
+  const admin = await login(users.admin);
+  await listen(admin);
+  await listen(admin.swap(), "other");
+  await listen(client());
+  await listen({ "x-immich-user-token": "nope" }, "other");
+  await listen({ "x-api-key": fixture.adminKey });
+  const { data } = await admin.post("/api-keys", { name: "reader", permissions: ["asset.read"] });
+  await listen({ "x-api-key": data.secret }, "other");
+  const link = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.album });
+  await listen({ "x-immich-share-key": link.data.key });
+  await listen({ authorization: `Bearer ${admin.cookies.get("immich_access_token")}` }, "other");
+
+  // the last release check is sent on connect while checks are on. the setting is saved through
+  // self, which must refresh the other server's cached config too.
+  const config = structuredClone(fixture.config);
+  for (const [release, channel] of [["v5.8.0", "stable"], ["v6.0.0", "stable"], ["v5.8.0-rc.1", "stable"], ["v5.8.0-rc.1", "releaseCandidate"], ["v5.7.0", "stable"], ["nope", "stable"]]) {
+    await sql`insert into system_metadata (key, value) values ('version-check-state', ${{ checkedAt: "2026-09-27T01:49:00.258Z", releaseVersion: release }})
+      on conflict (key) do update set value = excluded.value`;
+    config.newVersionCheck = { enabled: true, channel };
+    await admin.put("/system-config", config);
+    await Bun.sleep(300);
+    await listen(admin, "self", `release ${release} ${channel}`);
+    await listen(admin, "other", `release ${release} ${channel}`);
+  }
+  config.newVersionCheck = { enabled: false, channel: "stable" };
+  await admin.put("/system-config", config);
+  await Bun.sleep(300);
+  await listen(admin, "other", "release checks off");
+  await admin.put("/system-config", fixture.config);
+});
+
+flow("socket protocol", async ({ run, listen }) => {
+  const writes: [string, string[]][] = [
+    ["connect with an empty payload", ["40{}"]],
+    ["unknown namespace", ["40/admin,"]],
+    ["event before connect", ['42["x"]']],
+    ["ping from the client", ["2"]],
+    ["message without data", ["4"]],
+    ["invalid json", ["40{"]],
+    ["binary event before connect", ['451-["x",{"_placeholder":true,"num":0}]']],
+  ];
+  for (const [label, sequence] of writes) {
+    for (const role of ["self", "other"] as const) {
+      const listener = new Listener(run, role, { "x-api-key": fixture.adminKey });
+      await listener.opened();
+      for (const text of sequence) listener.send(text);
+      await listener.take(label);
+    }
+  }
+  for (const role of ["self", "other"] as const) {
+    const listener = await listen({ "x-api-key": fixture.adminKey }, role);
+    // gallery handles a disconnect on the next tick, so a connect in the same tcp read as the
+    // disconnect finds the socket still there. real clients never send them together.
+    for (const text of ['42["hello",1]', '421["x"]', "43/,5[\"y\"]", "41", "40"]) {
+      listener.send(text);
+      await Bun.sleep(100);
+    }
+    await listener.take("events, acks and a reconnect");
+    listener.send("40");
+    await listener.take("connect twice");
+  }
+});
+
+flow("socket session events", async ({ login, listen }) => {
+  const admin = await login(users.admin);
+  const self = await listen(admin);
+  const other = await listen(admin.swap(), "other");
+  const second = await login(users.admin, "password", "other");
+  const watcher = await listen(second, "other");
+  await admin.post("/auth/logout");
+  await self.take("after logout");
+  await other.take("after logout");
+  await watcher.take("after another session logs out");
+});
+
+flow("socket asset events", async ({ login, listen, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const self = await listen(admin);
+  const other = await listen(admin, "other");
+  const bystander = await listen(user, "other");
+  const assets = await sql`select id from asset where "ownerId" = ${ids.admin} and "deletedAt" is null and visibility = 'timeline' order by "fileCreatedAt" desc, id limit 3`;
+  const [a, b, c] = assets.map((row: { id: string }) => row.id);
+
+  await admin.delete("/assets", { ids: [a, b] });
+  await self.take("after trash");
+  await other.take("after trash");
+  await bystander.take("after trash");
+  await admin.post("/trash/restore/assets", { ids: [b, a] });
+  await self.take("after restore");
+  await other.take("after restore");
+  await admin.post("/trash/restore/assets", { ids: [] });
+  await self.take("after an empty restore");
+  await admin.delete("/assets", { ids: [c], force: true });
+  await self.take("after a forced delete");
+  await admin.swap().delete("/assets", { ids: [a] });
+  await self.take("after trash on the other server");
+  await admin.put("/assets", { ids: [b], isFavorite: true });
+  await self.take("after a bulk update");
+});
+
+flow("socket album events", async ({ login, listen, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const owner = await listen(admin);
+  const member = await listen(user, "other");
+  const assets = await sql`select id from asset where "ownerId" = ${ids.admin} and "deletedAt" is null and visibility = 'timeline' order by "fileCreatedAt" desc, id limit 3`;
+  const [a, b, c] = assets.map((row: { id: string }) => row.id);
+
+  await admin.put(`/albums/${ids.album}/users`, { albumUsers: [{ userId: ids.user, role: "editor" }] });
+  await owner.take("after sharing");
+  await member.take("after being invited");
+  await admin.put(`/albums/${ids.album}/assets`, { ids: [a, b] });
+  await owner.take("after adding assets");
+  await member.take("after assets were added");
+  await admin.put(`/albums/${ids.album}/assets`, { ids: [a] });
+  await owner.take("after adding duplicates");
+  await admin.put("/albums/assets", { albumIds: [ids.album], assetIds: [c] });
+  await owner.take("after adding to many albums");
+  await member.take("after adding to many albums");
+  await admin.delete(`/albums/${ids.album}/assets`, { ids: [a, c] });
+  await owner.take("after removing assets");
+  await member.take("after assets were removed");
+  await admin.delete(`/albums/${ids.album}/assets`, { ids: [a] });
+  await owner.take("after removing nothing");
+  const created = await admin.post("/albums", { albumName: "shared", albumUsers: [{ userId: ids.user, role: "viewer" }] });
+  await member.take("after being invited to a new album");
+  await admin.delete(`/albums/${created.data.id}`);
+  await member.take("after the album was deleted");
+});
+
+flow("socket config events", async ({ login, listen, client }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const self = await listen(admin);
+  const other = await listen(user, "other");
+  const anonymous = client("other");
+
+  const config = (await admin.get("/system-config")).data;
+  config.server.loginPageMessage = "saved on self";
+  await admin.put("/system-config", config);
+  await self.take("after a config save");
+  await other.take("after a config save");
+  // the other server's cached config must follow the save right away.
+  await anonymous.get("/server/config");
+  config.server.loginPageMessage = "saved on other";
+  await admin.swap().put("/system-config", config);
+  await self.take("after a config save on the other server");
+  await client().get("/server/config");
+  await admin.put("/system-config", { nope: true });
+  await self.take("after a rejected save");
+  await admin.put("/system-config", fixture.config);
+  await self.take("after restoring the config");
+});
+
 // runner.
 
 async function runFlow(flow: Flow, self: Who, other: Who) {
@@ -2097,6 +2618,20 @@ async function runFlow(flow: Flow, self: Who, other: Who) {
     expect(label, condition, detail) {
       if (!condition) run.failures.push(`${label}: ${JSON.stringify(detail)?.slice(0, 300)}`);
     },
+    async listen(source, role = "self", label = "connect") {
+      const headers: Record<string, string> =
+        source instanceof Client
+          ? {
+              ...source.headers,
+              ...(source.cookies.size ? { cookie: [...source.cookies].map(([k, v]) => `${k}=${v}`).join("; ") } : {}),
+            }
+          : source;
+      const listener = new Listener(run, role, headers);
+      await listener.opened();
+      listener.send("40");
+      await listener.take(label);
+      return listener;
+    },
   };
 
   try {
@@ -2104,6 +2639,7 @@ async function runFlow(flow: Flow, self: Who, other: Who) {
   } catch (error) {
     run.failures.push(`threw: ${(error as Error).stack}`);
   }
+  for (const listener of run.listeners) listener.ws.close();
   await drainQueues();
   if (configDirty) {
     await restore("base");
@@ -2168,8 +2704,9 @@ for (const flow of flows) {
   console.log(`${problems.length ? "FAIL" : "ok  "} ${flow.name} (${a.entries.length} steps)`);
   if (process.env.VERBOSE) {
     for (const entry of a.entries) {
-      const value = entry.value as { status?: number; body?: { message?: string } };
-      console.log(`      ${entry.label} ${value?.status ?? ""} ${value?.body?.message ?? ""}`);
+      const value = entry.value as { status?: number; body?: { message?: string }; frames?: unknown[] };
+      if (value?.frames) console.log(`      ${entry.label} ${JSON.stringify(value).slice(0, 260)}`);
+      else console.log(`      ${entry.label} ${value?.status ?? ""} ${value?.body?.message ?? ""}`);
     }
   }
   for (const problem of problems.slice(0, 12)) console.log(`    ${problem}`);

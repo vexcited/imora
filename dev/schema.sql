@@ -1984,3 +1984,44 @@ CREATE INDEX idx_geodata_places_name ON public.geodata_places USING gin (public.
 
 ALTER TABLE ONLY public.smart_search
     ADD CONSTRAINT "smart_search_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;
+
+-- memories, without the audit triggers.
+CREATE TABLE public.memory (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "deletedAt" timestamp with time zone,
+    "ownerId" uuid NOT NULL,
+    type character varying NOT NULL,
+    data jsonb NOT NULL,
+    "isSaved" boolean DEFAULT false NOT NULL,
+    "memoryAt" timestamp with time zone NOT NULL,
+    "seenAt" timestamp with time zone,
+    "showAt" timestamp with time zone,
+    "hideAt" timestamp with time zone,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+CREATE TABLE public.memory_asset (
+    "memoriesId" uuid NOT NULL,
+    "assetId" uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL
+);
+ALTER TABLE ONLY public.memory_asset
+    ADD CONSTRAINT memory_asset_pkey PRIMARY KEY ("memoriesId", "assetId");
+ALTER TABLE ONLY public.memory
+    ADD CONSTRAINT memory_pkey PRIMARY KEY (id);
+CREATE INDEX "memory_asset_assetId_idx" ON public.memory_asset USING btree ("assetId");
+CREATE INDEX "memory_asset_memoriesId_idx" ON public.memory_asset USING btree ("memoriesId");
+CREATE INDEX "memory_asset_updateId_idx" ON public.memory_asset USING btree ("updateId");
+CREATE INDEX "memory_ownerId_idx" ON public.memory USING btree ("ownerId");
+CREATE INDEX "memory_updateId_idx" ON public.memory USING btree ("updateId");
+CREATE TRIGGER "memory_asset_updatedAt" BEFORE UPDATE ON public.memory_asset FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+CREATE TRIGGER "memory_updatedAt" BEFORE UPDATE ON public.memory FOR EACH ROW EXECUTE FUNCTION public.updated_at();
+ALTER TABLE ONLY public.memory_asset
+    ADD CONSTRAINT "memory_asset_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+ALTER TABLE ONLY public.memory_asset
+    ADD CONSTRAINT "memory_asset_memoriesId_fkey" FOREIGN KEY ("memoriesId") REFERENCES public.memory(id) ON UPDATE CASCADE ON DELETE CASCADE;
+ALTER TABLE ONLY public.memory
+    ADD CONSTRAINT "memory_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;

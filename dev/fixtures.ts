@@ -317,6 +317,7 @@ export async function seedAssets(sql: SQL, { owners, mediaDir, count, seed = 42 
   }
 
   await seedSearch(sql, { ids, next: random(seed + 3) });
+  await seedMemories(sql, { owners, ids, next: random(seed + 4) });
 
   return { assetIds: ids, albumId, tagIds: [parentTag, childTag], personIds };
 }
@@ -438,4 +439,108 @@ async function seedPeople(
     verdict(faces[3], 0.4),
     verdict(faces[4], null, "rejected"),
   ])}`;
+}
+
+/**
+ * memories like gallery's nightly job writes them: on this day and rule memories around today, saved,
+ * upcoming, trashed and expired ones, a partner's, and memories holding archived, locked or hidden
+ * person photos that the reads leave out. drawn from their own random stream so every id above stays put.
+ */
+async function seedMemories(sql: SQL, { owners, ids, next }: { owners: string[]; ids: string[]; next: () => number }) {
+  const [owner, other = owners[0]] = owners;
+  const seeded = new Set(ids);
+  const all: { id: string; ownerId: string; visibility: string; localDateTime: Date; hiddenFace: boolean }[] = await sql`
+    select a.id, a."ownerId", a.visibility, a."localDateTime",
+      exists (select 1 from asset_face f join person p on p."personGroupId" = f."personGroupId"
+        where f."assetId" = a.id and p."isHidden") as "hiddenFace"
+    from asset a where a."deletedAt" is null and a."livePhotoVideoId" is null
+    order by a."localDateTime", a.id`;
+  const rows = all.filter((row) => seeded.has(row.id));
+  // photos of one memory never share a local time, gallery orders them by it alone.
+  const seen = new Set<number>();
+  const unique = rows.filter((row) => {
+    const time = new Date(row.localDateTime).getTime();
+    if (seen.has(time)) return false;
+    seen.add(time);
+    return true;
+  });
+  const pool = (filter: (row: (typeof rows)[number]) => boolean) => unique.filter(filter).map((row) => row.id);
+  const mine = pool((row) => row.ownerId === owner && row.visibility === "timeline" && !row.hiddenFace);
+  const theirs = pool((row) => row.ownerId === other && row.visibility === "timeline" && !row.hiddenFace);
+  const archived = pool((row) => row.ownerId === owner && row.visibility === "archive");
+  const locked = pool((row) => row.ownerId === owner && row.visibility === "locked");
+  const hidden = pool((row) => row.ownerId === owner && row.visibility === "timeline" && row.hiddenFace);
+  let cursor = Math.floor(next() * 20);
+  const take = (count: number) => {
+    const picked = mine.slice(cursor, cursor + count);
+    cursor += count + 3;
+    return picked;
+  };
+
+  const day = 86_400_000;
+  const midnight = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00Z").getTime();
+  const at = (days: number, hours = 0) => new Date(midnight + days * day + hours * 3_600_000);
+  const memories: { memory: Record<string, unknown>; assets: string[] }[] = [];
+  const add = (memory: Record<string, unknown>, assets: string[]) =>
+    memories.push({ memory: { id: uuid(next), ownerId: owner, isSaved: false, ...memory }, assets });
+
+  add({ type: "on_this_day", data: { year: 2024 }, memoryAt: at(-730), showAt: at(-1), hideAt: at(2, 23) }, [
+    ...take(4),
+    ...archived.slice(0, 1),
+    ...hidden.slice(0, 1),
+    ...locked.slice(0, 1),
+  ]);
+  add({ type: "on_this_day", data: { year: 2021 }, memoryAt: at(-1826), showAt: at(-2), hideAt: at(1, 23), isSaved: true, seenAt: at(-1, 9) }, take(3));
+  add(
+    {
+      type: "rule",
+      data: {
+        score: 85,
+        ruleId: "recent_trip",
+        context: { city: "Kyoto", country: "Japan", dayCount: 3, placeKey: "japan:kyoto", assetCount: 5, placeLabel: "Kyoto, Japan" },
+        dedupeKey: "recent_trip:japan:kyoto",
+      },
+      memoryAt: at(-3),
+      showAt: at(-3),
+      hideAt: at(3, 23),
+    },
+    take(5),
+  );
+  add(
+    {
+      type: "rule",
+      data: { score: 40, ruleId: "month_recap", title: "Summer days", subtitle: "A look back", context: { year: 2023, month: 7, count: 8 }, dedupeKey: "month_recap:2023-07" },
+      memoryAt: at(-400),
+      showAt: at(-4),
+      hideAt: at(4, 23),
+    },
+    take(3),
+  );
+  add(
+    { type: "rule", data: { score: 12, ruleId: "themed", context: { theme: "sunset", year: 2022, count: 5 }, dedupeKey: "themed:sunset:2022" }, memoryAt: at(-800), showAt: at(-5), hideAt: at(2, 23) },
+    take(3),
+  );
+  add(
+    { type: "rule", data: { ruleId: "made_up", context: {} }, memoryAt: at(-900), showAt: at(-6), hideAt: at(2, 23) },
+    take(2),
+  );
+  // not shown yet, only a request for upcoming memories returns it.
+  add({ type: "on_this_day", data: { year: 2022 }, memoryAt: at(-1093), showAt: at(2), hideAt: at(4, 23) }, take(3));
+  // gone from view, a date inside its window still finds it.
+  add({ type: "on_this_day", data: { year: 2020 }, memoryAt: at(-2200), showAt: at(-10), hideAt: at(-8, 23) }, take(2));
+  add({ type: "on_this_day", data: { year: 2019 }, memoryAt: at(-2600), showAt: at(-7), hideAt: at(2, 23), deletedAt: at(-1) }, take(2));
+  // every photo left the timeline, so the list drops it.
+  add({ type: "on_this_day", data: { year: 2023 }, memoryAt: at(-365), showAt: at(-8), hideAt: at(2, 23) }, archived.slice(1, 3));
+  // a manual memory without a window.
+  add({ type: "on_this_day", data: { year: 2018 }, memoryAt: at(-3000) }, take(2));
+  // the other user's memories: one holds a photo of mine, which makes it mine to read too.
+  add({ ownerId: other, type: "on_this_day", data: { year: 2024 }, memoryAt: at(-731), showAt: at(-9), hideAt: at(2, 23) }, [...theirs.slice(0, 2), ...take(1)]);
+  add({ ownerId: other, type: "on_this_day", data: { year: 2022 }, memoryAt: at(-1094), showAt: at(-11), hideAt: at(2, 23) }, theirs.slice(2, 5));
+
+  for (const { memory, assets } of memories) {
+    await sql`insert into memory ${sql(memory)}`;
+    if (assets.length) {
+      await sql`insert into memory_asset ${sql(assets.map((assetId) => ({ memoriesId: memory.id, assetId })))}`;
+    }
+  }
 }
