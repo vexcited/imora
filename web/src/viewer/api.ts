@@ -79,7 +79,7 @@ export type OcrBox = {
 
 export type AssetChanges = Partial<{
   isFavorite: boolean;
-  visibility: "archive" | "timeline";
+  visibility: "archive" | "timeline" | "locked";
   description: string;
   rating: number | null;
   dateTimeOriginal: string;
@@ -94,7 +94,13 @@ export const assets = {
   get: (id: string, share?: ShareAuth) => api<Asset>("GET", `/assets/${id}${query(share)}`),
   update: (id: string, changes: AssetChanges) => api<Asset>("PUT", `/assets/${id}`, changes),
   trash: (ids: string[]) => api<void>("DELETE", "/assets", { ids }),
+  /** skips the trash, gallery deletes locked photos this way. */
+  remove: (ids: string[]) => api<void>("DELETE", "/assets", { ids, force: true }),
+  setVisibility: (ids: string[], visibility: "archive" | "timeline" | "locked") =>
+    api<void>("PUT", "/assets", { ids, visibility }),
   restore: (ids: string[]) => api<{ count: number }>("POST", "/trash/restore/assets", { ids }),
+  restoreAll: () => api<{ count: number }>("POST", "/trash/restore"),
+  emptyTrash: () => api<{ count: number }>("POST", "/trash/empty"),
   ocr: (id: string, share?: ShareAuth) => api<OcrBox[]>("GET", `/assets/${id}/ocr${query(share)}`),
   stack: (id: string) => api<{ id: string; primaryAssetId: string; assets: Asset[] }>("GET", `/stacks/${id}`),
 };

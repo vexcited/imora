@@ -5,6 +5,8 @@ import { useLocation } from "@solidjs/router";
 import { dynamic, type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import IconArchive from "~icons/tabler/archive";
+import IconLock from "~icons/tabler/lock";
+import IconTrash from "~icons/tabler/trash";
 import IconCards from "~icons/tabler/cards";
 import IconChartBar from "~icons/tabler/chart-bar";
 import IconChevronDown from "~icons/tabler/chevron-down";
@@ -24,7 +26,7 @@ import IconX from "~icons/tabler/x";
 
 import type { User } from "../api";
 import { albums, type Album } from "../albums/api";
-import { getPreferences } from "../queries";
+import { getFeatures, getPreferences } from "../queries";
 import { formatSize } from "../settings/api";
 import Logo from "./Logo";
 import { ServerStatus } from "./Realtime";
@@ -172,6 +174,7 @@ function Storage(props: { user: User }) {
 
 export default function Sidebar(props: { user: User; open: boolean; onClose: () => void }) {
   const preferences = createMemo(() => getPreferences());
+  const features = createMemo(() => getFeatures());
   const [recent, setRecent] = createSignal<Album[]>([]);
 
   onSettled(() => {
@@ -222,6 +225,8 @@ export default function Sidebar(props: { user: User; open: boolean; onClose: () 
     if (preferences().recentlyAdded.sidebarWeb)
       items.push({ href: "/recently-added", label: "Recently added", icon: IconClockPlus });
     items.push({ href: "/archive", label: "Archive", icon: IconArchive });
+    items.push({ href: "/locked", label: "Locked folder", icon: IconLock });
+    if (features()?.trash) items.push({ href: "/trash", label: "Trash", icon: IconTrash });
     return items;
   });
 

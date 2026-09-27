@@ -55,7 +55,7 @@ const formatDuration = (ms: number) => {
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
 };
 
-type LiveChange = { kind: "add" | "update"; asset: Asset } | { kind: "remove"; id: string };
+type LiveChange = { kind: "add" | "update"; asset: Asset } | { kind: "remove"; id: string } | { kind: "refresh" };
 
 export type PlacedTile = { asset: TimelineAsset; top: number; left: number; width: number; height: number };
 type PlacedHeader = { key: string; top: number; text: string; kind: "month" | "day"; count?: number };
@@ -459,15 +459,18 @@ export default function Timeline(props: TimelineProps) {
     const removed = changes.flatMap((change) => (change.kind === "remove" ? [change.id] : []));
     if (removed.length) removeAssets(removed);
     const months = new Set<string>();
+    // trashed or restored photos can land in any month, every loaded one is fetched again.
+    const refresh = changes.some((change) => change.kind === "refresh");
+    if (refresh) for (const key of loaded().keys()) months.add(key);
     for (const change of changes) {
-      if (change.kind === "remove") continue;
+      if (change.kind === "remove" || change.kind === "refresh") continue;
       const holding = monthHolding(change.asset.id);
       if (!holding && !insertable(change.asset)) continue;
       if (holding) months.add(holding);
       const month = monthOf(change.asset);
       if (month) months.add(month);
     }
-    if (!months.size) return;
+    if (!months.size && !refresh) return;
     try {
       const list = await getBuckets(props.options);
       const refreshed = await Promise.all(
@@ -491,7 +494,17 @@ export default function Timeline(props: TimelineProps) {
     const unsubscribe = [
       on("on_upload_success", (asset) => changes.push({ kind: "add", asset })),
       on("on_asset_update", (asset) => changes.push({ kind: "update", asset })),
-      on("on_asset_trash", (ids) => changes.push(...ids.map((id) => ({ kind: "remove" as const, id })))),
+      // the trash timeline gains what others lose, and loses what gets restored.
+      on("on_asset_trash", (ids) =>
+        props.options.isTrashed
+          ? changes.push({ kind: "refresh" })
+          : changes.push(...ids.map((id) => ({ kind: "remove" as const, id }))),
+      ),
+      on("on_asset_restore", (ids) =>
+        props.options.isTrashed
+          ? changes.push(...ids.map((id) => ({ kind: "remove" as const, id })))
+          : changes.push({ kind: "refresh" }),
+      ),
       on("on_asset_delete", (id) => changes.push({ kind: "remove", id })),
     ];
     return () => {

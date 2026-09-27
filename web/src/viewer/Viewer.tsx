@@ -15,9 +15,12 @@ import IconInfo from "~icons/tabler/info-circle";
 import IconAlbum from "~icons/tabler/library-photo";
 import IconLink from "~icons/tabler/link";
 import IconLive from "~icons/tabler/live-photo";
+import IconLock from "~icons/tabler/lock";
+import IconLockOpen from "~icons/tabler/lock-open";
 import IconAlbumOff from "~icons/tabler/album-off";
 import IconCover from "~icons/tabler/photo-star";
 import IconText from "~icons/tabler/text-scan-2";
+import IconRestore from "~icons/tabler/restore";
 import IconTrash from "~icons/tabler/trash";
 import IconSimilar from "~icons/tabler/photo-search";
 import IconTag from "~icons/tabler/face-id";
@@ -30,7 +33,11 @@ import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
 import { originalUrl, sharedLinks, type ShareAuth } from "../sharing/api";
 import LinkDialog from "../sharing/LinkDialog";
+import ConfirmDialog from "../components/ConfirmDialog";
+import MoveDialog, { type Move } from "../locked/MoveDialog";
+import { getFeatures } from "../queries";
 import { searchUrl } from "../search/terms";
+import { assetCount, deletePrompt } from "../trash";
 import { thumbnailUrl } from "../timeline/api";
 import { type Asset, assets, type AssetChanges, mediaUrl, type OcrBox, playbackUrl } from "./api";
 import { displayName, faces as faceApi, people, type AssetFace, type Person } from "../people/api";
@@ -42,7 +49,7 @@ import PhotoView, { type DrawnBox } from "./PhotoView";
 /** an asset next to the open one, with what its preview url needs. */
 export type Neighbor = { id: string; thumbhash: string | null };
 
-export type Change = "trash" | "archive" | "unarchive";
+export type Change = "trash" | "archive" | "unarchive" | "lock" | "unlock" | "delete" | "restore";
 
 export type ViewerProps = {
   id: string;
@@ -331,16 +338,63 @@ export default function Viewer(props: ViewerProps) {
     await leave(archived ? "unarchive" : "archive");
   };
 
+  const locked = () => asset()?.visibility === "locked";
+  const trashed = () => asset()?.isTrashed === true;
+  const features = createMemo(() => getFeatures());
+  // gallery deletes for good what is already trashed or locked, and everything when the trash is off.
+  const permanent = () => locked() || trashed() || features()?.trash === false;
+  const [moving, setMoving] = createSignal<Move>();
+  const [deleting, setDeleting] = createSignal(false);
+
+  const moved = async (move: Move) => {
+    const current = asset();
+    if (current) setAsset({ ...current, visibility: move.unlock ? "timeline" : "locked" });
+    await leave(move.unlock ? "unlock" : "lock");
+  };
+
+  // locked photos skip the trash, like gallery's locked folder.
+  const remove = async () => {
+    const current = asset();
+    if (!current) return;
+    try {
+      await assets.remove([current.id]);
+      setDeleting(false);
+      toast(`Permanently deleted ${assetCount(1)}`);
+      if (stackPick()) {
+        setStackPick(undefined);
+        setStack((list) => list?.filter((item) => item.id !== current.id));
+      } else await leave("delete");
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+
   const trash = async () => {
     const current = asset();
     if (!current) return;
     try {
       await assets.trash([current.id]);
-      toast("Moved to trash");
+      toast(`Trashed ${assetCount(1)}`, 5000, {
+        label: "Undo",
+        run: () => void assets.restore([current.id]).catch((error) => toast((error as Error).message)),
+      });
       if (stackPick()) {
         setStackPick(undefined);
         setStack((list) => list?.filter((item) => item.id !== current.id));
       } else await leave("trash");
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+
+  const restore = async () => {
+    const current = asset();
+    if (!current) return;
+    try {
+      await assets.restore([current.id]);
+      setAsset({ ...current, isTrashed: false });
+      toast(`Restored ${assetCount(1)}`);
+      await leave("restore");
     } catch (error) {
       toast((error as Error).message);
     }
@@ -390,6 +444,12 @@ export default function Viewer(props: ViewerProps) {
       const target = event.target as HTMLElement;
       if (target.closest("input, textarea, [contenteditable]")) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      // shift+delete skips the trash, like gallery.
+      if (event.key === "Delete" && event.shiftKey && owns()) {
+        event.preventDefault();
+        setDeleting(true);
+        return;
+      }
       switch (event.key) {
         case "ArrowLeft":
           if (!zoomed()) go(-1);
@@ -409,7 +469,10 @@ export default function Viewer(props: ViewerProps) {
           toggleFavorite();
           break;
         case "Delete":
-          if (owns()) trash();
+          if (owns()) {
+            if (permanent()) setDeleting(true);
+            else trash();
+          }
           break;
         default:
           return;
@@ -597,15 +660,19 @@ export default function Viewer(props: ViewerProps) {
                 popover="auto"
                 class="surface w-64 border border-hairline p-2 text-ink shadow-xl shadow-black/30 dark:(border-hairline-dark text-snow)"
               >
-                <button class="menu-item" onClick={() => (closeMenu(), setPicking(true))}>
-                  <IconAlbum class="size-4.5 muted" />
-                  Add to album
-                </button>
-                <a class="menu-item" href={searchUrl({ queryAssetId: props.id })} onClick={() => closeMenu()}>
-                  <IconSimilar class="size-4.5 muted" />
-                  Show similar photos
-                </a>
-                <Show when={owns()}>
+                <Show when={!locked() && !trashed()}>
+                  <button class="menu-item" onClick={() => (closeMenu(), setPicking(true))}>
+                    <IconAlbum class="size-4.5 muted" />
+                    Add to album
+                  </button>
+                </Show>
+                <Show when={!locked() && !trashed()}>
+                  <a class="menu-item" href={searchUrl({ queryAssetId: props.id })} onClick={() => closeMenu()}>
+                    <IconSimilar class="size-4.5 muted" />
+                    Show similar photos
+                  </a>
+                </Show>
+                <Show when={owns() && !locked() && !trashed()}>
                   <button class="menu-item" onClick={() => (closeMenu(), setLinking(true))}>
                     <IconLink class="size-4.5 muted" />
                     Share link
@@ -624,16 +691,51 @@ export default function Viewer(props: ViewerProps) {
                   </button>
                 </Show>
                 <Show when={owns()}>
-                  <button class="menu-item" onClick={() => (closeMenu(), toggleArchive())}>
-                    <Show when={asset()?.visibility === "archive"} fallback={<IconArchive class="size-4.5 muted" />}>
-                      <IconArchiveOff class="size-4.5 muted" />
-                    </Show>
-                    {asset()?.visibility === "archive" ? "Unarchive" : "Archive"}
-                  </button>
-                  <button class="menu-item text-danger dark:text-danger-dark" onClick={() => (closeMenu(), trash())}>
-                    <IconTrash class="size-4.5" />
-                    Move to trash
-                  </button>
+                  <Show when={trashed()}>
+                    <button class="menu-item" onClick={() => (closeMenu(), restore())}>
+                      <IconRestore class="size-4.5 muted" />
+                      Restore
+                    </button>
+                  </Show>
+                  <Show when={!locked() && !trashed()}>
+                    <button class="menu-item" onClick={() => (closeMenu(), toggleArchive())}>
+                      <Show when={asset()?.visibility === "archive"} fallback={<IconArchive class="size-4.5 muted" />}>
+                        <IconArchiveOff class="size-4.5 muted" />
+                      </Show>
+                      {asset()?.visibility === "archive" ? "Unarchive" : "Archive"}
+                    </button>
+                  </Show>
+                  <Show when={!stackPick() && !trashed()}>
+                    <button
+                      class="menu-item"
+                      onClick={() => (closeMenu(), setMoving({ ids: [props.id], unlock: locked() }))}
+                    >
+                      <Show when={locked()} fallback={<IconLock class="size-4.5 muted" />}>
+                        <IconLockOpen class="size-4.5 muted" />
+                      </Show>
+                      {locked() ? "Move out of locked folder" : "Move to locked folder"}
+                    </button>
+                  </Show>
+                  <Show
+                    when={permanent()}
+                    fallback={
+                      <button
+                        class="menu-item text-danger dark:text-danger-dark"
+                        onClick={() => (closeMenu(), trash())}
+                      >
+                        <IconTrash class="size-4.5" />
+                        Move to trash
+                      </button>
+                    }
+                  >
+                    <button
+                      class="menu-item text-danger dark:text-danger-dark"
+                      onClick={() => (closeMenu(), setDeleting(true))}
+                    >
+                      <IconTrash class="size-4.5" />
+                      Delete permanently
+                    </button>
+                  </Show>
                 </Show>
               </div>
             </Show>
@@ -753,6 +855,17 @@ export default function Viewer(props: ViewerProps) {
             return pending && "face" in pending ? removeFace : undefined;
           })()}
         />
+        <MoveDialog move={moving()} onClose={() => setMoving(undefined)} onMoved={moved} />
+        <ConfirmDialog
+          open={deleting()}
+          title="Permanently delete"
+          confirm="Delete"
+          danger
+          onConfirm={remove}
+          onClose={() => setDeleting(false)}
+        >
+          {deletePrompt(1)}
+        </ConfirmDialog>
         <LinkDialog
           open={linking()}
           title="Share this photo"

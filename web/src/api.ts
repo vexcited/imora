@@ -32,6 +32,7 @@ export type ServerConfig = {
   oauthButtonText: string;
   isInitialized: boolean;
   externalDomain: string;
+  trashDays: number;
 };
 
 export type ServerFeatures = {
@@ -43,6 +44,7 @@ export type ServerFeatures = {
   duplicateDetection: boolean;
   facialRecognition: boolean;
   ocr: boolean;
+  trash: boolean;
 };
 
 export type User = {
