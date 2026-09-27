@@ -71,11 +71,51 @@ a running instance.
   search page with removable chips and a filter panel, "show similar photos" in the viewer, and
   explore and places pages.
 
+- memories: every `/memories` route. The list with gallery's filters (date, saved, upcoming, trashed,
+  type, paging, random order), statistics, one memory, create, update, delete and adding or removing
+  photos. The list honours the admin's memory type switches and each user's, and leaves out archived,
+  locked and hidden person photos. Gallery generates memories in a nightly job, imora only reads and
+  edits them. The web app shows memories on explore, a memories page with its upcoming and favorites
+  filters, and a memory viewer that plays each photo for five seconds, with favorite, remove, keyboard
+  and swipe navigation and the memory's photos below.
+
+- recently added: the timeline ordered and grouped by date added, like gallery's recently added page,
+  reached from explore.
+
+- accounts and administration: `/users/me` updates, `/users/me/preferences`, `/assets/statistics`,
+  every `/admin/users` route (list, create, get, update, delete, restore, sessions, statistics,
+  preferences) and `/system-config` (read, defaults, save). The config is validated against gallery's
+  own admin schema, dumped from its compiled zod by `dev/gallery-schema.mjs` into
+  `server/src/system_config/gallery.json`, and saved as the part that differs from the defaults like
+  gallery does. A save tells gallery's nodes through the socket cluster, so they reload it at once. A welcome email on
+  create and the erasing job of a forced delete are left to gallery, which finishes deleted accounts
+  after the configured delay.
+  The web app has a sidebar (photos, explore with people, places, memories and recently added,
+  favorites, albums with the recent ones, archive, settings and, for admins, users and system
+  settings) that follows the `sidebarWeb` preferences, user settings (account, password and PIN,
+  devices, API keys, preferences) and admin settings for authentication, server, memories, trash and
+  account deletion.
+
+- realtime: a websocket only socket.io 4 server at `/api/socket.io` like gallery's gateway (engine.io
+  errors, cors, the client bundles, heartbeats, `error: unauthorized` for bad credentials), sending
+  gallery's events from the same actions: `on_server_version` and `on_new_release` on connect,
+  `on_session_delete`, `on_asset_trash`, `on_asset_restore`, `on_album_update`, `on_notification` and
+  `on_config_update`. Imora joins gallery's `@socket.io/redis-adapter` cluster in its redis
+  (`server/src/socket/cluster.rs`), so events from gallery's workers (finished uploads, portraits,
+  metadata) reach imora's clients, imora's reach gallery's, and cluster requests are answered like a
+  node would, `AppRestart` included. Without `REDIS_*` variables events stay on the one server. The
+  web app applies timeline changes live (2.5 second batches like gallery), refreshes the open photo,
+  new portraits and the admin user list, signs out when its session is deleted elsewhere, shows the
+  server status and version in the sidebar, announces new releases to admins and waits out restarts.
+
 - jobs: imora queues no background jobs, so nothing it does races the gallery it runs next to. What
   gallery's workers would do after a request (sidecar writes, thumbnails, person portraits, notification
   emails, emptying the trash, suggestion scans) does not happen until gallery itself gets there.
 
 ## API compatibility
+
+`docs/comparison.md` lists every Gallery API operation and every user facing Gallery web feature, each marked as
+done, partial or missing in Imora.
 
 Imora answers exactly like Noodle Gallery 5.7.0 on the routes it implements: status codes,
 bodies, validation errors (zod issues), json syntax errors (v8 messages), cookies, ETags,
@@ -97,16 +137,21 @@ Four tools keep it that way:
 - `bun dev/e2e.ts` checks every successful response against Gallery's OpenAPI document
   (`dev/gallery-openapi.json`) and compares validation errors with the ones zod 4.4.3 produces
   for Gallery's schemas (`dev/contract.ts`).
+- `bun dev/socket-interop.ts` puts a real socket.io node with gallery's adapter version next to a
+  local imora in one redis and checks events and cluster requests both ways. The flows compare the
+  socket frames both servers send for every action, and `dev/parity.ts` its http answers, upgrades
+  and protocol errors.
 - `server/tests/v8_json_errors.json` holds `JSON.parse` messages recorded from node.
 - `dev/gallery-sql.sh` prints the sql a gallery repository method builds and `dev/gallery-zod.sh`
   runs gallery's compiled zod dtos on an input, both against the deployed gallery source.
 
 ## Development
 
-Requirements: Rust nightly, Bun, Node 22.12+ (Vite), PostgreSQL 17 client and server binaries with pgvector.
+Requirements: Rust nightly, Bun, Node 22.12+ (Vite), PostgreSQL 17 client and server binaries with pgvector, and Redis
+for the socket cluster (optional).
 
 ```sh
-dev/db.sh start            # local postgres on :5433 with pgvector, the immich schema and seed data
+dev/db.sh start            # local postgres on :5433 with pgvector, the immich schema and seed data, redis on :6390
 cp .env.example .env
 cargo run                  # api on http://localhost:2284
 bun dev/mock-oidc.ts       # mock openid provider and clip text encoder on http://localhost:9999
