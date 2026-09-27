@@ -38,6 +38,11 @@ export type ServerFeatures = {
   oauth: boolean;
   oauthAutoLaunch: boolean;
   passwordLogin: boolean;
+  sidecar: boolean;
+  smartSearch: boolean;
+  duplicateDetection: boolean;
+  facialRecognition: boolean;
+  ocr: boolean;
 };
 
 export type User = {

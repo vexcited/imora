@@ -6,6 +6,7 @@ import { dynamic, type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import IconArchive from "~icons/tabler/archive";
 import IconCards from "~icons/tabler/cards";
+import IconChartBar from "~icons/tabler/chart-bar";
 import IconChevronDown from "~icons/tabler/chevron-down";
 import IconClockPlus from "~icons/tabler/clock-plus";
 import IconCompass from "~icons/tabler/compass";
@@ -15,6 +16,8 @@ import IconLink from "~icons/tabler/link";
 import IconPhoto from "~icons/tabler/photo";
 import IconSettings from "~icons/tabler/settings";
 import IconShield from "~icons/tabler/shield-lock";
+import IconStack from "~icons/tabler/stack-2";
+import IconTransfer from "~icons/tabler/transfer";
 import IconUserCog from "~icons/tabler/user-cog";
 import IconUsers from "~icons/tabler/users";
 import IconX from "~icons/tabler/x";
@@ -40,6 +43,7 @@ export const USER_SETTINGS: Child[] = [
 
 export const ADMIN_SETTINGS: Child[] = [
   { href: "/admin/settings/authentication", label: "Authentication" },
+  { href: "/admin/settings/jobs", label: "Jobs" },
   { href: "/admin/settings/server", label: "Server" },
   { href: "/admin/settings/memories", label: "Memories" },
   { href: "/admin/settings/trash", label: "Trash" },
@@ -226,6 +230,9 @@ export default function Sidebar(props: { user: User; open: boolean; onClose: () 
   ];
   const admin: Item[] = [
     { href: "/admin/users", label: "Users", icon: IconUserCog },
+    { href: "/admin/queues", label: "Job queues", icon: IconStack },
+    { href: "/admin/server-status", label: "Server stats", icon: IconChartBar },
+    { href: "/admin/storage-migration", label: "Storage migration", icon: IconTransfer },
     { href: "/admin/settings", label: "System settings", icon: IconShield, children: () => ADMIN_SETTINGS },
   ];
 

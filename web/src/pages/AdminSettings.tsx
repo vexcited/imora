@@ -117,6 +117,24 @@ function memoryTypeOn(config: SystemConfig, key: string) {
   return true;
 }
 
+/** gallery's `JobSettings` queues, external libraries left out. */
+const JOB_QUEUES: [string, string][] = [
+  ["thumbnailGeneration", "Generate thumbnails"],
+  ["metadataExtraction", "Extract metadata"],
+  ["sidecar", "Sidecar metadata"],
+  ["smartSearch", "Smart search"],
+  ["faceDetection", "Face detection"],
+  ["facialRecognition", "Facial recognition"],
+  ["peopleBackfill", "People identity maintenance"],
+  ["videoConversion", "Transcode videos"],
+  ["storageTemplateMigration", "Storage template migration"],
+  ["migration", "Migration"],
+  ["ocr", "OCR"],
+  ["petDetection", "Pet detection"],
+  ["petRecognition", "Pet recognition"],
+  ["classification", "Auto-classification"],
+];
+
 const SECTIONS: Section[] = [
   {
     key: "authentication",
@@ -252,6 +270,35 @@ const SECTIONS: Section[] = [
           />
         </Group>
       </>
+    ),
+  },
+  {
+    key: "jobs",
+    paths: ["job"],
+    render: (c, set) => (
+      <Group title="Job concurrency" description="How many jobs of each queue run at the same time.">
+        <For each={JOB_QUEUES}>
+          {([queue, title]) => (
+            <Show
+              when={c.job[queue]}
+              fallback={
+                <label class="flex flex-col gap-1.5 py-2" title="This job is not concurrency-safe.">
+                  <span class="text-[13px] font-medium">{title} concurrency</span>
+                  <input class="field max-w-48" type="number" value={1} disabled />
+                  <span class="text-[12px] muted">This job is not concurrency-safe.</span>
+                </label>
+              }
+            >
+              <NumberField
+                label={`${title} concurrency`}
+                min={1}
+                value={c.job[queue].concurrency}
+                onChange={(v) => set(`job.${queue}.concurrency`, v)}
+              />
+            </Show>
+          )}
+        </For>
+      </Group>
     ),
   },
   {

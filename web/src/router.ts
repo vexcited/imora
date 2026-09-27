@@ -34,6 +34,11 @@ export const Router = createRouter({
         { path: ["/favorites", "/favorites/photos/:assetId"], component: lazy(() => import("./pages/Favorites")) },
         { path: ["/archive", "/archive/photos/:assetId"], component: lazy(() => import("./pages/Archive")) },
         { path: "/admin/users", component: lazy(() => import("./pages/AdminUsers")) },
+        { path: "/admin/users/:id", component: lazy(() => import("./pages/AdminUser")) },
+        { path: "/admin/queues", component: lazy(() => import("./pages/AdminQueues")) },
+        { path: "/admin/queues/:name", component: lazy(() => import("./pages/AdminQueue")) },
+        { path: "/admin/server-status", component: lazy(() => import("./pages/AdminServerStats")) },
+        { path: "/admin/storage-migration", component: lazy(() => import("./pages/AdminStorageMigration")) },
         {
           path: ["/admin/settings", "/admin/settings/:section"],
           component: lazy(() => import("./pages/AdminSettings")),
