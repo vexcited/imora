@@ -1,19 +1,21 @@
-//! user profile pictures, stored as `<media location>/profile/<user id>/<uuid>.<ext>`.
+//! user profile pictures, stored as `<media location>/profile/<user id>/<uuid>.<format>`.
 
 use std::{
-    io::Cursor,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use jiff::Timestamp;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    db::User,
+    db::{User, raw::Sql},
+    error::{ApiError, ApiResult},
+    jobs::JobItem,
+    media::sharp::{self, Colorspace, Format, Input},
     state::AppState,
-    system_config::{ImageFormat, ThumbnailConfig},
+    system_config,
 };
 
 const MAX_DOWNLOAD: usize = 20 * 1024 * 1024;
@@ -24,35 +26,104 @@ pub fn resolve(media_location: &Path, stored: &str) -> PathBuf {
     if path.is_absolute() { path.to_path_buf() } else { media_location.join(path) }
 }
 
-/// gallery's profile thumbnail: the shortest side is scaled down to the configured
-/// size, never up, then encoded in the configured thumbnail format.
-fn thumbnail(bytes: &[u8], config: &ThumbnailConfig) -> anyhow::Result<Vec<u8>> {
-    let image = image::load_from_memory(bytes)?;
-    let shortest = image.width().min(image.height());
+pub enum Source {
+    File(PathBuf),
+    Buffer(Vec<u8>),
+}
 
-    let image = if shortest > config.size {
-        let scale = f64::from(config.size) / f64::from(shortest);
-        let width = (f64::from(image.width()) * scale).round() as u32;
-        let height = (f64::from(image.height()) * scale).round() as u32;
-        image.resize_exact(width, height, FilterType::Lanczos3)
-    } else {
-        image
+/// `generateProfileImage`: the configured thumbnail of `source`, written in the user's profile folder.
+pub async fn generate(state: &AppState, user: Uuid, source: Source) -> anyhow::Result<PathBuf> {
+    let config = system_config::load_value(&mut state.db()).await.map_err(|e| anyhow::anyhow!(e.message))?;
+    let image = &config["image"];
+    let format = Format::parse(image["thumbnail"]["format"].as_str().unwrap_or("webp"));
+    let quality = image["thumbnail"]["quality"].as_i64().unwrap_or(80) as i32;
+    let progressive = image["thumbnail"]["progressive"].as_bool().unwrap_or(false);
+    let size = image["thumbnail"]["size"].as_i64().unwrap_or(250) as i32;
+    let colorspace = Colorspace::parse(image["colorspace"].as_str().unwrap_or("p3"));
+
+    let folder = state.config.media_location.join("profile").join(user.to_string());
+    std::fs::create_dir_all(&folder)?;
+    let output = folder.join(format!("{}.{}", Uuid::new_v4(), format.extension()));
+
+    let options = sharp::Options {
+        colorspace: Some(colorspace),
+        process_invalid_images: false,
+        size: Some(size),
+        ..Default::default()
+    };
+    let path = output.clone();
+    tokio::task::spawn_blocking(move || {
+        let input = match &source {
+            Source::File(path) => Input::File(path),
+            Source::Buffer(bytes) => Input::Buffer(bytes),
+        };
+        sharp::thumbnail(input, &options, format, quality, progressive, &path)
+    })
+    .await??;
+    Ok(output)
+}
+
+async fn queue_delete(state: &AppState, files: Vec<String>) -> ApiResult<()> {
+    state.jobs.queue(JobItem::new("FileDelete", json!({ "files": files }))).await.map_err(ApiError::internal)
+}
+
+/// stores `path` as the profile image, answering with the path and change date.
+async fn store(state: &AppState, user: Uuid, path: &Path) -> ApiResult<(String, String)> {
+    let path = path.to_string_lossy().into_owned();
+    let changed_at = crate::dto::iso(Timestamp::now());
+    let mut sql = Sql::default();
+    let (path_param, changed, id) = (sql.param(&path), sql.param(&changed_at), sql.param(user));
+    sql.push(&format!(
+        r#"update "user" set "profileImagePath" = {path_param}, "profileChangedAt" = {changed}::timestamptz, "updatedAt" = now() where "id" = {id}::uuid and "user"."deletedAt" is null returning "id""#
+    ));
+    sql.uuids_column(&mut state.db()).await?;
+    Ok((path, changed_at))
+}
+
+async fn current_path(state: &AppState, user: Uuid) -> ApiResult<String> {
+    let mut sql = Sql::default();
+    let id = sql.param(user);
+    sql.push(&format!(r#"select "profileImagePath" from "user" where "id" = {id}::uuid and "deletedAt" is null"#));
+    sql.text(&mut state.db()).await?.ok_or_else(|| ApiError::bad_request("User not found"))
+}
+
+/// `createProfileImage` for an uploaded file.
+pub async fn create(state: &AppState, user: Uuid, upload: &Path) -> ApiResult<Value> {
+    let old_path = current_path(state, user).await?;
+    let uploaded = upload.to_string_lossy().into_owned();
+
+    let generated = match generate(state, user, Source::File(upload.to_path_buf())).await {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::debug!("unable to process the profile image: {error}");
+            queue_delete(state, vec![uploaded]).await?;
+            return Err(ApiError::bad_request("Unable to process profile image"));
+        }
     };
 
-    match config.format {
-        ImageFormat::Jpeg => {
-            let mut output = Cursor::new(Vec::new());
-            DynamicImage::ImageRgb8(image.to_rgb8())
-                .write_with_encoder(JpegEncoder::new_with_quality(&mut output, config.quality))?;
-            Ok(output.into_inner())
-        }
-        ImageFormat::Webp => {
-            let rgba = image.to_rgba8();
-            let encoded =
-                webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height()).encode(f32::from(config.quality));
-            Ok(encoded.to_vec())
-        }
+    let (path, changed_at) = store(state, user, &generated).await?;
+    let mut files = vec![uploaded];
+    if !old_path.is_empty() {
+        files.push(old_path);
     }
+    queue_delete(state, files).await?;
+    Ok(json!({ "userId": user, "profileImagePath": path, "profileChangedAt": changed_at }))
+}
+
+/// `deleteProfileImage`.
+pub async fn delete(state: &AppState, user: Uuid) -> ApiResult<()> {
+    let path = current_path(state, user).await?;
+    if path.is_empty() {
+        return Err(ApiError::bad_request("Can't delete a missing profile Image"));
+    }
+    let changed_at = crate::dto::iso(Timestamp::now());
+    let mut sql = Sql::default();
+    let (changed, id) = (sql.param(&changed_at), sql.param(user));
+    sql.push(&format!(
+        r#"update "user" set "profileImagePath" = '', "profileChangedAt" = {changed}::timestamptz, "updatedAt" = now() where "id" = {id}::uuid and "user"."deletedAt" is null returning "id""#
+    ));
+    sql.uuids_column(&mut state.db()).await?;
+    queue_delete(state, vec![path]).await
 }
 
 async fn download(url: &str) -> anyhow::Result<Vec<u8>> {
@@ -68,27 +139,12 @@ async fn download(url: &str) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// downloads the picture at `url` and makes it the profile image of `user`.
-pub async fn sync_from_url(
-    state: &AppState,
-    db: &mut toasty::Db,
-    user: &mut User,
-    url: &str,
-    config: &ThumbnailConfig,
-) -> anyhow::Result<()> {
+/// `syncProfilePicture`: downloads the picture at `url` and makes it the profile image of `user`.
+pub async fn sync_from_url(state: &AppState, user: &mut User, url: &str) -> anyhow::Result<()> {
     let bytes = download(url).await?;
-    let config = config.clone();
-    let format = config.format;
-    let encoded = tokio::task::spawn_blocking(move || thumbnail(&bytes, &config)).await??;
-
-    let folder = state.config.media_location.join("profile").join(user.id.to_string());
-    tokio::fs::create_dir_all(&folder).await?;
-    let path = folder.join(format!("{}.{}", Uuid::new_v4(), format.extension()));
-    tokio::fs::write(&path, encoded).await?;
-
-    let profile_image_path = path.to_string_lossy().into_owned();
-    toasty::update!(user { profile_image_path, profile_changed_at: Timestamp::now() }).exec(db).await?;
-
+    let path = generate(state, user.id, Source::Buffer(bytes)).await?;
+    let (path, _) = store(state, user.id, &path).await.map_err(|e| anyhow::anyhow!(e.message))?;
+    user.profile_image_path = path;
     tracing::info!("synced the oauth profile picture of user {}", user.id);
     Ok(())
 }
@@ -96,23 +152,11 @@ pub async fn sync_from_url(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::RgbImage;
 
     #[test]
     fn resolves_relative_keys() {
         let media = Path::new("/data");
         assert_eq!(resolve(media, "/opt/upload/profile/a.webp"), PathBuf::from("/opt/upload/profile/a.webp"));
         assert_eq!(resolve(media, "profile/a.webp"), PathBuf::from("/data/profile/a.webp"));
-    }
-
-    #[test]
-    fn scales_the_shortest_side() {
-        let mut png = Cursor::new(Vec::new());
-        RgbImage::new(1000, 500).write_to(&mut png, image::ImageFormat::Png).unwrap();
-
-        let config = ThumbnailConfig { format: ImageFormat::Webp, size: 250, quality: 80 };
-        let webp = thumbnail(png.get_ref(), &config).unwrap();
-        let output = image::load_from_memory(&webp).unwrap();
-        assert_eq!((output.width(), output.height()), (500, 250));
     }
 }

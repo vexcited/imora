@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route("/me", get(me).put(update_me).patch(update_me))
         .route("/me/calendar-heatmap", get(my_calendar_heatmap))
         .route("/me/preferences", get(my_preferences).put(update_my_preferences).patch(update_my_preferences))
+        .route("/profile-image", axum::routing::post(create_profile_image).delete(delete_profile_image))
         .route("/{id}/profile-image", get(profile_image))
 }
 
@@ -98,4 +99,44 @@ async fn my_calendar_heatmap(
     crate::http::Query(query): crate::http::Query<crate::server_stats::CalendarHeatmap>,
 ) -> ApiResult<Json<serde_json::Value>> {
     Ok(Json(crate::server_stats::calendar_heatmap(&mut state.db(), auth.user.id, query).await?))
+}
+
+/// `createProfileImage`: multer's single `file` field, without a file pipe.
+async fn create_profile_image(State(state): State<AppState>, request: Request) -> ApiResult<Response> {
+    use axum::{extract::FromRequestParts, http::StatusCode, response::IntoResponse};
+
+    use crate::upload::{PROFILE_DATA, ProfileStorage, multer};
+
+    let (mut parts, body) = request.into_parts();
+    let multipart = multer::is_multipart(&parts.headers);
+    let body = if multipart {
+        Some(body)
+    } else {
+        crate::http::body::read(&parts.headers, body).await?;
+        None
+    };
+    let auth = Auth::<perm::UserProfileImageUpdate>::from_request_parts(&mut parts, &state).await?;
+
+    let form = match body {
+        Some(body) => {
+            let mut storage = ProfileStorage { state: &state, auth: &auth };
+            multer::parse(&parts.headers, body, &[(PROFILE_DATA, 1)], &mut storage).await?
+        }
+        None => None,
+    };
+    let Some(file) = form.as_ref().and_then(|form| form.files.get(PROFILE_DATA)).and_then(|list| list.first()) else {
+        return Err(ApiError::internal("Cannot read properties of undefined (reading 'path')"));
+    };
+
+    let response = profile_image::create(&state, auth.user.id, &file.path).await?;
+    Ok((StatusCode::CREATED, Json(response)).into_response())
+}
+
+/// `deleteProfileImage`.
+async fn delete_profile_image(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserProfileImageDelete>,
+) -> ApiResult<axum::http::StatusCode> {
+    profile_image::delete(&state, auth.user.id).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }

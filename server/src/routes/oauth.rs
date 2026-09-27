@@ -308,9 +308,8 @@ async fn callback(
     };
 
     if let Some(picture) = profile.claim_str("picture").filter(|_| user.profile_image_path.is_empty()) {
-        let thumbnail = SystemConfig::load(&mut db).await?.image.thumbnail;
-        if let Err(error) = profile_image::sync_from_url(&state, &mut db, &mut user, picture, &thumbnail).await {
-            tracing::warn!("unable to sync the oauth profile picture: {error}");
+        if let Err(error) = profile_image::sync_from_url(&state, &mut user, picture).await {
+            tracing::warn!("Unable to sync oauth profile picture: {error}");
         }
         // gallery answers with the user as it was loaded, before the picture was stored.
         user.profile_image_path = String::new();

@@ -167,25 +167,7 @@ pub struct ImageConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ThumbnailConfig {
-    pub format: ImageFormat,
-    pub size: u32,
     pub quality: u8,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ImageFormat {
-    Jpeg,
-    Webp,
-}
-
-impl ImageFormat {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Jpeg => "jpeg",
-            Self::Webp => "webp",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
