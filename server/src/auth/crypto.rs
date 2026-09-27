@@ -58,8 +58,9 @@ mod tests {
 
     #[test]
     fn tokens_are_word_characters() {
+        // 32 bytes are 43 base64 characters, minus any `+` and `/` gallery strips too.
         let token = random_token();
-        assert!(token.len() >= 40);
+        assert!(!token.is_empty() && token.len() <= 43);
         assert!(token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     }
 

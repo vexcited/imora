@@ -13,6 +13,10 @@ pub type ApiResult<T> = Result<T, ApiError>;
 #[derive(Clone, Copy)]
 pub struct RouteError;
 
+/// set on answers from express' body parser, which runs before gallery assigns a correlation id.
+#[derive(Debug, Clone, Copy)]
+pub struct BodyParserError;
+
 /// an error rendered with the same `{ "message": ... }` body gallery returns.
 #[derive(Debug)]
 pub struct ApiError {
@@ -22,11 +26,18 @@ pub struct ApiError {
     /// an object `HttpException` body, sent as it is.
     pub body: Option<Box<serde_json::Value>>,
     in_route: bool,
+    body_parser: bool,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into(), errors: None, body: None, in_route: false }
+        Self { status, message: message.into(), errors: None, body: None, in_route: false, body_parser: false }
+    }
+
+    /// an error of the body parser, answered without gallery's correlation id.
+    pub fn body_parser(mut self) -> Self {
+        self.body_parser = true;
+        self
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -88,6 +99,9 @@ impl IntoResponse for ApiError {
         let mut response = (self.status, Json(body)).into_response();
         if self.in_route {
             response.extensions_mut().insert(RouteError);
+        }
+        if self.body_parser {
+            response.extensions_mut().insert(BodyParserError);
         }
         response
     }

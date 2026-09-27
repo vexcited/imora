@@ -122,7 +122,7 @@ async fn remove_assets(
     Id(id): Id,
     Body(dto): Body<BulkIds>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(albums::remove_assets(&mut state.db(), &auth, id, dto).await?))
+    Ok(Json(albums::remove_assets(&state, &auth, id, dto).await?))
 }
 
 async fn add_users(

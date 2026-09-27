@@ -4,7 +4,7 @@ use axum::http::{HeaderName, HeaderValue};
 
 use crate::{
     auth::oauth::OAuthClient, config::Config, http::middleware::helmet_headers, notifications::Notifier,
-    search::ml::MachineLearning,
+    search::ml::MachineLearning, socket::Socket,
 };
 
 #[derive(Clone)]
@@ -17,11 +17,13 @@ pub struct Inner {
     pub helmet: Vec<(HeaderName, HeaderValue)>,
     pub notifier: Notifier,
     pub machine_learning: MachineLearning,
+    pub socket: Socket,
 }
 
 impl AppState {
     pub fn new(db: toasty::Db, config: Config) -> Self {
         let helmet = helmet_headers(config.helmet.as_ref());
+        let socket = Socket::new(config.redis.clone());
         Self(Arc::new(Inner {
             db,
             config,
@@ -29,6 +31,7 @@ impl AppState {
             helmet,
             notifier: Notifier::default(),
             machine_learning: MachineLearning::default(),
+            socket,
         }))
     }
 

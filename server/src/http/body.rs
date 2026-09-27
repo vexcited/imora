@@ -59,9 +59,9 @@ impl<S: Send + Sync> FromRequest<S> for Payload {
             return Ok(Self(None));
         }
 
-        let bytes = to_bytes(req.into_body(), LIMIT)
-            .await
-            .map_err(|_| ApiError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "request entity too large"))?;
+        let bytes = to_bytes(req.into_body(), LIMIT).await.map_err(|_| {
+            ApiError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "request entity too large").body_parser()
+        })?;
 
         if bytes.is_empty() {
             return Ok(Self(Some(Value::Object(Map::new()))));
@@ -73,12 +73,12 @@ impl<S: Send + Sync> FromRequest<S> for Payload {
 
         let text = String::from_utf8_lossy(&bytes);
         if let Some(message) = json_error::strict_error(&text) {
-            return Err(ApiError::bad_request(message));
+            return Err(ApiError::bad_request(message).body_parser());
         }
 
         serde_json::from_str(&text)
             .map(|value| Self(Some(value)))
-            .map_err(|error| ApiError::bad_request(error.to_string()))
+            .map_err(|error| ApiError::bad_request(error.to_string()).body_parser())
     }
 }
 

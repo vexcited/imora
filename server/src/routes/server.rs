@@ -15,21 +15,6 @@ use crate::{
 /// pick compatible behavior.
 pub const COMPAT_VERSION: (u32, u32, u32) = (5, 7, 0);
 
-const MEMORY_TYPES: [&str; 12] = [
-    "on_this_day",
-    "birthday",
-    "recent_trip",
-    "month_recap",
-    "favorites_throwback",
-    "on_this_day_place",
-    "season_recap",
-    "people_together",
-    "video_moments",
-    "trip_anniversary",
-    "themed",
-    "person_throwback",
-];
-
 /// the sync request types gallery accepts, advertised verbatim.
 const SYNC_REQUEST_TYPES: [&str; 43] = [
     "AlbumsV1",
@@ -147,7 +132,7 @@ struct ServerConfig {
     map_light_style_url: String,
     maintenance_mode: bool,
     min_faces: u32,
-    available_memory_types: [&'static str; 12],
+    available_memory_types: Vec<&'static str>,
 }
 
 async fn config(State(state): State<AppState>) -> ApiResult<Json<ServerConfig>> {
@@ -172,7 +157,7 @@ async fn config(State(state): State<AppState>) -> ApiResult<Json<ServerConfig>> 
         map_light_style_url: config.map.light_style,
         maintenance_mode: false,
         min_faces: config.machine_learning.facial_recognition.min_faces,
-        available_memory_types: MEMORY_TYPES,
+        available_memory_types: crate::memories::available_type_list(&config.memories),
     })
 }
 

@@ -18,6 +18,7 @@ use crate::{
     dto::{LoginResponse, UserAdminResponse, iso},
     error::{ApiError, ApiResult, ok},
     http::{Body, Dto, Payload, Validator},
+    socket,
     state::AppState,
     system_config::SystemConfig,
     users::{self, NewSession, NewUser},
@@ -108,6 +109,9 @@ async fn admin_sign_up(
             oauth_id: String::new(),
             storage_label: Some("admin".into()),
             quota_size_in_bytes: None,
+            avatar_color: None,
+            pin_code: None,
+            should_change_password: None,
         },
     )
     .await?;
@@ -194,6 +198,7 @@ async fn logout(
             id_token = session.oauth_bearer_token.clone();
             session.delete().exec(&mut db).await?;
         }
+        socket::events::session_delete(&state, current.id);
     }
 
     let redirect_uri = if is_oauth { oauth_logout_url(&state, &mut db, id_token).await? } else { LOGIN_URL.into() };

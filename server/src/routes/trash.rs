@@ -20,5 +20,5 @@ async fn restore_assets(
     auth: Auth<perm::AssetDelete>,
     Body(dto): Body<BulkIds>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(assets::restore(&mut state.db(), &auth, dto.ids).await?))
+    Ok(Json(assets::restore(&state, &auth, dto.ids).await?))
 }

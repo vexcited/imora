@@ -763,7 +763,7 @@ pub async fn create(state: &AppState, auth: &AuthContext, dto: CreateAlbum) -> A
     let album = albums(&mut db, read).await?.into_iter().next().ok_or_else(|| ApiError::internal("album not found"))?;
 
     for member in &invited {
-        state.notifier.album_invite(&mut db, id, member.user_id, &auth.user.name).await;
+        state.notifier.album_invite(state, id, member.user_id, &auth.user.name).await;
     }
     Ok(to_json(map_album(&album)))
 }
@@ -921,9 +921,14 @@ async fn add_asset_ids(db: &mut toasty::Db, album: Uuid, ids: &[Uuid]) -> ApiRes
     Ok(())
 }
 
+/// the members of an album, the owner included.
+fn members(album: &AlbumRow) -> Vec<Uuid> {
+    album.album_users.iter().map(|u| u.user.id).collect()
+}
+
 /// the other members of an album, who get notified of new assets.
 fn recipients(album: &AlbumRow, user: Uuid) -> Vec<Uuid> {
-    album.album_users.iter().map(|u| u.user.id).filter(|id| *id != user).collect()
+    members(album).into_iter().filter(|id| *id != user).collect()
 }
 
 async fn touch(db: &mut toasty::Db, album: &AlbumRow, first_new: Uuid) -> ApiResult<()> {
@@ -996,7 +1001,8 @@ pub async fn add_assets(state: &AppState, auth: &AuthContext, id: Uuid, dto: Bul
         results.iter().filter(|(a, e)| e.is_none() && !contributed.contains(a)).map(|(a, _)| *a).collect();
     if let Some(&first) = owned_new.first() {
         touch(&mut db, &album, first).await?;
-        state.notifier.album_update(&state.db, id, &recipients(&album, user));
+        crate::socket::events::album_updated(state, id, &members(&album));
+        state.notifier.album_update(state, id, &recipients(&album, user));
     }
 
     Ok(Value::Array(results.into_iter().map(|(a, e)| bulk_result(a, e)).collect()))
@@ -1045,16 +1051,18 @@ pub async fn add_assets_to_albums(state: &AppState, auth: &AuthContext, dto: Alb
         result = json!({ "success": true });
         touch(&mut db, &album, missing[0]).await?;
         add_asset_ids(&mut db, album_id, &missing).await?;
-        touched.push((album_id, recipients(&album, user)));
+        touched.push((album_id, members(&album), recipients(&album, user)));
     }
-    for (album_id, recipients) in touched {
-        state.notifier.album_update(&state.db, album_id, &recipients);
+    for (album_id, members, recipients) in touched {
+        crate::socket::events::album_updated(state, album_id, &members);
+        state.notifier.album_update(state, album_id, &recipients);
     }
     Ok(result)
 }
 
 /// `removeAssets`.
-pub async fn remove_assets(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: BulkIds) -> ApiResult<Value> {
+pub async fn remove_assets(state: &AppState, auth: &AuthContext, id: Uuid, dto: BulkIds) -> ApiResult<Value> {
+    let db = &mut state.db();
     access::require(db, auth, Permission::AlbumAssetDelete, &[id]).await?;
     let album = find_or_fail(db, id, Some(auth.user.id), false).await?;
 
@@ -1109,6 +1117,9 @@ pub async fn remove_assets(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dt
     if album.album_thumbnail_asset_id.is_some_and(|thumbnail| all_removed.contains(&thumbnail)) {
         update_thumbnails(db).await?;
     }
+    if !all_removed.is_empty() {
+        crate::socket::events::album_updated(state, id, &members(&album));
+    }
     Ok(Value::Array(results.into_iter().map(|(a, e)| bulk_result(a, e)).collect()))
 }
 
@@ -1135,7 +1146,7 @@ pub async fn add_users(state: &AppState, auth: &AuthContext, id: Uuid, dto: AddU
             r#"insert into album_user ("userId", "albumId", role) values ({user}::uuid, {album_id}::uuid, {role}::album_user_role_enum) returning "albumId""#
         ));
         sql.uuids_column(&mut db).await?;
-        state.notifier.album_invite(&mut db, id, member.user_id, &auth.user.name).await;
+        state.notifier.album_invite(state, id, member.user_id, &auth.user.name).await;
     }
 
     let album = find_or_fail(&mut db, id, Some(auth.user.id), true).await?;

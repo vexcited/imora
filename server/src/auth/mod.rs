@@ -170,6 +170,23 @@ pub mod perm {
       SharedLinkCreate => Some("sharedLink.create");
       SharedLinkUpdate => Some("sharedLink.update");
       SharedLinkDelete => Some("sharedLink.delete");
+      UserUpdate => Some("user.update");
+      UserPreferenceRead => Some("userPreference.read");
+      UserPreferenceUpdate => Some("userPreference.update");
+      AdminUserCreate => Some("adminUser.create"), admin = true;
+      AdminUserRead => Some("adminUser.read"), admin = true;
+      AdminUserUpdate => Some("adminUser.update"), admin = true;
+      AdminUserDelete => Some("adminUser.delete"), admin = true;
+      AdminSessionRead => Some("adminSession.read"), admin = true;
+      SystemConfigRead => Some("systemConfig.read"), admin = true;
+      SystemConfigUpdate => Some("systemConfig.update"), admin = true;
+      MemoryRead => Some("memory.read");
+      MemoryCreate => Some("memory.create");
+      MemoryStatistics => Some("memory.statistics");
+      MemoryUpdate => Some("memory.update");
+      MemoryDelete => Some("memory.delete");
+      MemoryAssetCreate => Some("memoryAsset.create");
+      MemoryAssetDelete => Some("memoryAsset.delete");
     }
 }
 
@@ -249,8 +266,30 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 async fn authenticate(parts: &Parts, state: &AppState) -> ApiResult<AuthContext> {
-    let headers = &parts.headers;
-    let query = query_params(parts);
+    authenticate_with(&parts.headers, &query_params(parts), state).await
+}
+
+/// gallery's socket handshake, `authenticate` with the headers only and the default `all`
+/// permission, on a route that is neither admin only nor open to shared links.
+pub async fn authenticate_socket(headers: &HeaderMap, state: &AppState) -> ApiResult<AuthContext> {
+    let auth = authenticate_with(headers, &HashMap::new(), state).await?;
+    if auth.shared_link.is_some() {
+        tracing::warn!("denied access to non-shared route: /api/socket.io");
+        return Err(ApiError::forbidden("Forbidden"));
+    }
+    if let Some(api_key) = &auth.api_key {
+        if !is_granted(&["all"], &api_key.permissions) {
+            return Err(ApiError::forbidden("Missing required permission: all"));
+        }
+    }
+    Ok(auth)
+}
+
+async fn authenticate_with(
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    state: &AppState,
+) -> ApiResult<AuthContext> {
     let query_value = |key: &str| query.get(key).map(String::as_str).filter(|v| !v.is_empty());
     let cookies = CookieJar::from_headers(headers);
 
