@@ -23,6 +23,7 @@ import IconSimilar from "~icons/tabler/photo-search";
 import IconTag from "~icons/tabler/face-id";
 
 import AlbumPicker from "../albums/AlbumPicker";
+import { on } from "../realtime";
 import { albums, type Album } from "../albums/api";
 import type { User } from "../api";
 import Spinner from "../components/Spinner";
@@ -54,6 +55,8 @@ export type ViewerProps = {
   /** whether the open list loses an asset after `change`, trashing from photos does. */
   leaves?: (change: Change) => boolean;
   onRemoved?: (ids: string[]) => void;
+  /** the open list buckets by date added, like recently added. */
+  byAdded?: boolean;
   allowDownload?: boolean;
   album?: {
     id: string;
@@ -177,7 +180,8 @@ export default function Viewer(props: ViewerProps) {
   createEffect(
     () => {
       const current = asset();
-      const month = current?.id === props.id ? `${current.localDateTime.slice(0, 7)}-01` : undefined;
+      const date = props.byAdded ? current?.createdAt : current?.localDateTime;
+      const month = current?.id === props.id ? `${date?.slice(0, 7)}-01` : undefined;
       return [props.id, month] as const;
     },
     ([id, month]) =>
@@ -364,6 +368,20 @@ export default function Viewer(props: ViewerProps) {
   };
 
   const closeMenu = () => document.getElementById("viewer-menu")?.hidePopover();
+
+  // gallery's `TimelineAssetViewer` follows live changes of the shown asset.
+  onSettled(() => {
+    const refresh = (changed: Asset) => {
+      const id = untrack(shownId);
+      if (changed.id !== id || !signedIn()) return;
+      assets.get(id, props.share).then(
+        (loaded) => untrack(shownId) === id && setAsset(loaded),
+        () => {},
+      );
+    };
+    const offs = [on("on_asset_update", refresh), on("on_upload_success", refresh)];
+    return () => offs.forEach((off) => off());
+  });
 
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {

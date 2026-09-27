@@ -1,6 +1,9 @@
 // the people, faces and face suggestion endpoints.
 
+import { createSignal } from "solid-js";
+
 import { api } from "../api";
+import { on } from "../realtime";
 
 export type Person = {
   id: string;
@@ -94,8 +97,14 @@ export const faces = {
   remove: (faceId: string) => api<void>("DELETE", `/faces/${faceId}`, { force: false }),
 };
 
-export const personThumbnail = (person: Pick<Person, "id" | "updatedAt">) =>
-  `/api/people/${person.id}/thumbnail${person.updatedAt ? `?updatedAt=${encodeURIComponent(person.updatedAt)}` : ""}`;
+// gallery bumps `updatedAt` when a new portrait is ready, which changes the url.
+const [portraits, setPortraits] = createSignal(new Map<string, string>());
+on("on_person_thumbnail", (id) => setPortraits((map) => new Map(map).set(id, new Date().toISOString())));
+
+export const personThumbnail = (person: Pick<Person, "id" | "updatedAt">) => {
+  const updatedAt = portraits().get(person.id) ?? person.updatedAt;
+  return `/api/people/${person.id}/thumbnail${updatedAt ? `?updatedAt=${encodeURIComponent(updatedAt)}` : ""}`;
+};
 
 export const faceThumbnail = (personId: string, faceId: string) => `/api/people/${personId}/faces/${faceId}/thumbnail`;
 

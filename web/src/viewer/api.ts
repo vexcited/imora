@@ -48,6 +48,7 @@ export type Asset = {
   thumbhash: string | null;
   fileCreatedAt?: string;
   localDateTime: string;
+  createdAt?: string;
   isFavorite?: boolean;
   isArchived?: boolean;
   isTrashed?: boolean;

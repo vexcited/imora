@@ -10,6 +10,8 @@ import IconPlay from "~icons/tabler/player-play-filled";
 import IconStack from "~icons/tabler/stack-2";
 
 import Spinner from "../components/Spinner";
+import { batched, on } from "../realtime";
+import type { Asset } from "../viewer/api";
 import {
   getBucket,
   getBuckets,
@@ -52,6 +54,8 @@ const formatDuration = (ms: number) => {
   const rest = String(seconds % 60).padStart(2, "0");
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
 };
+
+type LiveChange = { kind: "add" | "update"; asset: Asset } | { kind: "remove"; id: string };
 
 export type PlacedTile = { asset: TimelineAsset; top: number; left: number; width: number; height: number };
 type PlacedHeader = { key: string; top: number; text: string; kind: "month" | "day"; count?: number };
@@ -172,6 +176,8 @@ type TimelineProps = {
   options: TimelineOptions;
   /** scrolls with the grid, above the first month. */
   header?: JSX.Element;
+  /** a header that shows how many assets the timeline holds. */
+  heading?: (total: () => number | undefined) => JSX.Element;
   empty?: JSX.Element;
   selection?: Selection;
   onOpen?: (asset: TimelineAsset) => void;
@@ -334,10 +340,30 @@ export default function Timeline(props: TimelineProps) {
     return placed;
   });
 
+  const total = createMemo(() => buckets()?.reduce((sum, bucket) => sum + bucket.count, 0));
   const skeletons = createMemo(() => nearby().filter((section) => !section.loaded));
 
   // the month list, which neighbor lookups can wait on before the grid mounted.
   const listed = untrack(() => getBuckets(props.options));
+
+  function removeAssets(ids: string[]) {
+    const gone = new Set(ids);
+    const counts = new Map<string, number>();
+    setLoaded((map) => {
+      const next = new Map<string, TimelineAsset[]>();
+      for (const [key, assets] of map) {
+        const kept = assets.filter((asset) => !gone.has(asset.id));
+        counts.set(key, assets.length - kept.length);
+        next.set(key, kept);
+      }
+      return next;
+    });
+    setBuckets((list) =>
+      list
+        ?.map((bucket) => ({ ...bucket, count: bucket.count - (counts.get(bucket.timeBucket) ?? 0) }))
+        .filter((bucket) => bucket.count > 0),
+    );
+  }
 
   const fetchBucket = async (key: string) => {
     const known = loaded().get(key);
@@ -391,24 +417,78 @@ export default function Timeline(props: TimelineProps) {
         }
       }
     },
-    remove(ids) {
-      const gone = new Set(ids);
-      const counts = new Map<string, number>();
+    remove: removeAssets,
+  });
+
+  // gallery's live updates: removals apply to every timeline, changed assets are refreshed where
+  // they are shown, and new ones only land in timelines they match, `canInsertAssetFromLiveEvent`.
+  // the months they touch are fetched again, so the server's own filters decide.
+  const insertable = (asset: Asset) => {
+    const options = props.options;
+    const mismatched = (option: unknown, value: unknown) => option !== undefined && String(option) !== String(value);
+    if (
+      ["albumId", "personId", "spaceId", "timelineAlbumId", "timelineSpaceId", "key", "slug"].some(
+        (key) => options[key],
+      )
+    )
+      return false;
+    if (mismatched(options.visibility, asset.visibility) || mismatched(options.isFavorite, asset.isFavorite))
+      return false;
+    if (mismatched(options.isTrashed, asset.isTrashed)) return false;
+    if (options.tagId && !asset.tags?.some((tag) => tag.id === options.tagId)) return false;
+    if (options.userId && !options.withPartners && asset.ownerId !== options.userId) return false;
+    return true;
+  };
+  const monthOf = (asset: Asset) => {
+    const date = props.options.orderBy === "createdAt" ? asset.createdAt : asset.localDateTime;
+    return date ? `${date.slice(0, 7)}-01` : undefined;
+  };
+  const monthHolding = (id: string) => {
+    for (const [key, assets] of loaded()) if (assets.some((asset) => asset.id === id)) return key;
+  };
+  const applyChanges = async (changes: LiveChange[]) => {
+    const removed = changes.flatMap((change) => (change.kind === "remove" ? [change.id] : []));
+    if (removed.length) removeAssets(removed);
+    const months = new Set<string>();
+    for (const change of changes) {
+      if (change.kind === "remove") continue;
+      const holding = monthHolding(change.asset.id);
+      if (!holding && !insertable(change.asset)) continue;
+      if (holding) months.add(holding);
+      const month = monthOf(change.asset);
+      if (month) months.add(month);
+    }
+    if (!months.size) return;
+    try {
+      const list = await getBuckets(props.options);
+      const refreshed = await Promise.all(
+        [...months]
+          .filter((key) => loaded().has(key))
+          .map(async (key) => [key, await getBucket(props.options, key)] as const),
+      );
       setLoaded((map) => {
-        const next = new Map<string, TimelineAsset[]>();
-        for (const [key, assets] of map) {
-          const kept = assets.filter((asset) => !gone.has(asset.id));
-          counts.set(key, assets.length - kept.length);
-          next.set(key, kept);
-        }
+        const next = new Map(map);
+        for (const [key, assets] of refreshed) next.set(key, assets);
         return next;
       });
-      setBuckets((list) =>
-        list
-          ?.map((bucket) => ({ ...bucket, count: bucket.count - (counts.get(bucket.timeBucket) ?? 0) }))
-          .filter((bucket) => bucket.count > 0),
-      );
-    },
+      setBuckets(list);
+    } catch (error) {
+      setError((error as Error).message);
+    }
+  };
+
+  onSettled(() => {
+    const changes = batched<LiveChange>((items) => void applyChanges(items));
+    const unsubscribe = [
+      on("on_upload_success", (asset) => changes.push({ kind: "add", asset })),
+      on("on_asset_update", (asset) => changes.push({ kind: "update", asset })),
+      on("on_asset_trash", (ids) => changes.push(...ids.map((id) => ({ kind: "remove" as const, id })))),
+      on("on_asset_delete", (id) => changes.push({ kind: "remove", id })),
+    ];
+    return () => {
+      changes.cancel();
+      for (const off of unsubscribe) off();
+    };
   });
 
   onSettled(() => {
@@ -448,7 +528,10 @@ export default function Timeline(props: TimelineProps) {
   return (
     <div class="absolute inset-0">
       <div ref={scroller} class="timeline-scroller h-full overflow-y-auto overflow-x-hidden">
-        <div ref={header}>{props.header}</div>
+        <div ref={header}>
+          {props.header}
+          {props.heading?.(total)}
+        </div>
         <Show when={error()}>
           {(message) => <p class="px-6 py-10 text-center text-sm text-danger dark:text-danger-dark">{message()}</p>}
         </Show>

@@ -8,7 +8,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": process.env.IMORA_API ?? "http://localhost:2284",
+      "/api": { target: process.env.IMORA_API ?? "http://localhost:2284", ws: true },
     },
   },
 });
