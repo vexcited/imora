@@ -3,8 +3,6 @@
 //! gallery keeps the config it last loaded in memory and reloads it on `ConfigUpdate`, which a
 //! save here sends to its nodes through the socket cluster.
 
-use std::time::Duration;
-
 use serde_json::Value;
 
 use super::{defaults, load_value, schema, zod};
@@ -136,44 +134,12 @@ fn valid_storage_template(template: &str) -> bool {
     handlebars.render("t", &Value::Object(data)).is_ok()
 }
 
-/// nodemailer's `verify`: connect, greet and log in when credentials are set.
-async fn verify_smtp(transport: &Value) -> Result<(), String> {
-    use lettre::{
-        AsyncSmtpTransport, Tokio1Executor,
-        transport::smtp::{
-            authentication::Credentials,
-            client::{Tls, TlsParameters},
-        },
-    };
-
-    let host = transport["host"].as_str().unwrap_or_default();
-    let port = transport["port"].as_u64().unwrap_or(0) as u16;
-    let tls = TlsParameters::builder(host.to_string())
-        .dangerous_accept_invalid_certs(transport["ignoreCert"] == true)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
-        .port(port)
-        .timeout(Some(Duration::from_secs(5)))
-        .tls(if transport["secure"] == true { Tls::Wrapper(tls) } else { Tls::Opportunistic(tls) });
-    let username = transport["username"].as_str().unwrap_or_default();
-    let password = transport["password"].as_str().unwrap_or_default();
-    if !username.is_empty() || !password.is_empty() {
-        builder = builder.credentials(Credentials::new(username.into(), password.into()));
-    }
-    match builder.build::<Tokio1Executor>().test_connection().await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("connection refused".into()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 /// the `ConfigValidate` handlers, in the order gallery registers them.
 async fn check(new: &Value, old: &Value) -> Result<(), String> {
     let smtp = &new["notifications"]["smtp"];
     if smtp["enabled"] == true
         && !lodash::is_equal(&old["notifications"]["smtp"], smtp)
-        && let Err(error) = verify_smtp(&smtp["transport"]).await
+        && let Err(error) = crate::smtp::verify(&smtp["transport"]).await
     {
         tracing::error!("Failed to validate SMTP configuration: {error}");
         return Err("Invalid SMTP configuration".into());
