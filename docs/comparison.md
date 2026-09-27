@@ -88,7 +88,8 @@ Gallery's OpenAPI schemas.
   mime-db 1.54 flags them), then br, gzip or deflate from 1 KB on, negotiated like negotiator 0.6.4.
 - [x] The correlation id is echoed on `/api` routes only. Body parser errors carry `x-correlation-id: undefined`
   and no `Vary`, as in Gallery where the parser answers before either middleware runs.
-- [ ] `/favicon.ico` and the rest of Gallery's static web files are not served; Imora's web app has its own assets.
+- [x] `/favicon.ico` and `/favicon.svg` are served from Imora's own web app, with the Imora mark, in place of
+  Gallery's static web files.
 
 ### Realtime socket
 
