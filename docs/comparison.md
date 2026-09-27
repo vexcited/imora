@@ -17,17 +17,17 @@ Each one was checked against Imora's web and server code by reading it, so a few
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 154 | | 217 |
+| Server API operations | 167 | | 204 |
 | Route map | 8 | 12 | 22 |
-| App shell | 25 | 42 | 117 |
+| App shell | 31 | 44 | 109 |
 | Auth | 5 | 5 | 20 |
 | User settings | 10 | 22 | 44 |
-| Timeline and timeline pages | 30 | 47 | 173 |
+| Timeline and timeline pages | 42 | 50 | 158 |
 | Asset viewer | 22 | 63 | 136 |
 | Memories | 21 | 6 | 2 |
-| Albums | 21 | 29 | 58 |
+| Albums | 21 | 30 | 57 |
 | Explore | 3 | 5 | 0 |
-| Sharing | 19 | 22 | 46 |
+| Sharing | 22 | 22 | 43 |
 | People and faces | 24 | 35 | 45 |
 | Search | 9 | 23 | 14 |
 | Command palette | 5 | 26 | 82 |
@@ -37,7 +37,7 @@ Each one was checked against Imora's web and server code by reading it, so a few
 | Import (Google Takeout) | 0 | 0 | 45 |
 | Fork concepts | 4 | 13 | 44 |
 | Administration | 109 | 159 | 259 |
-| **Web total** | **315** | **511** | **1,402** |
+| **Web total** | **336** | **517** | **1,375** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -47,8 +47,8 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
   External libraries, backups, notifications, integrity checks, nightly tasks and memory generation are not ported,
   and the web app has no admin pages for queues, libraries, machine learning, video transcoding, images, storage
   template, backups or maintenance yet.
-- **No upload.** Upload, drag and drop, paste, the upload panel, the Takeout import and the "click to upload" empty
-  states all wait on it.
+- **Upload is done.** The file picker, drag and drop, paste, the upload panel, album and shared link uploads and
+  profile pictures work like Gallery's; the Takeout import is still missing.
 - **Shared spaces** (187 items, all missing) is the largest fork feature. Imora's queries follow Gallery's rules for
   spaces where they meet them, but refuse requests that would reach a space, and the production instance has none.
 - **Bulk actions.** Most `[~]` lines in the timeline, viewer and albums are selection bars that offer add to album,
@@ -58,8 +58,8 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-162 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
-status, body, key order, headers, cookies, validation messages and database writes. That is checked by 66 flows in
+167 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
+status, body, key order, headers, cookies, validation messages and database writes. That is checked by 69 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
 
@@ -73,12 +73,12 @@ Gallery's OpenAPI schemas.
   updates.
 - [~] Session device names come from Imora's own user agent parser, not ua-parser-js, so rare browsers may be named
   differently.
-- [~] Profile pictures imported from the OAuth provider have the same format and size, but different bytes, because
-  Gallery's image library embeds a colour profile.
+- [x] Profile pictures, uploaded or imported from the OAuth provider, go through the same libvips pipeline as
+  Gallery's and come out byte for byte the same.
 - [~] `/server/about` leaves out the versions of tools Imora does not run (Node.js, FFmpeg, ImageMagick, libvips,
   ExifTool).
 - [~] Requests that would reach a shared space return an error instead of Gallery's answer.
-- [~] Shared links store "allow upload", but visitors cannot upload.
+- [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
 - [ ] The admin face cleanup routes are left out, since they run as background scans.
 
 ### Outside the OpenAPI spec
@@ -108,9 +108,10 @@ Gallery's OpenAPI schemas.
   `AppRestartV1`, `AssetUploadReadyV2`, `AssetEditReadyV2`) reach clients connected to Imora, and the other way round.
 - [x] A config save tells Gallery's nodes through the cluster (`ConfigUpdate`), so they reload it at once, and
   Imora answers Gallery's `AppRestart` cluster request.
-- [ ] Imora never emits the events that only jobs or missing features trigger in Gallery: `on_upload_success`,
-  `on_asset_update`, `on_asset_hidden`, `on_asset_delete`, `on_asset_stack_update`, `on_person_thumbnail`,
-  `on_user_delete`, `AssetUploadReadyV2`, `AssetEditReadyV2`, `AppRestartV1`.
+- [x] Imora's workers emit the events Gallery's jobs do: `on_upload_success`, `AssetUploadReadyV2`,
+  `on_asset_update`, `on_asset_hidden` and `on_person_thumbnail`.
+- [ ] Imora never emits the events of features it does not have: `on_asset_delete`, `on_asset_stack_update`,
+  `on_user_delete`, `AssetEditReadyV2`, `AppRestartV1`.
 
 ### Operations
 
@@ -155,12 +156,12 @@ Gallery's OpenAPI schemas.
 - [ ] `GET /asset-files/{id}` getAssetFile
 - [ ] `GET /asset-files/{id}/download` downloadAssetFile
 
-#### Assets (9 of 26)
+#### Assets (11 of 26)
 
 - [x] `DELETE /assets` deleteAssets
-- [ ] `POST /assets` uploadAsset
+- [x] `POST /assets` uploadAsset
 - [x] `PUT /assets` updateAssets, deprecated
-- [ ] `POST /assets/bulk-upload-check` checkBulkUpload
+- [x] `POST /assets/bulk-upload-check` checkBulkUpload
 - [ ] `PUT /assets/copy` copyAsset
 - [ ] `POST /assets/jobs` runAssetJobs
 - [ ] `DELETE /assets/metadata` deleteBulkAssetMetadata
@@ -403,7 +404,7 @@ Gallery's OpenAPI schemas.
 - [x] `GET /search/suggestions/filters` getFilterSuggestions
 - [x] `GET /search/suggestions/tags` getTagSuggestions
 
-#### Server (7 of 15)
+#### Server (8 of 15)
 
 - [x] `GET /server/about` getAboutInfo
 - [ ] `GET /server/apk-links` getApkLinks
@@ -412,7 +413,7 @@ Gallery's OpenAPI schemas.
 - [ ] `DELETE /server/license` deleteServerLicense
 - [ ] `GET /server/license` getServerLicense
 - [ ] `PUT /server/license` setServerLicense
-- [ ] `GET /server/media-types` getSupportedMediaTypes
+- [x] `GET /server/media-types` getSupportedMediaTypes
 - [ ] `GET /server/ml-health` getMlHealth
 - [x] `GET /server/ping` pingServer
 - [x] `GET /server/statistics` getServerStatistics
@@ -570,7 +571,7 @@ Gallery's OpenAPI schemas.
 - [ ] `PATCH /user-groups/{id}` updateGroup
 - [ ] `PUT /user-groups/{id}/members` setMembers
 
-#### Users (7 of 16)
+#### Users (9 of 16)
 
 - [x] `GET /users` searchUsers
 - [x] `GET /users/me` getMyUser
@@ -584,8 +585,8 @@ Gallery's OpenAPI schemas.
 - [ ] `PUT /users/me/onboarding` setUserOnboarding
 - [x] `GET /users/me/preferences` getMyPreferences
 - [x] `PUT /users/me/preferences` updateMyPreferences, deprecated
-- [ ] `DELETE /users/profile-image` deleteProfileImage
-- [ ] `POST /users/profile-image` createProfileImage
+- [x] `DELETE /users/profile-image` deleteProfileImage
+- [x] `POST /users/profile-image` createProfileImage
 - [ ] `GET /users/{id}` getUser
 - [x] `GET /users/{id}/profile-image` getProfileImage
 
@@ -695,7 +696,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The open mobile sidebar overlay closes on every navigation. Imora: it closes when one of its links is followed, not on other navigation
 - [ ] Media player (media-chrome) labels are translated into the UI language. Imora: native video controls, no i18n
 - [~] The command palette is enabled globally. Imora: a global search palette, no command palette
-- [ ] Upload panel and download panel are mounted globally. Imora: needs upload; downloads go straight to the browser with a toast
+- [~] Upload panel and download panel are mounted globally. Imora: the upload panel is in the signed in layout and on shared link pages; downloads go straight to the browser with a toast
 - [~] A top loading bar appears during route changes after a 100ms delay, so fast loads do not flicker. Imora: a full-screen spinner while a lazy page loads, no bar
 - [~] The grid page stays in the DOM but is hidden while the asset viewer is open, and the `?at=` param scrolls the grid to an asset. Imora: the viewer overlays the grid, which stays mounted; no `?at=`
 
@@ -707,7 +708,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Ctrl+/ cycles the search mode smart, metadata, description, OCR while search is open [fork]. Imora: Tab and Shift+Tab cycle smart, file name, description and text modes
 - [ ] Shift+? opens the keyboard shortcuts modal from timeline and gallery grids
 - [ ] Ctrl+K selects the input in the legacy search bar. Imora: no legacy search bar, Ctrl+K opens the palette
-- [ ] Paste files anywhere (Ctrl+V) to upload them, ignored while typing in inputs. Imora: needs upload
+- [x] Paste files anywhere (Ctrl+V) to upload them, ignored while typing in inputs
 
 ### Keyboard shortcuts modal (every documented entry)
 - [ ] The modal has General, Actions and Scope prefixes columns under a logo header. Imora: no shortcuts modal
@@ -753,12 +754,12 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] `/link?target=activate_license&licenseKey=&activationKey=` forwards to /buy with the keys
 
 ### Drag and drop upload
-- [ ] Dragging files over the app shows a full-screen "Drop files to upload" overlay with a bouncing logo. Imora: needs upload
-- [ ] Dropping recursively collects files from dropped folders. Imora: needs upload
-- [ ] Files dropped on an album page upload into that album. Imora: needs upload
-- [ ] Files dropped in the locked folder upload as locked assets. Imora: needs upload
-- [ ] On shared-link pages, dropped files are routed to the shared-link upload flow. Imora: needs upload
-- [ ] Dragging elements inside the app does not trigger the overlay. Imora: needs upload
+- [x] Dragging files over the app shows a full-screen "Drop files to upload" overlay with a bouncing logo
+- [x] Dropping recursively collects files from dropped folders
+- [x] Files dropped on an album page upload into that album
+- [ ] Files dropped in the locked folder upload as locked assets. Imora: no locked folder page
+- [x] On shared-link pages, dropped files are routed to the shared-link upload flow
+- [x] Dragging elements inside the app does not trigger the overlay
 
 ### Top navigation bar
 - [ ] A "Skip to content" accessibility link
@@ -767,7 +768,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] From xl width up, a full-width global search trigger field is embedded in the bar [fork]. Imora: a fixed width search button from sm up
 - [ ] On searchable pages, a search sort dropdown sits next to the search field and switches to compact below lg [fork]
 - [x] Below xl, a magnifier icon button opens search instead of the field. Imora switches to the icon below sm
-- [ ] Upload button: text button from lg up, icon button below; hidden on admin pages. Imora: needs upload
+- [~] Upload button: text button from lg up, icon button below; hidden on admin pages. Imora: shown on admin pages too
 - [ ] The theme switcher button appears only when the theme preference is not "System"
 - [ ] The notifications bell shows a badged icon and an unread count bubble when there are unread items. Imora: no notifications API or UI
 - [ ] The Cast button appears only when a Google Cast destination is available, and is highlighted while casting
@@ -977,8 +978,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] User ID shown read-only
 - [x] Edit email and name, then save
 - [x] Storage label shown read-only
-- [~] Avatar color picker grid; picking a color removes any profile picture. Imora: the grid is on the account page; the profile picture is kept (`DELETE /users/profile-image` is missing)
-- [ ] Set profile picture from an asset in the cropper modal (pan and zoom); images with transparency are rejected. Imora: `POST /users/profile-image` is missing
+- [~] Avatar color picker grid; picking a color removes any profile picture. Imora: the grid is on the account page and keeps the picture, which has its own "Remove photo" button
+- [ ] Set profile picture from an asset in the cropper modal (pan and zoom); images with transparency are rejected. Imora: the account page uploads a picture from the computer, there is no cropper
 
 ### Usage statistics
 - [~] Photos, videos and total counts for Timeline, Favorites, Archive and Trash. Imora: one line with photo and video totals for the timeline and archive together
@@ -1255,7 +1256,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Smart search query mode (`?q=`): results replace the timeline, with a clearable query chip [fork]. Imora: smart search lives on the search page
 - [ ] In query mode, filter facets come from the smart search
 - [ ] Sort order from the URL (newest, oldest, relevance)
-- [ ] Empty state "Click to upload your first photo" opens the file picker. Imora: needs upload
+- [x] Empty state "Click to upload your first photo" opens the file picker
 - [~] Selection bar: share, select all, add to album or space, then for all-owned selections favorite plus the full menu. Imora: add to album, share and download only
 - [~] Full menu: download, stack/unstack, link/unlink, rotate, date, description, location, archive, tag, delete, locked folder, jobs. Imora: download only
 - [~] With non-owned assets in the selection, only a top-level Download is offered. Imora: the same three actions are offered whatever the ownership
@@ -1289,7 +1290,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] "Lock" header action re-locks the session and returns to Photos
 - [ ] Selection bar: select all (text button), move out of locked folder with confirmation
 - [ ] Selection menu: download, change date, change location, permanently delete
-- [ ] Files dropped on the locked page upload directly as locked. Imora: needs upload
+- [ ] Files dropped on the locked page upload directly as locked. Imora: no locked folder page
 - [ ] Empty state "Nothing here yet"
 
 ### Partner timeline
@@ -1343,21 +1344,21 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Empty state "No places". Imora: "No photos with a location yet."
 
 ### Upload
-- [ ] File picker restricted to the server-supported image and video extensions. Imora: needs upload
-- [ ] Unsupported files are rejected with a 10s toast
-- [ ] Drag and drop anywhere, with a full-screen "Drop files anywhere to upload" overlay
-- [ ] Recursive folder drop
-- [ ] Paste files from the clipboard to upload
-- [ ] Drops on an album page add the files to that album; drops on a shared link go to the shared link uploader
-- [ ] Deduplication: the file is SHA1-hashed in a worker and checked against the server; duplicates are skipped (trashed ones marked "In trash")
-- [ ] Upload panel with processed/total, uploaded/errors/duplicates counts, and per-file progress % with speed and ETA
-- [ ] Upload concurrency: 2 by default, adjustable from 1 to 50 in the panel settings cog
-- [ ] Minimize the panel to floating remaining and error counters
-- [ ] Per-file retry and dismiss on errors, and "dismiss all errors"
-- [ ] Duplicates get an open-in-new-tab link; finished files drop off after 1s
-- [ ] End-of-batch toasts for errors, success and skipped duplicates
+- [x] File picker restricted to the server-supported image and video extensions
+- [~] Unsupported files are rejected with a toast. Imora: the toast lasts 3.5s
+- [x] Drag and drop anywhere, with a full-screen "Drop files to upload" overlay
+- [x] Recursive folder drop
+- [x] Paste files from the clipboard to upload
+- [x] Drops on an album page add the files to that album; drops on a shared link go to the shared link uploader
+- [x] Deduplication: the file is SHA1-hashed in a worker and checked against the server; duplicates are skipped (trashed ones marked "In trash")
+- [x] Upload panel with processed/total, uploaded/errors/duplicates counts, and per-file progress % with speed and ETA
+- [~] Upload concurrency: 2 by default, adjustable from 1 to 50 in the panel settings cog. Imora: always 2
+- [x] Minimize the panel to floating remaining and error counters
+- [x] Per-file retry and dismiss on errors, and "dismiss all errors"
+- [x] Duplicates get an open-in-new-tab link; finished files drop off after 1s
+- [~] End-of-batch toasts for errors, success and skipped duplicates. Imora: one toast at a time, the duplicates one follows
 - [ ] Screen wake lock is held while uploads remain
-- [ ] Logout cancels uploads and clears the queue
+- [x] Logout cancels uploads and clears the queue
 
 ### Download
 - [x] A zip archive is split by the user's archive-size preference
@@ -1631,7 +1632,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Permanent delete asks for confirmation when that preference is on. Trashing shows an undo toast. Imora: trashing shows a toast without undo, there is no permanent delete.
 - [~] Only one of detail panel, activity panel or editor is open at a time. Imora: the detail panel is the only panel.
 - [ ] Mobile "open in app" banner on viewer links. It hands off to the `noodle-gallery://` app, shows dark over the viewer, and can be dismissed for 30 days. [fork]
-- [ ] Wake lock is used only while uploads are running, not in the viewer. Imora: no upload yet, so no wake lock at all.
+- [ ] Wake lock is used only while uploads are running, not in the viewer. Imora: uploads hold no wake lock.
 - [ ] Description modal used by the multi-select action.
 - [ ] Full-size map modal, used by the album map.
 
@@ -1772,7 +1773,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Photo picker (add photos mode)
 - [x] The picker's top bar shows "Add to album", or "{count} selected" once photos are picked, plus a close button.
 - [x] The "Add assets" button adds the picked photos to the album.
-- [ ] "Select from computer" uploads files from your computer and adds them to the album. Imora: no upload yet.
+- [~] "Select from computer" uploads files from your computer and adds them to the album. Imora: "Upload photos" in the album menu, or a drop on the page
 - [ ] [fork] The picker has its own filter panel with every section, including "not in any album" to find photos that are not in any album yet. An active filter chips bar and a "Clear all filters" empty state come with it.
 - [~] [fork] Add-to-album toasts are exact: all added, already in the album, partly added ("{n} of {total}") or none added, each with a "View album" button. Imora: the viewer says added or already in, the picker shows no toast, no counts or "View album".
 - [~] Escape closes the picker and returns to the previous scroll position. Imora: only the close button closes it, the album keeps its scroll under the layer.
@@ -1880,7 +1881,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Each card shows when the link expires: "Expired" in red, "Expires {relative date}" or "Expires ∞". Imora: links that never expire show nothing
 - [~] The card title is the album name, or "Individual share". Imora: individual links use their description as the title, or "Selected photos"
 - [x] The card shows the link description on one line when there is one
-- [~] Tags on each card show what the link allows: Upload, Download, EXIF and Password. Imora: Password, Downloads and "No metadata" badges, no Upload
+- [~] Tags on each card show what the link allows: Upload, Download, EXIF and Password. Imora: Password, Downloads, Uploads and "No metadata" badges
 - [~] Clicking a card opens the public link. Expired links cannot be clicked. Imora: an "Open link" button opens it, and expired links are not blocked
 - [x] Each card has "Edit link", "Copy link" and "Delete link" buttons on sm screens and up
 - [~] On mobile the same actions sit in a "Shared link options" menu. Imora: the buttons stay visible on mobile, no menu
@@ -1889,7 +1890,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Edit shared link (/shared-links/[id]/edit)
 - [~] The edit form opens as a modal over the list, with the header "Public album | {name}" or "Individual share | {description}". Imora: a dialog titled "Edit link", with no URL of its own
-- [~] Every field of the link can be changed: custom URL, password, description, expiration, metadata, download and upload. Confirm saves with a "Saved" toast. Imora: no upload, expiration only through presets or keep, and a "Link ready" step instead of a toast
+- [~] Every field of the link can be changed: custom URL, password, description, expiration, metadata, download and upload. Confirm saves with a "Saved" toast. Imora: expiration only through presets or keep, and a "Link ready" step instead of a toast
 - [x] Closing or saving returns to the list
 - [ ] An unknown link id redirects to the list. Imora: the edit form has no URL
 
@@ -1897,14 +1898,14 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The "Create link to share" modal explains who can see what, with separate wording for album links and individual links. Imora: the wording ("Anyone with this link can see the album / these photos") only shows once the link is made
 - [ ] [fork] A notice appears when some of the selected photos belong to other members and will be left out. Imora: needs shared spaces
 - [ ] [fork] A warning appears when a link made inside a space will make photos from other members public. Imora: needs shared spaces
-- [~] A new link starts with download on, metadata on, upload off and no expiration. Imora: same defaults, but there is no upload option
+- [x] A new link starts with download on, metadata on, upload off and no expiration
 - [~] A QR code modal opens right after the link is created. Imora: a "Link ready" step shows the address with a Copy button, no QR code
 - [~] The "Custom URL" field sets the /s/{slug} address and shows a live preview. A warning appears when it contains a forward slash. Imora: the field shows the /s/ prefix, no full preview and no slash warning
 - [x] A password field protects the link
 - [x] A description field is available
 - [x] A "Show metadata" switch is available
 - [x] The "Allow public user to download" switch is turned off and locked while metadata is hidden
-- [ ] An "Allow public user to upload" switch is available. Imora: needs upload
+- [x] An "Allow public user to upload" switch is available
 - [ ] An "Expire after" date picker sets a custom expiration date. Imora: presets only
 - [x] Expiration presets are Never, 1 day, 7 days, 30 days, 3 months and 1 year
 
@@ -1927,12 +1928,12 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] An invalid link shows "Page not found :/" with the error message from the server. Imora: a generic "This link does not work" message
 - [x] The album link viewer shows the album title, summary and description above the album timeline
 - [ ] The album link toolbar has a Cast button
-- [ ] The album link toolbar has an "Add photos" button when uploads are allowed. Imora: needs upload
+- [~] The album link toolbar has an "Add photos" button when uploads are allowed. Imora: an "Upload" button in the page header, for album and individual links
 - [ ] The album link toolbar has a Slideshow button when downloads are allowed and the album has photos
 - [~] The album link toolbar has a download-album button when downloads are allowed and the album has photos. Imora: "Download all" shows whenever downloads are allowed
 - [ ] The album link toolbar has a Map button when metadata is shown and the map feature is on. Imora: needs map
 - [~] The album link toolbar has a theme toggle and a logo that links home. Imora: logo only
-- [ ] Files dropped onto an album link are uploaded into the album. Imora: needs upload
+- [x] Files dropped onto an album link are uploaded into the album
 - [ ] When photos are selected on an album link, a bar offers select all and download (download only when downloads are allowed). Imora: no selection on share pages
 - [ ] An individual share with one photo and uploads off opens straight into the photo viewer
 - [x] Other individual shares show a photo grid

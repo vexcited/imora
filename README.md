@@ -47,6 +47,14 @@ a running instance.
   posts included) and `/assets/:id/original`. Albums, selections and shared links can be downloaded
   from the web app.
 
+- uploads: `POST /assets` (multer and busboy ported, so malformed forms, field order, latin1 file names
+  and every error answer like gallery), the `x-immich-checksum` and constraint duplicate paths, quota,
+  live photo links, shared link uploads, `POST /assets/bulk-upload-check`, `GET /server/media-types`
+  and `POST/DELETE /users/profile-image` through the same libvips pipeline as gallery's. The web app
+  uploads from the header button, drag and drop (folders too) or paste, hashes each file in a worker
+  to skip duplicates, shows gallery's upload panel, uploads into albums from their page and lets
+  shared link visitors upload when the link allows it. Profile pictures are set from account settings.
+
 - asset viewer: `GET/PUT/PATCH /assets/:id`, bulk `PUT/PATCH/DELETE /assets`, `/assets/:id/ocr`,
   `/assets/:id/video/playback`, `/trash/restore/assets` and `/stacks/:id`. The web app opens photos
   and videos from the photos, album, person and share pages at `<page>/photos/:id` with zoom, pinch,
