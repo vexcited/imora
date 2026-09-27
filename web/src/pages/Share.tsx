@@ -5,6 +5,7 @@ import IconDownload from "~icons/tabler/download";
 import IconLinkOff from "~icons/tabler/link-off";
 import IconLock from "~icons/tabler/lock";
 import IconPlay from "~icons/tabler/player-play-filled";
+import IconUpload from "~icons/tabler/upload";
 
 import { albumDates } from "../albums/api";
 import { ApiError } from "../api";
@@ -22,6 +23,9 @@ import {
 } from "../sharing/api";
 import { thumbnailUrl } from "../timeline/api";
 import Timeline, { placeholder } from "../timeline/Timeline";
+import DropZone from "../upload/DropZone";
+import UploadPanel from "../upload/UploadPanel";
+import { pickFiles, uploadFiles } from "../upload/uploads";
 import { createViewerRoute } from "../viewer/route";
 import Viewer from "../viewer/Viewer";
 
@@ -138,6 +142,8 @@ export default function Share() {
   const viewer = createViewerRoute(() => (params.key ? `/share/${params.key}` : `/s/${params.slug}`));
   const [state, setState] = createSignal<State>({ kind: "loading" });
   const [downloading, setDownloading] = createSignal(false);
+  // bumped after visitors upload, to rebuild the grid with their photos.
+  const [version, setVersion] = createSignal(0);
 
   onSettled(() => {
     sharedLinks
@@ -152,6 +158,16 @@ export default function Share() {
   const link = () => {
     const current = state();
     return current.kind === "ready" ? current.link : undefined;
+  };
+
+  const uploaded = async (ids: string[]) => {
+    if (!ids.length) return;
+    setState({ kind: "ready", link: await sharedLinks.me(auth()) });
+    setVersion((v) => v + 1);
+  };
+  const upload = async () => {
+    const files = await pickFiles();
+    if (files.length) await uploaded(await uploadFiles(files, { share: auth() }));
   };
 
   const title = () => {
@@ -209,6 +225,12 @@ export default function Share() {
             <Logo size={24} />
             Imora
           </a>
+          <Show when={link()?.allowUpload}>
+            <button class="btn-quiet" onClick={() => void upload()}>
+              <IconUpload class="size-4.5" />
+              Upload
+            </button>
+          </Show>
           <Show when={link()?.allowDownload}>
             <button class="btn-quiet" disabled={downloading()} onClick={download}>
               <IconDownload class="size-4.5" />
@@ -250,17 +272,25 @@ export default function Share() {
           >
             {(album) => (
               <div class="fixed inset-x-0 bottom-0 top-14">
-                <Timeline
-                  options={{ albumId: album().id, order: album().order, ...auth() }}
-                  header={header(current())}
-                  onOpen={viewer.open}
-                  controller={viewer.bind}
-                />
+                <For each={[version()]}>
+                  {() => (
+                    <Timeline
+                      options={{ albumId: album().id, order: album().order, ...auth() }}
+                      header={header(current())}
+                      onOpen={viewer.open}
+                      controller={viewer.bind}
+                    />
+                  )}
+                </For>
               </div>
             )}
           </Show>
         )}
       </Show>
+      <DropZone
+        target={() => (link()?.allowUpload ? { share: auth(), onUploaded: (ids) => void uploaded(ids) } : undefined)}
+      />
+      <UploadPanel />
       <Show when={link() && params.assetId}>
         <Viewer
           id={params.assetId!}

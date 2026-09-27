@@ -63,6 +63,7 @@ export default function LinkDialog(props: {
   const [slug, setSlug] = createSignal("");
   const [expiry, setExpiry] = createSignal<string>("keep");
   const [allowDownload, setAllowDownload] = createSignal(true);
+  const [allowUpload, setAllowUpload] = createSignal(false);
   const [showMetadata, setShowMetadata] = createSignal(true);
   const [error, setError] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
@@ -77,6 +78,7 @@ export default function LinkDialog(props: {
       setSlug(link?.slug ?? "");
       setExpiry(link ? "keep" : "Never");
       setAllowDownload(link?.allowDownload ?? true);
+      setAllowUpload(link?.allowUpload ?? false);
       setShowMetadata(link?.showMetadata ?? true);
       setError(undefined);
       setSaved(undefined);
@@ -94,6 +96,7 @@ export default function LinkDialog(props: {
         // gallery clears the slug of an edited link when it is not sent.
         slug: slug().trim() || null,
         allowDownload: showMetadata() && allowDownload(),
+        allowUpload: allowUpload(),
         showMetadata: showMetadata(),
       };
       if (expiry() !== "keep") options.expiresAt = duration ? new Date(Date.now() + duration).toISOString() : null;
@@ -198,6 +201,12 @@ export default function LinkDialog(props: {
                 checked={showMetadata() && allowDownload()}
                 disabled={!showMetadata()}
                 onChange={setAllowDownload}
+              />
+              <Toggle
+                label="Allow uploads"
+                hint="Visitors can add their own photos."
+                checked={allowUpload()}
+                onChange={setAllowUpload}
               />
             </div>
           </div>

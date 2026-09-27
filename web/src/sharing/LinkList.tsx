@@ -5,6 +5,7 @@ import IconLink from "~icons/tabler/link";
 import IconLock from "~icons/tabler/lock";
 import IconPencil from "~icons/tabler/pencil";
 import IconTrash from "~icons/tabler/trash";
+import IconUpload from "~icons/tabler/upload";
 
 import { sharedLinks, type LinkOptions, type SharedLink } from "./api";
 import LinkDialog, { CopyLink } from "./LinkDialog";
@@ -41,6 +42,11 @@ export function LinkBadges(props: { link: SharedLink }) {
       <Show when={props.link.allowDownload}>
         <span class="inline-flex items-center gap-0.5">
           <IconDownload class="size-3.5" /> Downloads
+        </span>
+      </Show>
+      <Show when={props.link.allowUpload}>
+        <span class="inline-flex items-center gap-0.5">
+          <IconUpload class="size-3.5" /> Uploads
         </span>
       </Show>
       <Show when={!props.link.showMetadata}>

@@ -38,6 +38,7 @@ export type LinkOptions = {
   slug?: string | null;
   expiresAt?: string | null;
   allowDownload?: boolean;
+  allowUpload?: boolean;
   showMetadata?: boolean;
 };
 
