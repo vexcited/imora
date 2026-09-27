@@ -14,6 +14,8 @@ pub struct Config {
     pub helmet: Option<serde_json::Value>,
     /// gallery's redis, for its socket.io cluster. unset keeps realtime events on this server.
     pub redis: Option<redis::ConnectionInfo>,
+    /// `IMORA_JOBS`: off, queue or on.
+    pub jobs: crate::jobs::Mode,
 }
 
 impl Config {
@@ -29,6 +31,7 @@ impl Config {
             allow_setup: var("IMMICH_ALLOW_SETUP").is_none_or(|v| v != "false"),
             helmet: helmet()?,
             redis: redis_info()?,
+            jobs: crate::jobs::Mode::from_env(var("IMORA_JOBS").as_deref())?,
         })
     }
 }

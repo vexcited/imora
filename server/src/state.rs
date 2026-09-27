@@ -3,7 +3,7 @@ use std::{ops::Deref, sync::Arc};
 use axum::http::{HeaderName, HeaderValue};
 
 use crate::{
-    auth::oauth::OAuthClient, config::Config, http::middleware::helmet_headers, notifications::Notifier,
+    auth::oauth::OAuthClient, config::Config, http::middleware::helmet_headers, jobs::Jobs, notifications::Notifier,
     search::ml::MachineLearning, socket::Socket,
 };
 
@@ -18,12 +18,14 @@ pub struct Inner {
     pub notifier: Notifier,
     pub machine_learning: MachineLearning,
     pub socket: Socket,
+    pub jobs: Jobs,
 }
 
 impl AppState {
     pub fn new(db: toasty::Db, config: Config) -> Self {
         let helmet = helmet_headers(config.helmet.as_ref());
         let socket = Socket::new(config.redis.clone());
+        let jobs = Jobs::new(config.jobs, config.redis.clone());
         Self(Arc::new(Inner {
             db,
             config,
@@ -32,6 +34,7 @@ impl AppState {
             notifier: Notifier::default(),
             machine_learning: MachineLearning::default(),
             socket,
+            jobs,
         }))
     }
 

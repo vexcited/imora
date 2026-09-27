@@ -134,6 +134,8 @@ pub mod perm {
       UserRead => Some("user.read");
       UserProfileImageRead => Some("userProfileImage.read");
       ServerAbout => Some("server.about");
+      ServerStorage => Some("server.storage");
+      ServerStatistics => Some("server.statistics"), admin = true;
       AssetRead => Some("asset.read");
       AssetStatistics => Some("asset.statistics");
       AlbumRead => Some("album.read");
@@ -180,6 +182,12 @@ pub mod perm {
       AdminSessionRead => Some("adminSession.read"), admin = true;
       SystemConfigRead => Some("systemConfig.read"), admin = true;
       SystemConfigUpdate => Some("systemConfig.update"), admin = true;
+      JobRead => Some("job.read"), admin = true;
+      JobCreate => Some("job.create"), admin = true;
+      QueueRead => Some("queue.read"), admin = true;
+      QueueUpdate => Some("queue.update"), admin = true;
+      QueueJobRead => Some("queueJob.read"), admin = true;
+      QueueJobDelete => Some("queueJob.delete"), admin = true;
       MemoryRead => Some("memory.read");
       MemoryCreate => Some("memory.create");
       MemoryStatistics => Some("memory.statistics");

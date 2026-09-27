@@ -9,12 +9,14 @@ mod faces;
 mod memories;
 mod oauth;
 mod people;
+mod queues;
 mod root;
 mod search;
 mod server;
 mod sessions;
 mod shared_links;
 mod stacks;
+mod storage_migration;
 mod system_config;
 mod timeline;
 mod trash;
@@ -51,6 +53,9 @@ pub fn api() -> Router<AppState> {
         .nest("/memories", memories::router())
         .nest("/admin/users", admin_users::router())
         .nest("/system-config", system_config::router())
+        .nest("/queues", queues::queues())
+        .nest("/storage-migration", storage_migration::router())
+        .nest("/jobs", queues::jobs())
         // a panic in a handler is an unexpected error, answered like gallery's `Failed to <handler>`.
         .route_layer(tower_http::catch_panic::CatchPanicLayer::custom(|_| {
             axum::response::IntoResponse::into_response(crate::error::ApiError::internal("handler panicked"))
@@ -66,6 +71,14 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
     let name = match (method.as_str(), path) {
         ("GET", "/.well-known/immich") => "getImmichWellKnown",
         ("GET", "/custom.css") => "getCustomCss",
+        ("GET", "/queues") => "getQueues",
+        ("GET", p) if p.starts_with("/queues/") && p.ends_with("/jobs") => "getQueueJobs",
+        ("DELETE", p) if p.starts_with("/queues/") && p.ends_with("/jobs") => "emptyQueue",
+        ("GET", p) if p.starts_with("/queues/") => "getQueue",
+        ("PUT", p) if p.starts_with("/queues/") => "updateQueue",
+        ("GET", "/jobs") => "getQueuesLegacy",
+        ("POST", "/jobs") => "createJob",
+        ("PUT", p) if p.starts_with("/jobs/") => "runQueueCommandLegacy",
         ("POST", "/auth/login") => "login",
         ("POST", "/auth/admin-sign-up") => "signUpAdmin",
         ("POST", "/auth/validateToken") => "validateAccessToken",
@@ -84,6 +97,16 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("POST", "/oauth/unlink") => "unlinkOAuthAccount",
         ("POST", "/oauth/backchannel-logout") => "logoutOAuth",
         ("GET", "/server/about") => "getAboutInfo",
+        ("GET", "/server/statistics") => "getServerStatistics",
+        ("GET", "/server/storage") => "getStorage",
+        ("GET", "/storage-migration/estimate") => "getEstimate",
+        ("POST", "/storage-migration/start") => "start",
+        ("GET", "/storage-migration/status") => "getStatus",
+        ("POST", p) if p.starts_with("/storage-migration/rollback/") => "rollback",
+        ("GET", "/users/me/calendar-heatmap") => "getMyCalendarHeatmap",
+        ("GET", p) if p.starts_with("/admin/users/") && p.ends_with("/calendar-heatmap") => {
+            "getUserCalendarHeatmapAdmin"
+        }
         ("GET", "/server/ping") => "pingServer",
         ("GET", "/server/version") => "getServerVersion",
         ("GET", "/server/features") => "getServerFeatures",

@@ -1,0 +1,65 @@
+//! the job handlers imora implements, by job name. a queue gets a worker once one of its jobs
+//! has a handler here.
+
+use std::{collections::HashMap, sync::LazyLock};
+
+use super::{
+    classification, duplicates, faces, files, identity, metadata, migration, ocr, pets, recognition, sidecar,
+    smart_search, storage_template, suggestions, thumbnails, transcode, worker::Handler,
+};
+
+pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(|| {
+    let mut handlers: HashMap<&'static str, Handler> = HashMap::new();
+    handlers.insert("AssetGenerateThumbnailsQueueAll", |state, data| Box::pin(thumbnails::queue_all(state, data)));
+    handlers.insert("AssetGenerateThumbnails", |state, data| Box::pin(thumbnails::generate(state, data)));
+    handlers.insert("PersonGenerateThumbnail", |state, data| Box::pin(thumbnails::person(state, data)));
+    handlers.insert("AssetExtractMetadataQueueAll", |state, data| Box::pin(metadata::queue_all(state, data)));
+    handlers.insert("AssetExtractMetadata", |state, data| Box::pin(metadata::extract(state, data)));
+    handlers.insert("SidecarQueueAll", |state, data| Box::pin(sidecar::queue_all(state, data)));
+    handlers.insert("SidecarCheck", |state, data| Box::pin(sidecar::check(state, data)));
+    handlers.insert("SidecarWrite", |state, data| Box::pin(sidecar::write(state, data)));
+    handlers.insert("StorageTemplateMigration", |state, data| Box::pin(storage_template::migrate_all(state, data)));
+    handlers.insert("StorageTemplateMigrationSingle", |state, data| {
+        Box::pin(storage_template::migrate_single(state, data))
+    });
+    handlers.insert("FileMigrationQueueAll", |state, data| Box::pin(migration::queue_all(state, data)));
+    handlers.insert("AssetFileMigration", |state, data| Box::pin(migration::asset(state, data)));
+    handlers.insert("PersonFileMigration", |state, data| Box::pin(migration::person(state, data)));
+    handlers.insert("SmartSearchQueueAll", |state, data| Box::pin(smart_search::queue_all(state, data)));
+    handlers.insert("SmartSearch", |state, data| Box::pin(smart_search::encode(state, data)));
+    handlers.insert("AssetDetectDuplicatesQueueAll", |state, data| Box::pin(duplicates::queue_all(state, data)));
+    handlers.insert("AssetDetectDuplicates", |state, data| Box::pin(duplicates::detect(state, data)));
+    handlers.insert("AssetDetectFacesQueueAll", |state, data| Box::pin(faces::detect_queue_all(state, data)));
+    handlers.insert("AssetDetectFaces", |state, data| Box::pin(faces::detect(state, data)));
+    handlers.insert("PersonCleanup", |state, data| Box::pin(faces::person_cleanup(state, data)));
+    handlers.insert("FacialRecognitionQueueAll", |state, data| Box::pin(recognition::queue_all(state, data)));
+    handlers.insert("FacialRecognition", |state, data| Box::pin(recognition::recognize(state, data)));
+    handlers.insert("FaceIdentityMaintenanceAfterRecognition", |state, data| {
+        Box::pin(recognition::maintenance(state, data))
+    });
+    handlers.insert("FaceIdentityBackfill", |state, data| Box::pin(identity::backfill(state, data)));
+    handlers.insert("PersonSuggestionScanQueueAll", |state, data| Box::pin(suggestions::queue_all(state, data)));
+    handlers.insert("PersonSuggestionScan", |state, data| Box::pin(suggestions::scan(state, data)));
+    handlers
+        .insert("SpacePersonSuggestionScanQueueAll", |state, data| Box::pin(suggestions::space_queue_all(state, data)));
+    handlers.insert("SpacePersonSuggestionScan", |state, data| Box::pin(suggestions::space_scan(state, data)));
+    handlers.insert("FaceSuggestionMaintenance", |state, data| Box::pin(suggestions::maintenance(state, data)));
+    handlers.insert("SharedSpacePersonMetadataBackfill", |state, data| {
+        Box::pin(suggestions::space_metadata_backfill(state, data))
+    });
+    handlers.insert("SharedSpaceFaceMatchFromBackfill", |state, data| {
+        Box::pin(suggestions::space_face_match_from_backfill(state, data))
+    });
+    handlers.insert("OcrQueueAll", |state, data| Box::pin(ocr::queue_all(state, data)));
+    handlers.insert("Ocr", |state, data| Box::pin(ocr::ocr(state, data)));
+    handlers.insert("PetDetectionQueueAll", |state, data| Box::pin(pets::detect_queue_all(state, data)));
+    handlers.insert("PetDetection", |state, data| Box::pin(pets::detect(state, data)));
+    handlers.insert("PetRecognitionQueueAll", |state, data| Box::pin(pets::recognize_queue_all(state, data)));
+    handlers.insert("PetRecognition", |state, data| Box::pin(pets::recognize(state, data)));
+    handlers.insert("AssetClassifyQueueAll", |state, data| Box::pin(classification::queue_all(state, data)));
+    handlers.insert("AssetClassify", |state, data| Box::pin(classification::classify(state, data)));
+    handlers.insert("AssetEncodeVideoQueueAll", |state, data| Box::pin(transcode::queue_all(state, data)));
+    handlers.insert("AssetEncodeVideo", |state, data| Box::pin(transcode::encode(state, data)));
+    handlers.insert("FileDelete", |state, data| Box::pin(files::delete(state, data)));
+    handlers
+});

@@ -10,7 +10,9 @@ mod db;
 mod download;
 mod dto;
 mod error;
+mod exif;
 mod http;
+mod jobs;
 mod lodash;
 mod media;
 mod memories;
@@ -20,9 +22,11 @@ mod preferences;
 mod profile_image;
 mod routes;
 mod search;
+mod server_stats;
 mod shared_links;
 mod socket;
 mod state;
+mod storage_migration;
 mod system_config;
 mod timeline;
 mod users;
@@ -44,12 +48,20 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("imora=info,tower_http=info")),
         )
-        .with_ansi(std::io::stdout().is_terminal())
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .init();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("exif") {
+        exif::print(&args[1..]).await;
+        return Ok(());
+    }
 
     let config = Config::from_env()?;
     let db = db::connect(&config.database_url).await?;
     let state = AppState::new(db, config.clone());
+    jobs::worker::start(state.clone(), &jobs::handlers::HANDLERS);
 
     let mut app = Router::new().nest("/api", routes::api()).merge(routes::root());
     if let Some(root) = &config.web_root {
