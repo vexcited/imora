@@ -65,4 +65,11 @@ pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(||
     handlers.insert("AssetDeleteCheck", |state, data| Box::pin(trash::check(state, data)));
     handlers.insert("AssetDelete", |state, data| Box::pin(trash::delete(state, data)));
     handlers
+        .insert("NotifyAlbumInvite", |state, data| Box::pin(crate::notifications::notify_album_invite(state, data)));
+    handlers
+        .insert("NotifyAlbumUpdate", |state, data| Box::pin(crate::notifications::notify_album_update(state, data)));
+    handlers.insert("NotifyUserSignup", |state, data| Box::pin(crate::notifications::notify_user_signup(state, data)));
+    handlers.insert("SendMail", |state, data| Box::pin(crate::notifications::send_mail_job(state, data)));
+    handlers.insert("NotificationsCleanup", |state, data| Box::pin(crate::notifications::cleanup(state, data)));
+    handlers
 });

@@ -1125,6 +1125,23 @@ impl Validator<'_> {
     }
 
     /// `z.array(...).max(max)`, checked once the items were read.
+    /// `.min(n)` on an array, checked once its items are.
+    pub fn refine_min_items(&mut self, key: &str, min: usize) {
+        if let Some(Value::Array(items)) = self.field(key)
+            && items.len() < min
+        {
+            let path = self.path(key);
+            self.issues.push(json!({
+                "origin": "array",
+                "code": "too_small",
+                "minimum": min,
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too small: expected array to have >={min} items"),
+            }));
+        }
+    }
+
     pub fn refine_max_items(&mut self, key: &str, max: usize) {
         if let Some(Value::Array(items)) = self.field(key)
             && items.len() > max

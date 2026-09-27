@@ -7,6 +7,7 @@ mod auth;
 mod download;
 mod faces;
 mod memories;
+mod notifications;
 mod oauth;
 mod people;
 mod queues;
@@ -52,6 +53,8 @@ pub fn api() -> Router<AppState> {
         .nest("/search", search::router())
         .nest("/memories", memories::router())
         .nest("/admin/users", admin_users::router())
+        .nest("/admin/notifications", notifications::admin_router())
+        .nest("/notifications", notifications::router())
         .nest("/system-config", system_config::router())
         .nest("/queues", queues::queues())
         .nest("/storage-migration", storage_migration::router())
@@ -241,6 +244,15 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/system-config") => "getConfig",
         ("GET", "/system-config/defaults") => "getConfigDefaults",
         ("PUT", "/system-config") => "updateConfig",
+        ("GET", "/notifications") => "getNotifications",
+        ("PUT", "/notifications") => "updateNotifications",
+        ("DELETE", "/notifications") => "deleteNotifications",
+        ("GET", "/notifications/{id}") => "getNotification",
+        ("PUT", "/notifications/{id}") => "updateNotification",
+        ("DELETE", "/notifications/{id}") => "deleteNotification",
+        ("POST", "/admin/notifications") => "createNotification",
+        ("POST", "/admin/notifications/test-email") => "sendTestEmailAdmin",
+        ("POST", "/admin/notifications/templates/{name}") => "getNotificationTemplateAdmin",
         ("GET", "/memories") => "searchMemories",
         ("POST", "/memories") => "createMemory",
         ("GET", "/memories/statistics") => "memoriesStatistics",

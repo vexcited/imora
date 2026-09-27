@@ -42,6 +42,9 @@ pub enum Permission {
     MemoryRead,
     MemoryUpdate,
     MemoryDelete,
+    NotificationRead,
+    NotificationUpdate,
+    NotificationDelete,
 }
 
 impl Permission {
@@ -76,6 +79,9 @@ impl Permission {
             Self::MemoryRead => "memory.read",
             Self::MemoryUpdate => "memory.update",
             Self::MemoryDelete => "memory.delete",
+            Self::NotificationRead => "notification.read",
+            Self::NotificationUpdate => "notification.update",
+            Self::NotificationDelete => "notification.delete",
         }
     }
 }
@@ -173,6 +179,9 @@ pub async fn check(
         Permission::AlbumDelete => album_owner(db, user, ids).await?,
         Permission::MemoryRead | Permission::MemoryUpdate | Permission::MemoryDelete => {
             memory_owner(db, user, ids).await?
+        }
+        Permission::NotificationRead | Permission::NotificationUpdate | Permission::NotificationDelete => {
+            notification_owner(db, user, ids).await?
         }
         Permission::ActivityCreate => {
             let mut sql = Sql::default();
@@ -449,6 +458,16 @@ async fn memory_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> A
     sql.push(&format!(
         r#"select "memory"."id" from "memory" where "memory"."id" = any({ids}) and "memory"."ownerId" = {user}::uuid
           and "memory"."deletedAt" is null"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
+/// `notification.checkOwnerAccess`, deleted notifications included.
+async fn notification_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    sql.push(&format!(
+        r#"select "notification"."id" from "notification" where "notification"."id" = any({ids}) and "notification"."userId" = {user}::uuid"#
     ));
     Ok(sql.uuids_column(db).await?.into_iter().collect())
 }

@@ -1,9 +1,8 @@
 //! `/admin/users` and the account routes of `/users/me`, gallery's `UserAdminService` and
 //! `UserService.updateMe`.
 //!
-//! gallery queues a welcome email when a user is created with `notify`, and a job that erases
-//! a user deleted with `force`. imora queues neither, a forced delete waits for gallery's own
-//! nightly clean up.
+//! a user created with `notify` gets gallery's welcome email job. gallery also queues a job that
+//! erases a user deleted with `force`, imora does not, a forced delete waits for the nightly clean up.
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -52,6 +51,7 @@ pub struct UserCreate {
     quota_size_in_bytes: Option<Option<i64>>,
     should_change_password: Option<bool>,
     is_admin: Option<bool>,
+    notify: Option<bool>,
 }
 
 impl Dto for UserCreate {
@@ -66,9 +66,10 @@ impl Dto for UserCreate {
             quota_size_in_bytes: v.optional_nullable_int_range("quotaSizeInBytes", 0, i64::MAX),
             should_change_password: v.optional_bool("shouldChangePassword"),
             is_admin: None,
+            notify: None,
         };
-        v.optional_bool("notify");
-        Self { is_admin: v.optional_bool("isAdmin"), ..dto }
+        let notify = v.optional_bool("notify");
+        Self { is_admin: v.optional_bool("isAdmin"), notify, ..dto }
     }
 }
 
@@ -177,8 +178,10 @@ pub async fn search(db: &mut toasty::Db, dto: UserSearch) -> ApiResult<Value> {
     Ok(out.into())
 }
 
-pub async fn create(db: &mut toasty::Db, dto: UserCreate) -> ApiResult<Value> {
+pub async fn create(state: &crate::state::AppState, dto: UserCreate) -> ApiResult<Value> {
+    let db = &mut state.db();
     let config = SystemConfig::load(db).await?;
+    let (notify, password) = (dto.notify == Some(true), dto.password.clone());
     if !config.oauth.enabled && dto.password.is_empty() {
         return Err(ApiError::bad_request("password is required"));
     }
@@ -198,6 +201,12 @@ pub async fn create(db: &mut toasty::Db, dto: UserCreate) -> ApiResult<Value> {
         },
     )
     .await?;
+    // `UserSignup`: the welcome email, with the password the admin typed.
+    if notify {
+        let data = serde_json::json!({ "id": user.id, "password": password });
+        let job = crate::jobs::JobItem::new("NotifyUserSignup", data);
+        state.jobs.queue(job).await.map_err(ApiError::internal)?;
+    }
     admin_json(db, user.id).await
 }
 

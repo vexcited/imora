@@ -39,7 +39,7 @@ async fn create(
     _: Auth<perm::AdminUserCreate>,
     Body(dto): Body<UserCreate>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    Ok((StatusCode::CREATED, Json(admin_users::create(&mut state.db(), dto).await?)))
+    Ok((StatusCode::CREATED, Json(admin_users::create(&state, dto).await?)))
 }
 
 async fn get_one(State(state): State<AppState>, _: Auth<perm::AdminUserRead>, Id(id): Id) -> ApiResult<Json<Value>> {

@@ -117,6 +117,8 @@ pub mod perm {
     requirements! {
       All => Some("all");
       Any => None;
+      // `@Authenticated({ admin: true })` without a permission, api keys need `all`.
+      AdminAll => Some("all"), admin = true;
       AuthChangePassword => Some("auth.changePassword");
       PinCodeCreate => Some("pinCode.create");
       PinCodeUpdate => Some("pinCode.update");
@@ -196,6 +198,9 @@ pub mod perm {
       MemoryStatistics => Some("memory.statistics");
       MemoryUpdate => Some("memory.update");
       MemoryDelete => Some("memory.delete");
+      NotificationRead => Some("notification.read");
+      NotificationUpdate => Some("notification.update");
+      NotificationDelete => Some("notification.delete");
       MemoryAssetCreate => Some("memoryAsset.create");
       MemoryAssetDelete => Some("memoryAsset.delete");
     }
