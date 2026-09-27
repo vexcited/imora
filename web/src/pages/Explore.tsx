@@ -9,6 +9,8 @@ import IconSearch from "~icons/tabler/search";
 import IconVideo from "~icons/tabler/video";
 
 import Spinner from "../components/Spinner";
+import { loadMemories, memoryList } from "../memories/api";
+import MemoryCard from "../memories/MemoryCard";
 import { displayName, people, personThumbnail, type Person } from "../people/api";
 import { type ExploreSection, search, type SearchTerms } from "../search/api";
 import { searchUrl } from "../search/terms";
@@ -72,6 +74,7 @@ export default function Explore() {
 
   onSettled(() => {
     search.explore().then(setSections, (e) => setError((e as Error).message));
+    loadMemories().catch(() => {});
     people.list({ size: 12 }).then(
       (page) => setFaces(page.people.filter((p) => !p.isHidden && p.name)),
       () => setFaces([]),
@@ -154,15 +157,28 @@ export default function Explore() {
             </section>
           </Show>
 
+          <Show when={memoryList()?.length}>
+            <section>
+              <SectionHeader title="Memories" href="/memories" />
+              <div class="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2 [scrollbar-width:none]">
+                <For each={memoryList()!.slice(0, 12)}>
+                  {(memory) => (
+                    <MemoryCard memory={memory} class="aspect-[3/4] w-40 shrink-0 snap-start sm:w-52 lg:w-60" />
+                  )}
+                </For>
+              </div>
+            </section>
+          </Show>
+
           <Show when={recent().length}>
             <section>
-              <SectionHeader title="Recently added" />
+              <SectionHeader title="Recently added" href="/recently-added" />
               <div class="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                 <For each={recent()}>
                   {(item) => (
                     <a
                       class="block aspect-square overflow-hidden rounded-xl bg-well dark:bg-panel-raised"
-                      href={`/photos/${item.data.id}`}
+                      href={`/recently-added/photos/${item.data.id}`}
                     >
                       <img
                         class="size-full object-cover"
@@ -178,7 +194,7 @@ export default function Explore() {
             </section>
           </Show>
 
-          <Show when={!places().length && !recent().length && !faces().length}>
+          <Show when={!places().length && !recent().length && !faces().length && !memoryList()?.length}>
             <div class="flex flex-col items-center gap-3 py-16 text-center muted">
               <IconSearch class="size-10" />
               <p class="text-[15px]">Nothing to explore yet, places and people show up as your library grows.</p>

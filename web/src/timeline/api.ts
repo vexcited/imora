@@ -28,6 +28,7 @@ type BucketPayload = {
   thumbhash: (string | null)[];
   fileCreatedAt: string[];
   localOffsetHours: number[];
+  createdAt: string[];
   duration: (number | null)[];
   stack?: ([string, string] | null)[];
   livePhotoVideoId: (string | null)[];
@@ -49,13 +50,17 @@ export const getBuckets = (options: TimelineOptions) => api<Bucket[]>("GET", `/t
 
 export async function getBucket(options: TimelineOptions, timeBucket: string): Promise<TimelineAsset[]> {
   const payload = await api<BucketPayload>("GET", `/timeline/bucket?${query(options, { timeBucket })}`);
+  // ordered by date added, days group by the utc date of the upload like gallery.
+  const added = options.orderBy === "createdAt";
   return payload.id.map((id, i) => ({
     id,
     ratio: payload.ratio[i] || 1,
     isImage: payload.isImage[i],
     isFavorite: payload.isFavorite[i],
     thumbhash: payload.thumbhash[i],
-    local: new Date(utc(payload.fileCreatedAt[i]) + payload.localOffsetHours[i] * 3_600_000),
+    local: added
+      ? new Date(utc(payload.createdAt[i]))
+      : new Date(utc(payload.fileCreatedAt[i]) + payload.localOffsetHours[i] * 3_600_000),
     duration: payload.duration[i],
     stackCount: payload.stack?.[i] ? Number(payload.stack[i]![1]) : null,
     livePhotoVideoId: payload.livePhotoVideoId[i],
