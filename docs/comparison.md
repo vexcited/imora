@@ -17,9 +17,9 @@ Each one was checked against Imora's web and server code by reading it, so a few
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 146 | | 225 |
-| Route map | 6 | 11 | 25 |
-| App shell | 23 | 41 | 120 |
+| Server API operations | 154 | | 217 |
+| Route map | 8 | 12 | 22 |
+| App shell | 25 | 42 | 117 |
 | Auth | 5 | 5 | 20 |
 | User settings | 10 | 22 | 44 |
 | Timeline and timeline pages | 30 | 47 | 173 |
@@ -36,16 +36,17 @@ Each one was checked against Imora's web and server code by reading it, so a few
 | Workflows and plugins | 0 | 1 | 64 |
 | Import (Google Takeout) | 0 | 0 | 45 |
 | Fork concepts | 4 | 13 | 44 |
-| Administration | 50 | 156 | 321 |
-| **Web total** | **252** | **506** | **1,470** |
+| Administration | 109 | 159 | 259 |
+| **Web total** | **315** | **511** | **1,402** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
-- **No background jobs.** Imora runs next to the live Gallery and must not compete with its workers, so it queues and
-  runs nothing: no thumbnails, metadata extraction, machine learning, transcoding, nightly tasks, backups or memory
-  generation. Gallery's workers still do all of that for the shared database, and Imora reads the results. Every
-  admin page about queues, libraries, machine learning, video transcoding, images, storage template, backups and
-  maintenance depends on this.
+- **Background jobs are ported.** Imora works Gallery's queues with the thumbnail, metadata, sidecar, smart
+  search, duplicate, face, people identity, OCR, pet, classification, transcoding, storage template and file
+  migration jobs, each compared against Gallery on real samples, and runs them in production in place of Gallery.
+  External libraries, backups, notifications, integrity checks, nightly tasks and memory generation are not ported,
+  and the web app has no admin pages for queues, libraries, machine learning, video transcoding, images, storage
+  template, backups or maintenance yet.
 - **No upload.** Upload, drag and drop, paste, the upload panel, the Takeout import and the "click to upload" empty
   states all wait on it.
 - **Shared spaces** (187 items, all missing) is the largest fork feature. Imora's queries follow Gallery's rules for
@@ -57,14 +58,14 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-146 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
+162 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
 status, body, key order, headers, cookies, validation messages and database writes. That is checked by 66 flows in
-`dev/flows.ts` against an isolated Gallery, by `dev/parity.ts` against production, and by `dev/contract.ts` against
+`dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
 
 ### Differences inside implemented routes
 
-- [~] Where Gallery queues a job after a write, Imora only makes the write. A date, description or location change is
+- [~] With `IMORA_JOBS=off`, Imora only makes the write where Gallery queues a job after it. A date, description or location change is
   not written to the sidecar or re-extracted, a new portrait is not rendered, a forced delete leaves the files until
   Gallery empties its trash.
 - [~] Album update notifications are written by Imora after Gallery's five minute quiet period, but the timer lives in
@@ -276,11 +277,11 @@ Gallery's OpenAPI schemas.
 
 - [ ] `GET /gallery/map/markers` getFilteredMapMarkers
 
-#### Jobs (0 of 3)
+#### Jobs (3 of 3)
 
-- [ ] `GET /jobs` getQueuesLegacy, deprecated
-- [ ] `POST /jobs` createJob
-- [ ] `PUT /jobs/{name}` runQueueCommandLegacy, deprecated
+- [x] `GET /jobs` getQueuesLegacy, deprecated
+- [x] `POST /jobs` createJob
+- [x] `PUT /jobs/{name}` runQueueCommandLegacy, deprecated
 
 #### Libraries (0 of 8)
 
@@ -378,13 +379,13 @@ Gallery's OpenAPI schemas.
 - [ ] `GET /plugins/templates` searchPluginTemplates
 - [ ] `GET /plugins/{id}` getPlugin
 
-#### Queues (0 of 5)
+#### Queues (5 of 5)
 
-- [ ] `GET /queues` getQueues
-- [ ] `GET /queues/{name}` getQueue
-- [ ] `PUT /queues/{name}` updateQueue
-- [ ] `DELETE /queues/{name}/jobs` emptyQueue
-- [ ] `GET /queues/{name}/jobs` getQueueJobs
+- [x] `GET /queues` getQueues
+- [x] `GET /queues/{name}` getQueue
+- [x] `PUT /queues/{name}` updateQueue
+- [x] `DELETE /queues/{name}/jobs` emptyQueue
+- [x] `GET /queues/{name}/jobs` getQueueJobs
 
 #### Search (13 of 13)
 
@@ -402,7 +403,7 @@ Gallery's OpenAPI schemas.
 - [x] `GET /search/suggestions/filters` getFilterSuggestions
 - [x] `GET /search/suggestions/tags` getTagSuggestions
 
-#### Server (5 of 15)
+#### Server (7 of 15)
 
 - [x] `GET /server/about` getAboutInfo
 - [ ] `GET /server/apk-links` getApkLinks
@@ -414,8 +415,8 @@ Gallery's OpenAPI schemas.
 - [ ] `GET /server/media-types` getSupportedMediaTypes
 - [ ] `GET /server/ml-health` getMlHealth
 - [x] `GET /server/ping` pingServer
-- [ ] `GET /server/statistics` getServerStatistics
-- [ ] `GET /server/storage` getStorage
+- [x] `GET /server/statistics` getServerStatistics
+- [x] `GET /server/storage` getStorage
 - [x] `GET /server/version` getServerVersion
 - [ ] `GET /server/version-check` getVersionCheck
 - [ ] `GET /server/version-history` getVersionHistory
@@ -508,12 +509,12 @@ Gallery's OpenAPI schemas.
 - [ ] `PUT /stacks/{id}` updateStack, deprecated
 - [ ] `DELETE /stacks/{id}/assets/{assetId}` removeAssetFromStack
 
-#### Storage Migration (admin) (0 of 4)
+#### Storage Migration (admin) (4 of 4)
 
-- [ ] `GET /storage-migration/estimate` getEstimate
-- [ ] `POST /storage-migration/rollback/{batchId}` rollback
-- [ ] `POST /storage-migration/start` start
-- [ ] `GET /storage-migration/status` getStatus
+- [x] `GET /storage-migration/estimate` getEstimate
+- [x] `POST /storage-migration/rollback/{batchId}` rollback
+- [x] `POST /storage-migration/start` start
+- [x] `GET /storage-migration/status` getStatus
 
 #### Sync (0 of 4)
 
@@ -569,12 +570,12 @@ Gallery's OpenAPI schemas.
 - [ ] `PATCH /user-groups/{id}` updateGroup
 - [ ] `PUT /user-groups/{id}/members` setMembers
 
-#### Users (6 of 16)
+#### Users (7 of 16)
 
 - [x] `GET /users` searchUsers
 - [x] `GET /users/me` getMyUser
 - [x] `PUT /users/me` updateMyUser, deprecated
-- [ ] `GET /users/me/calendar-heatmap` getMyCalendarHeatmap
+- [x] `GET /users/me/calendar-heatmap` getMyCalendarHeatmap
 - [ ] `DELETE /users/me/license` deleteUserLicense
 - [ ] `GET /users/me/license` getUserLicense
 - [ ] `PUT /users/me/license` setUserLicense
@@ -588,14 +589,14 @@ Gallery's OpenAPI schemas.
 - [ ] `GET /users/{id}` getUser
 - [x] `GET /users/{id}/profile-image` getProfileImage
 
-#### Users (admin) (10 of 12)
+#### Users (admin) (11 of 12)
 
 - [x] `GET /admin/users` searchUsersAdmin
 - [x] `POST /admin/users` createUserAdmin
 - [x] `DELETE /admin/users/{id}` deleteUserAdmin
 - [x] `GET /admin/users/{id}` getUserAdmin
 - [x] `PUT /admin/users/{id}` updateUserAdmin, deprecated
-- [ ] `GET /admin/users/{id}/calendar-heatmap` getUserCalendarHeatmapAdmin
+- [x] `GET /admin/users/{id}/calendar-heatmap` getUserCalendarHeatmapAdmin
 - [ ] `GET /admin/users/{id}/library-manifest` getLibraryManifest
 - [x] `GET /admin/users/{id}/preferences` getUserPreferencesAdmin
 - [x] `PUT /admin/users/{id}/preferences` updateUserPreferencesAdmin, deprecated
@@ -666,13 +667,13 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Admin area
 - [ ] `/admin` redirects to system settings; `/admin/user-management` redirects to /admin/users; `/admin/jobs-status` redirects to /admin/queues
-- [~] `/admin/users`, `/admin/users/new`, `/admin/users/<id>`, `/admin/users/<id>/edit`. Imora: one `/admin/users` page with dialogs for creating and editing
+- [~] `/admin/users`, `/admin/users/new`, `/admin/users/<id>`, `/admin/users/<id>/edit`. Imora: `/admin/users` and `/admin/users/<id>`, creating and editing are dialogs
 - [ ] `/admin/library-management`, `/new`, `/<id>`, `/<id>/edit`
-- [ ] `/admin/queues` and `/admin/queues/<kebab-queue-name>`. Imora: runs no jobs, intentionally left out
+- [~] `/admin/queues` and `/admin/queues/<kebab-queue-name>`. Imora: `/admin/queues/<queueName>` with the camel case queue name
 - [~] `/admin/system-settings` with `?isOpen=`. Imora: `/admin/settings/<section>` with a subset of sections
-- [ ] `/admin/server-status`
+- [x] `/admin/server-status`
 - [ ] `/admin/maintenance` and `/admin/maintenance/integrity-report/<type>`
-- [ ] `/admin/storage-migration` [fork]
+- [x] `/admin/storage-migration` [fork]
 - [ ] `/admin/face-cleanup`, `/scan`, `/<personId>`, `/people`, `/people/<personId>`, `/resolutions`; `/declined` redirects to /resolutions [fork]
 
 ### Imora only
@@ -897,9 +898,9 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Once all fields are filled, the modal shows an Obtainium deep-link badge
 
 ### Calendar heatmap
-- [ ] GitHub-style calendar heatmap with locale-aware first day of week and weekday labels. Imora: `GET /users/me/calendar-heatmap` is missing
-- [ ] Five intensity levels scaled to the maximum count, with a less-to-more legend and a total label
-- [ ] Each cell tooltip shows the date and count
+- [~] GitHub-style calendar heatmap with locale-aware first day of week and weekday labels. Imora: on the admin user page, weeks start on sunday whatever the locale
+- [x] Five intensity levels scaled to the maximum count, with a less-to-more legend and a total label
+- [x] Each cell tooltip shows the date and count
 
 ### Imora only
 - [x] The Explore sidebar entry expands into People, Places, Memories and Recently added, so those pages stay one click away when their own entries are hidden
@@ -2844,11 +2845,11 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] Command palette entries for every system settings accordion; each one deep links through `?isOpen=<key>`
 
 #### Users: list
-- [~] Users table with columns Name (links to the detail page), Email and Has quota. Imora: a list with avatar, name, email and usage, no detail page to link to
-- [~] Quota column shows the quota size in bytes, or an infinity icon when unlimited. Imora: usage shown as used of quota, or only the usage when unlimited, no infinity icon
+- [~] Users table with columns Name (links to the detail page), Email and Has quota. Imora: a list with avatar, name, email and usage, each row opens the detail page
+- [x] Quota column shows the quota size in bytes, or an infinity icon when unlimited
 - [~] Deleted (pending removal) users are listed and highlighted as red rows. Imora: deleted users are dimmed with a red Removed on chip
 - [~] Email and quota columns hide on narrow screens. Imora: rows truncate on narrow screens instead of hiding columns
-- [~] Per-user context menu: Details, Edit, Reset password, Reset PIN code, Delete. Imora: inline Devices, Edit and Delete buttons, the PIN removal is in the edit dialog, no Details or Reset password
+- [~] Per-user context menu: Details, Edit, Reset password, Reset PIN code, Delete. Imora: inline Edit, Reset password, Reset PIN code and Delete buttons, the row itself opens the details
 - [~] Header action "Create user", shortcut Shift+N. Imora: a New user button, no shortcut
 - [ ] "Users" command palette provider with the Create action
 - [~] List updates live on user create, update, delete, restore and permanent removal events. Imora: reloads after its own changes and on gallery's on_user_delete event only
@@ -2866,19 +2867,19 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [~] Create button, disabled while the passwords mismatch or while submitting; on success it goes to the new user's detail page. Imora: disabled only while submitting, it closes the dialog and reloads the list
 
 #### Users: detail page
-- [ ] Breadcrumbs User Management > user name. Imora: no user detail page
-- [ ] Invalid or unknown user id redirects back to the users list
-- [~] "This user has been deleted" danger alert for deleted users. Imora: the list marks deleted users with a Removed on chip, no detail page
-- [~] Avatar, name heading and "Admin User" badge. Imora: avatar, name and Admin chip are shown in the list row
-- [~] Stat cards: Photos, Videos, Storage space used. Imora: the API answers /admin/users/:id/statistics, not shown
-- [ ] Profile card: name, email, created at, updated at, ID
-- [~] Features card, read-only check or cross for each user preference: Email notifications, Folders, Memories, People, Star rating, Shared links, Supporter badge, Tags, Google Cast. Imora: the API answers /admin/users/:id/preferences, not shown
-- [~] Storage Quota card: meter showing "{used} of {available} used", turning warning at 80% and danger at 95%, or "Unlimited". Imora: the list shows used of quota as text, no meter
+- [~] Breadcrumbs User Management > user name. Imora: a back link to Users
+- [x] Invalid or unknown user id redirects back to the users list
+- [x] "This user has been deleted" danger alert for deleted users
+- [x] Avatar, name heading and "Admin User" badge
+- [x] Stat cards: Photos, Videos, Storage space used
+- [x] Profile card: name, email, created at, updated at, ID
+- [~] Features card, read-only check or cross for each user preference: Email notifications, Folders, Memories, People, Star rating, Shared links, Supporter badge, Tags, Google Cast. Imora: Memories, People and Shared links, the preferences of features it has
+- [x] Storage Quota card: meter showing "{used} of {available} used", turning warning at 80% and danger at 95%, or "Unlimited"
 - [x] Authorized Devices card listing the user's sessions, read-only with no logout button
-- [ ] Uploads calendar heatmap with per-day upload counts [fork?]. Imora: no calendar heatmap route
-- [~] Header actions: Reset password, Reset PIN code, Edit, Restore, Delete. Imora: Edit, Delete and Restore are on the list and the PIN removal in the edit dialog, no password reset
+- [x] Uploads calendar heatmap with per-day upload counts [fork?]
+- [x] Header actions: Reset password, Reset PIN code, Edit, Restore, Delete
 - [ ] "User" command palette provider with the same actions
-- [ ] Leaves the page automatically when the viewed user is permanently deleted
+- [x] Leaves the page automatically when the viewed user is permanently deleted
 
 #### Users: edit (modal at /admin/users/[id]/edit)
 - [x] Email field, required
@@ -2889,16 +2890,16 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [x] "Admin User" switch, hidden when editing yourself
 
 #### Users: actions and modals
-- [~] Reset password: a confirm dialog, then a random 16-character temporary password is generated and "must change password" is set. Imora: the edit dialog sets a password the admin types, plus the Must change password switch, nothing is generated
-- [ ] Reset password is hidden for your own account. Imora: the edit dialog offers a new password for your own account too
-- [ ] Password reset success modal shows the temporary password, a copy-to-clipboard button and instructions
-- [~] Reset PIN code: a confirm dialog clears the user's PIN, then a success toast. Imora: Remove their PIN code in the edit dialog, no confirm, then a toast
+- [x] Reset password: a confirm dialog, then a random 16-character temporary password is generated and "must change password" is set
+- [x] Reset password is hidden for your own account
+- [x] Password reset success modal shows the temporary password, a copy-to-clipboard button and instructions
+- [x] Reset PIN code: a confirm dialog clears the user's PIN, then a success toast
 - [~] Delete user: hidden for yourself and for already deleted users; Backspace shortcut. Imora: hidden for yourself and for deleted users, no Backspace shortcut
 - [x] Delete modal: soft delete scheduled after the configured delay, shown in days
 - [~] Delete modal: "Queue user and assets for immediate deletion" force checkbox. Imora: the API takes force, the dialog does not offer it, gallery erases the account later
 - [ ] Force delete shows a danger warning and requires typing the user's email; the button becomes "Permanently delete"
-- [~] Restore user: shown only for deleted users; its tooltip gives the scheduled removal date. Imora: Restore is shown only for deleted users, the removal date is a chip on the row
-- [ ] Restore confirmation modal. Imora: restores at once
+- [~] Restore user: shown only for deleted users; its tooltip gives the scheduled removal date. Imora: Restore is shown only for deleted users, the removal date is a chip on the row and in the detail page's alert
+- [x] Restore confirmation modal
 - [x] Toasts on success and error for create, update, delete and restore
 - [~] User-side "Reset PIN code" modal: needs the current password when password login is enabled, otherwise tells the user to contact an admin. This is used from user settings, not the admin area. Imora: user settings remove the PIN with the current PIN, no reset with the password
 
@@ -2930,73 +2931,73 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] Delete library: first confirm, then a second confirm when the library has assets (they are removed from the gallery)
 
 #### Job queues: overview page (/admin/queues)
-- [ ] Polls queue status every 3 seconds and keeps the last 30 snapshots. Imora: no /queues or /jobs routes, needs background jobs, intentionally left out
-- [ ] Header action "Resume N paused jobs", shown only when queues are paused; its tooltip lists them
-- [ ] Header action "Create job", Shift+N
-- [ ] Header action "Manage Concurrency", which opens System Settings on the Job accordion
-- [ ] Queue card: title (links to the queue detail page), chart icon button, description
-- [ ] Queue card: "Paused" (orange) or "Active" (green) top badge
-- [ ] Queue card: "N failed" badge whose close button clears the failed jobs
-- [ ] Queue card: "N delayed" badge
-- [ ] Queue card: Active and Waiting counters, where waiting includes paused and delayed
-- [ ] Queue card: per job type breakdown table (Job type, In progress, Queued), capped at "1000+", with a "Sampled from first N jobs" note [fork]
-- [ ] Friendly job type labels such as Shared space face matching, Shared space people dedup, identity reconciliation, metadata propagation, face identity backfill, face suggestion maintenance, personal and shared-space face suggestion scan, and pet recognition [fork]
-- [ ] Button when a queue has waiting jobs: Clear
-- [ ] Button when a queue is running: Pause, or Resume when paused
-- [ ] Buttons when a queue is idle: All (force), Refresh (where available) and Missing, or a single start button
-- [ ] A greyed "Disabled" button when the feature behind the queue is turned off
-- [ ] Toast "Cleared jobs for: X" after Clear; an error toast when a command fails
+- [x] Polls queue status every 3 seconds and keeps the last 30 snapshots
+- [x] Header action "Resume N paused jobs", shown only when queues are paused; its tooltip lists them
+- [~] Header action "Create job", Shift+N. Imora: no shortcut
+- [x] Header action "Manage Concurrency", which opens System Settings on the Job accordion
+- [x] Queue card: title (links to the queue detail page), chart icon button, description
+- [~] Queue card: "Paused" (orange) or "Active" (green) top badge. Imora: badges next to the title
+- [x] Queue card: "N failed" badge whose close button clears the failed jobs
+- [x] Queue card: "N delayed" badge
+- [x] Queue card: Active and Waiting counters, where waiting includes paused and delayed
+- [x] Queue card: per job type breakdown table (Job type, In progress, Queued), capped at "1000+", with a "Sampled from first N jobs" note [fork]
+- [~] Friendly job type labels such as Shared space face matching, Shared space people dedup, identity reconciliation, metadata propagation, face identity backfill, face suggestion maintenance, personal and shared-space face suggestion scan, and pet recognition [fork]. Imora: the labels of the jobs it runs, shared space jobs are split at their capitals
+- [x] Button when a queue has waiting jobs: Clear
+- [x] Button when a queue is running: Pause, or Resume when paused
+- [x] Buttons when a queue is idle: All (force), Refresh (where available) and Missing, or a single start button
+- [x] A greyed "Disabled" button when the feature behind the queue is turned off
+- [x] Toast "Cleared jobs for: X" after Clear; an error toast when a command fails
 
 #### Job queues: each visible queue and its buttons
-- [ ] Generate Thumbnails: All, Missing. Imora: needs background jobs, intentionally left out
-- [ ] Extract metadata: All, Missing
-- [ ] External Libraries: Rescan
-- [ ] Sidecar metadata: Sync, Discover; disabled without the sidecar feature
-- [ ] Smart Search: All, Missing; disabled without smart search
-- [ ] Duplicate Detection: All, Missing; disabled without duplicate detection
-- [ ] Face detection: Reset, Refresh, Missing; Reset asks for confirmation because it clears named people
-- [ ] Facial Recognition: Reset, Missing; Reset asks for confirmation
-- [ ] People identity maintenance: Start [fork]
-- [ ] OCR: All, Missing; disabled without OCR
-- [ ] Pet Detection: Reset, Missing; Reset asks for confirmation because it deletes detected pets [fork]
-- [ ] Pet Recognition: Reset, Missing; Reset asks for confirmation because it deletes named pets [fork]
-- [ ] Auto-Classification: All, Missing [fork]
-- [ ] Transcode videos: All, Missing
-- [ ] Storage template migration: Start, with a link to the Storage Template settings
-- [ ] Migration (thumbnail folder structure): Start
-- [ ] Queues known but not shown as cards: Background Tasks, Search, Notifications, Create Database Dump, Workflows, Editor, Integrity Checks, Storage Backend Migration [fork]
+- [x] Generate Thumbnails: All, Missing
+- [x] Extract metadata: All, Missing
+- [ ] External Libraries: Rescan. Imora: external libraries are left out
+- [x] Sidecar metadata: Sync, Discover; disabled without the sidecar feature
+- [x] Smart Search: All, Missing; disabled without smart search
+- [x] Duplicate Detection: All, Missing; disabled without duplicate detection
+- [x] Face detection: Reset, Refresh, Missing; Reset asks for confirmation because it clears named people
+- [x] Facial Recognition: Reset, Missing; Reset asks for confirmation
+- [x] People identity maintenance: Start [fork]
+- [x] OCR: All, Missing; disabled without OCR
+- [x] Pet Detection: Reset, Missing; Reset asks for confirmation because it deletes detected pets [fork]
+- [x] Pet Recognition: Reset, Missing; Reset asks for confirmation because it deletes named pets [fork]
+- [x] Auto-Classification: All, Missing [fork]
+- [x] Transcode videos: All, Missing
+- [~] Storage template migration: Start, with a link to the Storage Template settings. Imora: no storage template settings section to link to
+- [x] Migration (thumbnail folder structure): Start
+- [x] Queues known but not shown as cards: Background Tasks, Search, Notifications, Create Database Dump, Workflows, Editor, Integrity Checks, Storage Backend Migration [fork]
 
 #### Job queues: detail page (/admin/queues/[name])
-- [ ] Breadcrumbs Job Queues > queue title; an unknown slug redirects to the queues page
-- [ ] Title with a Paused badge, and the subtitle
-- [ ] Badges: Active count, Waiting count, Failed count when above zero
-- [ ] "Jobs over time" live chart with lines for failed, active and waiting over a scrolling time axis
-- [ ] Header actions: Pause or Resume, Clear, Remove failed jobs (danger)
+- [~] Breadcrumbs Job Queues > queue title; an unknown slug redirects to the queues page. Imora: a back link to Job queues, unknown names redirect
+- [x] Title with a Paused badge, and the subtitle
+- [x] Badges: Active count, Waiting count, Failed count when above zero
+- [x] "Jobs over time" live chart with lines for failed, active and waiting over a scrolling time axis
+- [x] Header actions: Pause or Resume, Clear, Remove failed jobs (danger)
 
 #### Create job modal
-- [ ] Searchable combobox "Jobs" with the placeholder "Search jobs..." and a Create button. Imora: no POST /jobs route, needs background jobs, intentionally left out
-- [ ] Options: Person cleanup, Tag cleanup, User cleanup, Memory cleanup, Memory generation, Create Database Dump
-- [ ] Options: Check for missing files, Check for untracked files, Check for checksum mismatches [fork?]
+- [~] Searchable combobox "Jobs" with the placeholder "Search jobs..." and a Create button. Imora: a plain select
+- [~] Options: Person cleanup, Tag cleanup, User cleanup, Memory cleanup, Memory generation, Create Database Dump. Imora: Person cleanup only, the others are jobs it does not run
+- [ ] Options: Check for missing files, Check for untracked files, Check for checksum mismatches [fork?]. Imora: integrity checks are not ported
 - [ ] Options: Refresh missing file reports, Refresh untracked file reports, Refresh checksum mismatch reports [fork?]
-- [ ] Options: Face identity backfill, Face suggestion maintenance, Space person metadata backfill [fork]
-- [ ] "Job created" toast on success
+- [x] Options: Face identity backfill, Face suggestion maintenance, Space person metadata backfill [fork]
+- [x] "Job created" toast on success
 
 #### Server stats (/admin/server-status)
-- [ ] Total usage cards: Photos, Videos, Storage space (TiB with 2 decimals when large). Imora: no /server/statistics route
-- [ ] Compact stacked version of the totals on mobile
-- [ ] User usage detail table: user, photos with size, videos with size, usage / quota with percentage or "(Unlimited)"
-- [ ] Statistics refresh automatically every 5 seconds
-- [ ] Stat card with zero-padded odometer-style digits, a unit, a shimmer while loading, an optional tooltip and a footer
+- [x] Total usage cards: Photos, Videos, Storage space (TiB with 2 decimals when large)
+- [~] Compact stacked version of the totals on mobile. Imora: the cards stack
+- [x] User usage detail table: user, photos with size, videos with size, usage / quota with percentage or "(Unlimited)"
+- [x] Statistics refresh automatically every 5 seconds
+- [~] Stat card with zero-padded odometer-style digits, a unit, a shimmer while loading, an optional tooltip and a footer. Imora: plain digits, a unit and a loading placeholder
 
 #### Storage migration (/admin/storage-migration) [fork]
-- [ ] Migration direction radio: Disk → S3, or S3 → Disk [fork]. Imora: no /storage-migration routes
-- [ ] File type checkboxes, all on by default: Originals, Thumbnails, Previews, Full-size, Encoded Videos, Sidecars, Person Thumbnails, Profile Images [fork]
-- [ ] Estimate panel: per-type file counts, total files and estimated size; refetched when the direction changes [fork]
-- [ ] Option "Delete source files after migration" checkbox [fork]
-- [ ] Option Concurrency slider, 1 to 20, default 5 [fork]
-- [ ] Start Migration button, disabled while active or when there are no files, with "Migration is currently active" and "No files to migrate" hints [fork]
-- [ ] Status panel polled every 5 seconds: active yes or no, active jobs, waiting, completed, failed, delayed [fork]
-- [ ] Rollback by batch ID: text input and a Rollback button that reverts the database path changes [fork]
+- [x] Migration direction radio: Disk → S3, or S3 → Disk [fork]
+- [x] File type checkboxes, all on by default: Originals, Thumbnails, Previews, Full-size, Encoded Videos, Sidecars, Person Thumbnails, Profile Images [fork]
+- [x] Estimate panel: per-type file counts, total files and estimated size; refetched when the direction changes [fork]
+- [x] Option "Delete source files after migration" checkbox [fork]
+- [x] Option Concurrency slider, 1 to 20, default 5 [fork]
+- [~] Start Migration button, disabled while active or when there are no files, with "Migration is currently active" and "No files to migrate" hints [fork]. Imora: starting is refused like gallery without s3, imora has no s3 storage backend
+- [x] Status panel polled every 5 seconds: active yes or no, active jobs, waiting, completed, failed, delayed [fork]
+- [x] Rollback by batch ID: text input and a Rollback button that reverts the database path changes [fork]
 
 #### Maintenance page (/admin/maintenance)
 - [ ] Header action "Switch to maintenance mode". Imora: no maintenance routes

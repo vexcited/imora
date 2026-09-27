@@ -108,9 +108,18 @@ a running instance.
   new portraits and the admin user list, signs out when its session is deleted elsewhere, shows the
   server status and version in the sidebar, announces new releases to admins and waits out restarts.
 
-- jobs: imora queues no background jobs, so nothing it does races the gallery it runs next to. What
-  gallery's workers would do after a request (sidecar writes, thumbnails, person portraits, notification
-  emails, emptying the trash, suggestion scans) does not happen until gallery itself gets there.
+- jobs: a bullmq compatible queue client and worker (`server/src/jobs/`) with gallery's queues, job
+  names, options and follow ups, so imora and gallery can work each other's jobs. The ported jobs are
+  thumbnails (libvips loaded at runtime, following sharp's pipeline, and ffmpeg for videos), metadata
+  extraction (exiftool with exiftool-vendored's parsing and time zone rules), sidecar check and write,
+  smart search, duplicate detection, face detection, facial recognition, the people identity backfill
+  and suggestion scans, OCR, pet detection and recognition, auto classification, video transcoding
+  (software, NVENC, QSV, VAAPI and RKMPP), the storage template migration and file migration.
+  External libraries, backups, notifications and integrity checks are not ported. `IMORA_JOBS` picks
+  how much runs: `off` (the default) queues nothing, `queue` adds jobs for whoever works the queues,
+  `on` also starts imora's workers. The queues are gallery's own (`immich_bull` in gallery's redis), so
+  imora can take over gallery's pending work or share it with gallery's workers. The admin queue endpoints work
+  whenever redis is configured. Production runs them `on`, in place of gallery's workers.
 
 ## API compatibility
 
@@ -131,8 +140,8 @@ Four tools keep it that way:
   provider, nothing touches the real instance), `run [filter]` runs the flows, `down` removes it.
   Gallery's job queues stay paused there apart from notifications, so both servers are compared
   without the work gallery's workers would do afterwards.
-- `bun dev/parity.ts` sends the same requests to Gallery and Imora and diffs the responses.
-  Both share one database, so it only sends requests that read or get rejected before writing.
+- `dev/parity-env.sh parity` runs `dev/parity.ts` on the isolated pair: the same requests to Gallery
+  and Imora, responses diffed. It only sends requests that read or get rejected before writing.
   Set `PARITY_API_KEY` to an API key to include authenticated requests.
 - `bun dev/e2e.ts` checks every successful response against Gallery's OpenAPI document
   (`dev/gallery-openapi.json`) and compares validation errors with the ones zod 4.4.3 produces
@@ -141,6 +150,12 @@ Four tools keep it that way:
   local imora in one redis and checks events and cluster requests both ways. The flows compare the
   socket frames both servers send for every action, and `dev/parity.ts` its http answers, upgrades
   and protocol errors.
+- `dev/parity-env.sh jobs [filter]` runs `dev/job-flows.ts`: real samples are uploaded through the
+  throwaway gallery, then each job runs once on gallery's queues and once on imora's from the same
+  snapshot, and the rows it leaves, the follow up jobs it queues and the files it writes are diffed
+  (bytes, else image metadata and psnr, or ffprobe streams for videos).
+- `server/src/media/ffmpeg-cases.json.gz` holds 3000 ffmpeg commands and errors from gallery's own
+  builder (`dev/ffmpeg-cases.mjs`), checked by the ffmpeg port's tests.
 - `server/tests/v8_json_errors.json` holds `JSON.parse` messages recorded from node.
 - `dev/gallery-sql.sh` prints the sql a gallery repository method builds and `dev/gallery-zod.sh`
   runs gallery's compiled zod dtos on an input, both against the deployed gallery source.
@@ -169,7 +184,7 @@ Checks:
 cargo test                                  # unit tests
 dev/db.sh reset && bun dev/e2e.ts           # end to end checks, restart the server after a reset
 bun dev/seed.ts                             # timeline fixtures with thumbnails in .dev/media
-bun dev/parity.ts                           # compare with gallery, after deploying
+dev/parity-env.sh parity                    # compare single requests with the isolated gallery
 dev/parity-env.sh up && dev/parity-env.sh run  # full flows against an isolated gallery, then `down`
 cd web && bun run build                     # type check and build
 ```
@@ -180,6 +195,7 @@ database: the schema belongs to Immich, and Toasty only reads and writes the col
 ## Deployment
 
 `deploy/deploy.sh` cross compiles the server with `cargo zigbuild`, builds the web app and installs
-both in the Immich container (`pct 106`) as the `imora` systemd service on port 2284. The service
-reads the database settings from `/opt/immich/.env`. Caddy (`pct 101`) serves it at
-`https://next.photos.vexcited.com`.
+both in the Immich container (`pct 106`) as the `imora` systemd service on port 2283, in place of
+Gallery's server (`immich-web`, stopped and disabled but still installed). Imora reads Gallery's
+settings from `/opt/immich/.env`, uses its machine learning service (`immich-ml`) and works its job
+queues. Caddy (`pct 101`) serves it at `https://photos.vexcited.com`.
