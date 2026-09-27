@@ -1,18 +1,19 @@
 import { useNavigate } from "@solidjs/router";
-import { createMemo, createSignal, Loading, Show, type ParentProps } from "solid-js";
-import IconLogout from "~icons/tabler/logout";
-import IconCompass from "~icons/tabler/compass";
-import IconAlbum from "~icons/tabler/library-photo";
+import { createMemo, createSignal, Loading, onSettled, Show, type ParentProps } from "solid-js";
 import IconLink from "~icons/tabler/link";
-import IconPhoto from "~icons/tabler/photo";
+import IconLogout from "~icons/tabler/logout";
+import IconMenu from "~icons/tabler/menu-2";
 import IconSettings from "~icons/tabler/settings";
-import IconUsers from "~icons/tabler/users";
+import IconShield from "~icons/tabler/shield-lock";
 
 import { auth, type User } from "../api";
 import { getMe } from "../queries";
+import { closeRealtime, openRealtime } from "../realtime";
 import SearchPalette, { SearchTrigger, usePaletteShortcut } from "../search/SearchPalette";
 import Avatar from "./Avatar";
 import Logo from "./Logo";
+import { RestartOverlay, VersionAnnouncement } from "./Realtime";
+import Sidebar from "./Sidebar";
 import Spinner from "./Spinner";
 
 function RedirectToLogin() {
@@ -26,6 +27,7 @@ function AccountMenu(props: { user: User }) {
 
   const logout = async () => {
     setBusy(true);
+    closeRealtime();
     try {
       const { redirectUri } = await auth.logout();
       // may point at the identity provider, so leave the app entirely.
@@ -75,6 +77,16 @@ function AccountMenu(props: { user: User }) {
           <IconSettings class="size-4.5 muted" />
           Settings
         </a>
+        <Show when={props.user.isAdmin}>
+          <a
+            class="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition hover:bg-well dark:hover:bg-panel-raised"
+            href="/admin/users"
+            onClick={() => document.getElementById("account-menu")?.hidePopover()}
+          >
+            <IconShield class="size-4.5 muted" />
+            Administration
+          </a>
+        </Show>
         <button
           class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-danger transition hover:bg-danger/8 disabled:opacity-50 dark:(text-danger-dark hover:bg-danger-dark/10)"
           onClick={logout}
@@ -88,36 +100,27 @@ function AccountMenu(props: { user: User }) {
   );
 }
 
-function Header(props: { user: User }) {
+function Header(props: { user: User; onMenu: () => void }) {
   const [searching, setSearching] = createSignal(false);
   usePaletteShortcut(() => setSearching(true));
 
   return (
-    <header class="sticky top-0 z-10 border-b border-hairline/70 bg-canvas/75 backdrop-blur-xl backdrop-saturate-150 dark:(border-white/10 bg-night/70)">
-      <div class="mx-auto flex h-14 max-w-6xl items-center gap-2 px-3 sm:gap-4 sm:px-6">
-        <a class="flex shrink-0 items-center gap-2 text-[15px] font-semibold" href="/photos" aria-label="Imora">
+    <header class="sticky top-0 z-20 border-b border-hairline/70 bg-canvas/75 backdrop-blur-xl backdrop-saturate-150 dark:(border-white/10 bg-night/70)">
+      <div class="flex h-14 items-center gap-2 px-3 sm:gap-4 sm:px-5">
+        <button
+          class="btn-quiet -ml-1 size-9 px-0 text-ink lg:hidden dark:text-snow"
+          aria-label="Open navigation"
+          onClick={props.onMenu}
+        >
+          <IconMenu class="size-5" />
+        </button>
+        <a class="flex shrink-0 items-center gap-2 text-[15px] font-semibold lg:w-56" href="/photos" aria-label="Imora">
           <Logo size={24} />
           <span class="hidden sm:inline">Imora</span>
         </a>
-        <nav class="flex min-w-0 flex-1 justify-center gap-0.5 sm:gap-1">
-          <a class="nav-link" href="/photos" aria-label="Photos">
-            <IconPhoto class="size-4" />
-            <span class="hidden md:inline">Photos</span>
-          </a>
-          <a class="nav-link" href="/albums" aria-label="Albums">
-            <IconAlbum class="size-4" />
-            <span class="hidden md:inline">Albums</span>
-          </a>
-          <a class="nav-link" href="/people" aria-label="People">
-            <IconUsers class="size-4" />
-            <span class="hidden md:inline">People</span>
-          </a>
-          <a class="nav-link" href="/explore" aria-label="Explore">
-            <IconCompass class="size-4" />
-            <span class="hidden md:inline">Explore</span>
-          </a>
-        </nav>
-        <SearchTrigger onOpen={() => setSearching(true)} />
+        <div class="flex min-w-0 flex-1 justify-center">
+          <SearchTrigger onOpen={() => setSearching(true)} />
+        </div>
         <SearchPalette open={searching()} onClose={() => setSearching(false)} />
         <AccountMenu user={props.user} />
       </div>
@@ -125,16 +128,32 @@ function Header(props: { user: User }) {
   );
 }
 
+/** the realtime socket, open while someone is signed in. */
+function Realtime() {
+  onSettled(() => {
+    openRealtime();
+    return () => closeRealtime();
+  });
+  return null;
+}
+
 export default function AuthenticatedLayout(props: ParentProps) {
   const user = createMemo(() => getMe());
+  const [menu, setMenu] = createSignal(false);
 
   return (
     <Loading fallback={<Spinner fullscreen />}>
       <Show when={user()} fallback={<RedirectToLogin />}>
         {(user) => (
           <>
-            <Header user={user()} />
-            <main class="mx-auto max-w-6xl px-4 py-10 sm:px-6">{props.children}</main>
+            <Realtime />
+            <VersionAnnouncement user={user()} />
+            <RestartOverlay />
+            <Header user={user()} onMenu={() => setMenu(true)} />
+            <Sidebar user={user()} open={menu()} onClose={() => setMenu(false)} />
+            <div class="lg:pl-64">
+              <main class="mx-auto max-w-6xl px-4 py-10 sm:px-8">{props.children}</main>
+            </div>
           </>
         )}
       </Show>

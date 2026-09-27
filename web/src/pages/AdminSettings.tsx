@@ -1,0 +1,488 @@
+import { Title } from "@solidjs/meta";
+import { revalidate, useNavigate, useParams } from "@solidjs/router";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+
+import { ApiError } from "../api";
+import { type SystemConfig, systemConfig } from "../admin/api";
+import Alert from "../components/Alert";
+import { ADMIN_SETTINGS } from "../components/Sidebar";
+import Spinner from "../components/Spinner";
+import { toast } from "../components/Toast";
+import Toggle from "../components/Toggle";
+import { getFeatures, getServerConfig } from "../queries";
+import { MEMORY_TYPES } from "../settings/api";
+
+const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
+const GIB = 1024 ** 3;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Section = {
+  key: string;
+  paths: string[];
+  render: (draft: SystemConfig, set: (path: string, value: any) => void) => JSX.Element;
+};
+
+const get = (config: SystemConfig, path: string) => path.split(".").reduce((value, key) => value?.[key], config);
+
+function Text(props: {
+  label: string;
+  hint?: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+  placeholder?: string;
+}) {
+  return (
+    <label class="flex flex-col gap-1.5 py-2">
+      <span class="text-[13px] font-medium">{props.label}</span>
+      <input
+        class="field"
+        type={props.type ?? "text"}
+        value={props.value ?? ""}
+        placeholder={props.placeholder}
+        onInput={(e) => props.onChange(e.currentTarget.value)}
+      />
+      <Show when={props.hint}>
+        <span class="text-[12px] muted">{props.hint}</span>
+      </Show>
+    </label>
+  );
+}
+
+function NumberField(props: {
+  label: string;
+  hint?: string;
+  value: number | null;
+  onChange: (value: number | null) => void;
+  nullable?: boolean;
+  min?: number;
+}) {
+  return (
+    <label class="flex flex-col gap-1.5 py-2">
+      <span class="text-[13px] font-medium">{props.label}</span>
+      <input
+        class="field max-w-48"
+        type="number"
+        min={props.min}
+        value={props.value ?? ""}
+        onInput={(e) => {
+          const raw = e.currentTarget.value.trim();
+          props.onChange(raw === "" && props.nullable ? null : Number(raw));
+        }}
+      />
+      <Show when={props.hint}>
+        <span class="text-[12px] muted">{props.hint}</span>
+      </Show>
+    </label>
+  );
+}
+
+function Select(props: {
+  label: string;
+  value: string;
+  options: [string, string][];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label class="flex flex-col gap-1.5 py-2">
+      <span class="text-[13px] font-medium">{props.label}</span>
+      <select class="field max-w-72" value={props.value} onChange={(e) => props.onChange(e.currentTarget.value)}>
+        <For each={props.options}>{([value, label]) => <option value={value}>{label}</option>}</For>
+      </select>
+    </label>
+  );
+}
+
+function Group(props: { title: string; description?: string; children: JSX.Element }) {
+  return (
+    <section>
+      <h2 class="section-label">{props.title}</h2>
+      <div class="surface px-5 py-3 sm:px-6">
+        <Show when={props.description}>
+          <p class="pb-1 pt-2 text-[14px] muted">{props.description}</p>
+        </Show>
+        {props.children}
+      </div>
+    </section>
+  );
+}
+
+/** `getAdminAvailableMemoryTypeKeys` for one type: the switch, else the legacy flag, else on. */
+function memoryTypeOn(config: SystemConfig, key: string) {
+  const explicit = config.memories.types?.[key];
+  if (explicit !== undefined) return explicit;
+  if (key === "birthday" && config.memories.birthday !== undefined) return config.memories.birthday;
+  if (key === "recent_trip" && config.memories.recentTrips !== undefined) return config.memories.recentTrips;
+  return true;
+}
+
+const SECTIONS: Section[] = [
+  {
+    key: "authentication",
+    paths: ["passwordLogin", "oauth"],
+    render: (c, set) => (
+      <>
+        <Group title="Password">
+          <Toggle
+            label="Sign in with a password"
+            hint="Turn it off to only allow single sign-on."
+            checked={c.passwordLogin.enabled}
+            onChange={(v) => set("passwordLogin.enabled", v)}
+          />
+        </Group>
+        <Group title="Single sign-on" description="Sign in through an OpenID Connect provider.">
+          <Toggle
+            label="Enabled"
+            hint="Shows the single sign-on button on the sign in page."
+            checked={c.oauth.enabled}
+            onChange={(v) => set("oauth.enabled", v)}
+          />
+          <Text
+            label="Issuer URL"
+            value={c.oauth.issuerUrl}
+            placeholder="https://sso.example.com"
+            onChange={(v) => set("oauth.issuerUrl", v)}
+          />
+          <Text label="Client ID" value={c.oauth.clientId} onChange={(v) => set("oauth.clientId", v)} />
+          <Text
+            label="Client secret"
+            type="password"
+            value={c.oauth.clientSecret}
+            onChange={(v) => set("oauth.clientSecret", v)}
+          />
+          <Select
+            label="Client authentication"
+            value={c.oauth.tokenEndpointAuthMethod}
+            options={[
+              ["client_secret_post", "Secret in the request body"],
+              ["client_secret_basic", "Secret in basic auth"],
+            ]}
+            onChange={(v) => set("oauth.tokenEndpointAuthMethod", v)}
+          />
+          <Text label="Scope" value={c.oauth.scope} onChange={(v) => set("oauth.scope", v)} />
+          <Text
+            label="Prompt"
+            hint="Like select_account, login or consent, empty for none."
+            value={c.oauth.prompt}
+            onChange={(v) => set("oauth.prompt", v)}
+          />
+          <Text
+            label="ID token signing algorithm"
+            value={c.oauth.signingAlgorithm}
+            onChange={(v) => set("oauth.signingAlgorithm", v)}
+          />
+          <Text
+            label="Userinfo signing algorithm"
+            value={c.oauth.profileSigningAlgorithm}
+            onChange={(v) => set("oauth.profileSigningAlgorithm", v)}
+          />
+          <NumberField
+            label="Timeout in milliseconds"
+            min={1}
+            value={c.oauth.timeout}
+            onChange={(v) => set("oauth.timeout", v)}
+          />
+          <Text label="Button text" value={c.oauth.buttonText} onChange={(v) => set("oauth.buttonText", v)} />
+          <Toggle
+            label="Sign in automatically"
+            hint="Skip the sign in page and go straight to the provider."
+            checked={c.oauth.autoLaunch}
+            onChange={(v) => set("oauth.autoLaunch", v)}
+          />
+          <Toggle
+            label="Create accounts"
+            hint="People without an account get one on their first sign in."
+            checked={c.oauth.autoRegister}
+            onChange={(v) => set("oauth.autoRegister", v)}
+          />
+          <NumberField
+            label="Default quota in GB"
+            hint="For accounts created on sign in, empty for no limit."
+            nullable
+            min={0}
+            value={c.oauth.defaultStorageQuota === null ? null : c.oauth.defaultStorageQuota / GIB}
+            onChange={(v) => set("oauth.defaultStorageQuota", v === null ? null : Math.round(v * GIB))}
+          />
+          <Text
+            label="Storage label claim"
+            value={c.oauth.storageLabelClaim}
+            onChange={(v) => set("oauth.storageLabelClaim", v)}
+          />
+          <Text
+            label="Storage quota claim"
+            value={c.oauth.storageQuotaClaim}
+            onChange={(v) => set("oauth.storageQuotaClaim", v)}
+          />
+          <Text
+            label="Role claim"
+            hint="A claim of admin or user sets the account role."
+            value={c.oauth.roleClaim}
+            onChange={(v) => set("oauth.roleClaim", v)}
+          />
+          <Text
+            label="End session endpoint"
+            hint="Where signing out sends people, empty to use the provider's."
+            value={c.oauth.endSessionEndpoint}
+            onChange={(v) => set("oauth.endSessionEndpoint", v)}
+          />
+          <Text
+            label="Account management URL"
+            value={c.oauth.accountManagementUrl ?? ""}
+            onChange={(v) => set("oauth.accountManagementUrl", v)}
+          />
+          <Toggle
+            label="Override the mobile redirect"
+            hint="For providers that refuse the app's own redirect."
+            checked={c.oauth.mobileOverrideEnabled}
+            onChange={(v) => set("oauth.mobileOverrideEnabled", v)}
+          />
+          <Show when={c.oauth.mobileOverrideEnabled}>
+            <Text
+              label="Mobile redirect URI"
+              value={c.oauth.mobileRedirectUri}
+              onChange={(v) => set("oauth.mobileRedirectUri", v)}
+            />
+          </Show>
+          <Toggle
+            label="Allow insecure requests"
+            hint="Lets the provider be reached over plain http."
+            checked={c.oauth.allowInsecureRequests}
+            onChange={(v) => set("oauth.allowInsecureRequests", v)}
+          />
+        </Group>
+      </>
+    ),
+  },
+  {
+    key: "server",
+    paths: ["server.externalDomain", "server.loginPageMessage", "server.publicUsers"],
+    render: (c, set) => (
+      <Group title="Server">
+        <Text
+          label="External domain"
+          hint="The address shared links point to, empty to use the one people browse to."
+          value={c.server.externalDomain}
+          placeholder="https://photos.example.com"
+          onChange={(v) => set("server.externalDomain", v)}
+        />
+        <Text
+          label="Sign in page message"
+          hint="Shown under the sign in form."
+          value={c.server.loginPageMessage}
+          onChange={(v) => set("server.loginPageMessage", v)}
+        />
+        <Toggle
+          label="Public users"
+          hint="Everyone can see the list of users, to share albums with them."
+          checked={c.server.publicUsers}
+          onChange={(v) => set("server.publicUsers", v)}
+        />
+      </Group>
+    ),
+  },
+  {
+    key: "memories",
+    paths: ["memories.types"],
+    render: (c, set) => (
+      <Group
+        title="Kinds of memories"
+        description="Which memories people see. Each person can turn off more in their own preferences."
+      >
+        <For each={MEMORY_TYPES}>
+          {(type) => (
+            <Toggle
+              label={type.label}
+              hint={type.description}
+              checked={memoryTypeOn(c, type.key)}
+              onChange={(v) => set("memories.types", { ...c.memories.types, [type.key]: v })}
+            />
+          )}
+        </For>
+      </Group>
+    ),
+  },
+  {
+    key: "trash",
+    paths: ["trash"],
+    render: (c, set) => (
+      <Group title="Trash">
+        <Toggle
+          label="Keep deleted photos in the trash"
+          hint="Turned off, apps delete photos for good right away."
+          checked={c.trash.enabled}
+          onChange={(v) => set("trash.enabled", v)}
+        />
+        <NumberField
+          label="Days in the trash"
+          hint="After this, trashed photos are deleted for good."
+          min={0}
+          value={c.trash.days}
+          onChange={(v) => set("trash.days", v)}
+        />
+      </Group>
+    ),
+  },
+  {
+    key: "users",
+    paths: ["user.deleteDelay"],
+    render: (c, set) => (
+      <Group title="Account deletion">
+        <NumberField
+          label="Days before a deleted account is removed"
+          hint="Until then an administrator can restore it."
+          min={1}
+          value={c.user.deleteDelay}
+          onChange={(v) => set("user.deleteDelay", v)}
+        />
+      </Group>
+    ),
+  },
+];
+
+export default function AdminSettings() {
+  const params = useParams<{ section?: string }>();
+  const navigate = useNavigate();
+  const [config, setConfig] = createSignal<SystemConfig>();
+  const [defaults, setDefaults] = createSignal<SystemConfig>();
+  const [draft, setDraft] = createSignal<SystemConfig>();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+
+  onSettled(() => {
+    Promise.all([systemConfig.get(), systemConfig.defaults()]).then(
+      ([current, fallback]) => {
+        setConfig(current);
+        setDraft(structuredClone(current));
+        setDefaults(fallback);
+      },
+      (e) => setError(message(e)),
+    );
+  });
+
+  // `/admin/settings` opens the first section.
+  createEffect(
+    () => params.section,
+    (section) => {
+      if (!section) navigate(ADMIN_SETTINGS[0].href, { replace: true });
+    },
+  );
+
+  const section = createMemo(() => SECTIONS.find((s) => s.key === params.section));
+  const label = () => ADMIN_SETTINGS.find((item) => item.href.endsWith(`/${params.section}`))?.label ?? "Settings";
+  const dirty = createMemo(() => {
+    const s = section();
+    const d = draft();
+    const c = config();
+    return !!(s && d && c && s.paths.some((path) => JSON.stringify(get(d, path)) !== JSON.stringify(get(c, path))));
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const set = (path: string, value: any) => {
+    const next = structuredClone(draft()!);
+    const keys = path.split(".");
+    let target = next;
+    for (const key of keys.slice(0, -1)) target = target[key];
+    target[keys.at(-1)!] = value;
+    setDraft(next);
+  };
+
+  const save = async () => {
+    const d = draft();
+    if (!d) return;
+    setBusy(true);
+    try {
+      const saved = await systemConfig.save(d);
+      setConfig(saved);
+      setDraft(structuredClone(saved));
+      revalidate([getFeatures.key, getServerConfig.key]);
+      toast("Settings saved");
+    } catch (e) {
+      toast(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // one write, solid applies signal writes on the next flush so chained `set` calls would lose all but the last.
+  const reset = () => {
+    const s = section();
+    const d = defaults();
+    if (!s || !d) return;
+    const next = structuredClone(draft()!);
+    for (const path of s.paths) {
+      const keys = path.split(".");
+      let target = next;
+      for (const key of keys.slice(0, -1)) target = target[key];
+      target[keys.at(-1)!] = structuredClone(get(d, path));
+    }
+    setDraft(next);
+  };
+
+  return (
+    <div class="mx-auto flex max-w-2xl flex-col gap-8">
+      <Title>{`${label()} · System settings · Imora`}</Title>
+      <div class="flex flex-col gap-4">
+        <div>
+          <h1 class="display px-1 text-4xl">System settings</h1>
+          <p class="mt-2 px-1 text-[14px] muted">
+            Changes apply to Imora right away. A Gallery server sharing this database picks them up when it restarts.
+          </p>
+        </div>
+        <nav
+          class="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 [scrollbar-width:none] lg:hidden"
+          aria-label="Settings sections"
+        >
+          <For each={ADMIN_SETTINGS}>
+            {(item) => (
+              <a
+                class="nav-link shrink-0"
+                href={item.href}
+                data-active={item.href.endsWith(`/${params.section}`) || undefined}
+              >
+                {item.label}
+              </a>
+            )}
+          </For>
+        </nav>
+      </div>
+
+      <Show when={error()}>{(e) => <Alert message={e()} />}</Show>
+      <Show
+        when={draft()}
+        fallback={
+          <Show when={!error()}>
+            <Spinner />
+          </Show>
+        }
+      >
+        {(d) => (
+          <Show when={section()} fallback={<Alert message="This settings page does not exist." />}>
+            {(s) => (
+              <>
+                {s().render(d(), set)}
+                <div class="sticky bottom-4 flex justify-end gap-2">
+                  <div class="surface flex gap-2 p-2 shadow-lg shadow-black/10 dark:shadow-black/50">
+                    <button class="btn-quiet" onClick={reset} disabled={busy()}>
+                      Reset to defaults
+                    </button>
+                    <button
+                      class="btn-quiet"
+                      onClick={() => setDraft(structuredClone(config()!))}
+                      disabled={busy() || !dirty()}
+                    >
+                      Discard
+                    </button>
+                    <button class="btn-primary py-2" onClick={save} disabled={busy() || !dirty()}>
+                      Save
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </Show>
+        )}
+      </Show>
+    </div>
+  );
+}

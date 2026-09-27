@@ -204,7 +204,7 @@ export default function Search() {
       <Show when={user()}>
         {(user) => (
           <>
-            <div class="fixed inset-x-0 bottom-0 top-14">
+            <div class="stage">
               <ResultsGrid
                 assets={tiles()}
                 loading={loading()}

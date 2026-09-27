@@ -97,13 +97,18 @@ function postArchive(assetIds: string[], archiveName: string, auth?: ShareAuth) 
   form.remove();
 }
 
+// the signed in user's archive size preference, remembered when preferences load.
+let preferredArchiveSize: number | undefined;
+export const rememberArchiveSize = (size: number) => (preferredArchiveSize = size);
+
 /** downloads an album or a set of assets as one or more zip archives, returns their total size. */
 export async function downloadArchive(
   name: string,
   target: { albumId: string } | { assetIds: string[] },
   auth?: ShareAuth,
 ) {
-  const info = await api<DownloadInfo>("POST", `/download/info${params(auth)}`, target);
+  const archiveSize = auth ? undefined : preferredArchiveSize;
+  const info = await api<DownloadInfo>("POST", `/download/info${params(auth)}`, { ...target, archiveSize });
   const stem = name.replace(/[/\\?%*:|"<>]/g, "") || "imora";
   info.archives.forEach((archive, index) => {
     const suffix = info.archives.length > 1 ? `+${index + 1}` : "";

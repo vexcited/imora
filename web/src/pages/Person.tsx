@@ -419,7 +419,7 @@ export default function Person() {
           </Show>
         }
       >
-        <div class="fixed inset-x-0 bottom-0 top-14">
+        <div class="stage">
           <div class="absolute right-4 top-4 z-10 flex items-center gap-1 rounded-full border border-hairline bg-card/90 p-1 shadow-lg shadow-black/5 backdrop-blur-xl dark:(border-hairline-dark bg-panel-raised/90) sm:right-20">
             <button
               class="btn-quiet size-9 px-0"

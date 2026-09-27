@@ -50,6 +50,13 @@ export type User = {
   isAdmin: boolean;
   oauthId: string;
   createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+  storageLabel: string | null;
+  shouldChangePassword: boolean;
+  quotaSizeInBytes: number | null;
+  quotaUsageInBytes: number | null;
+  status: "active" | "removing" | "deleted";
 };
 
 export type LoginResponse = {

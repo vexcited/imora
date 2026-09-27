@@ -56,6 +56,11 @@ export default defineConfig({
     chip: "inline-flex items-center rounded-full bg-amethyst/12 px-2.5 py-0.5 text-xs font-semibold text-grape dark:(bg-wisteria/15 text-wisteria)",
     "menu-item":
       "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition hover:bg-well dark:hover:bg-panel-raised",
+    stage: "fixed inset-x-0 bottom-0 top-14 lg:left-64",
+    "side-link":
+      "flex items-center gap-3 rounded-xl px-3 py-2 text-[14px] font-medium text-steel transition hover:(bg-black/4 text-ink) dark:(text-silver hover:(bg-white/6 text-snow)) data-[active]:(bg-amethyst/12 text-grape) dark:data-[active]:(bg-wisteria/15 text-wisteria)",
+    "side-sublink":
+      "flex items-center rounded-lg px-3 py-1.5 text-[13px] text-steel transition hover:(bg-black/4 text-ink) dark:(text-silver hover:(bg-white/6 text-snow)) data-[active]:(font-semibold text-grape) dark:data-[active]:text-wisteria",
     "nav-link":
       "flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium text-steel transition hover:text-ink dark:(text-silver hover:text-snow) data-[active]:(bg-amethyst/12 text-grape) dark:data-[active]:(bg-wisteria/15 text-wisteria)",
   },

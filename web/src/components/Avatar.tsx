@@ -9,7 +9,7 @@ export type AvatarUser = {
 };
 
 // the immich avatar palette, `primary` follows the imora tint.
-const colors: Record<string, string> = {
+export const AVATAR_BACKGROUNDS: Record<string, string> = {
   primary: "bg-amethyst",
   pink: "bg-pink-400",
   red: "bg-red-400",
@@ -32,7 +32,7 @@ export default function Avatar(props: { user: AvatarUser; size?: number }) {
     <span
       class={[
         "inline-grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold text-white select-none ring-1 ring-black/5 dark:ring-white/10",
-        colors[props.user.avatarColor] ?? colors.primary,
+        AVATAR_BACKGROUNDS[props.user.avatarColor] ?? AVATAR_BACKGROUNDS.primary,
       ]}
       style={{ width: `${size()}px`, height: `${size()}px`, "font-size": `${size() * 0.4}px` }}
     >
