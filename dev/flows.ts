@@ -30,7 +30,8 @@ const sql = new SQL({
 
 // imora runs no jobs, so gallery's queues stay paused and only its api is compared. the notification
 // queue still runs, imora writes those rows itself.
-const redis = new RedisClient("redis://127.0.0.1:6380");
+// gallery's queues are in database 0, imora's in database 1, both under gallery's prefix.
+const redises = [new RedisClient("redis://127.0.0.1:6380/0"), new RedisClient("redis://127.0.0.1:6380/1")];
 const QUEUES = [
   "thumbnailGeneration", "metadataExtraction", "videoConversion", "faceDetection", "facialRecognition",
   "smartSearch", "duplicateDetection", "backgroundTask", "peopleBackfill", "storageTemplateMigration", "migration",
@@ -38,10 +39,13 @@ const QUEUES = [
   "integrityCheck", "editor", "storageBackendMigration", "classification",
 ];
 async function pauseQueues() {
-  for (const name of QUEUES) {
-    await redis.send("HSET", [`immich_bull:${name}:meta`, "paused", "1"]);
-    // what gallery queued into a paused queue is dropped, it would never run.
-    await redis.send("DEL", [`immich_bull:${name}:paused`]);
+  // imora's workers run on their own redis database in this environment, flows compare the api alone.
+  for (const redis of redises) {
+    for (const name of QUEUES) {
+      await redis.send("HSET", [`immich_bull:${name}:meta`, "paused", "1"]);
+      // what a server queued into a paused queue is dropped, it would never run.
+      await redis.send("DEL", [`immich_bull:${name}:paused`]);
+    }
   }
 }
 
@@ -51,11 +55,12 @@ async function drainQueues(timeout = 60_000) {
   const start = Date.now();
   let quiet = 0;
   while (Date.now() - start < timeout) {
-    const keys = await redis.send("KEYS", ["immich_bull:*"]);
     let busy = 0;
-    for (const key of keys as string[]) {
-      if (/:(wait|active)$/.test(key)) busy += Number(await redis.send("LLEN", [key]));
-      else if (/:prioritized$/.test(key)) busy += Number(await redis.send("ZCARD", [key]));
+    for (const redis of redises) {
+      for (const key of (await redis.send("KEYS", ["immich_bull:*"])) as string[]) {
+        if (/:(wait|active)$/.test(key)) busy += Number(await redis.send("LLEN", [key]));
+        else if (/:prioritized$/.test(key)) busy += Number(await redis.send("ZCARD", [key]));
+      }
     }
     // jobs queue follow up jobs, so the queues must stay empty for a moment.
     quiet = busy === 0 ? quiet + 1 : 0;
@@ -2344,6 +2349,43 @@ flow("account and preferences", async ({ login, ids, db }) => {
     await other.get(`/assets/statistics${query}`);
   }
   await user.get("/assets/statistics");
+});
+
+flow("admin statistics", async ({ login, ids, client }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  await admin.get("/server/statistics");
+  await user.get("/server/statistics");
+  // the disk figures move between two requests, only refusals are compared.
+  await client().get("/server/storage");
+  const { data: key } = await admin.post("/api-keys", { name: "reader", permissions: ["server.about"] });
+  await client().apiKey(key.secret).get("/server/storage");
+
+  const today = new Date().toISOString().slice(0, 10);
+  for (const query of [
+    "", `?from=2020-01-01&to=${today}`, `?to=${today}&type=Taken`, "?from=2030-01-02&to=2030-01-01", "?type=nope",
+    "?from=2024-02-30", "?from=nope&to=2024-01-01", "?to=2024-13-01", "?from=2024-01-01",
+  ]) {
+    await admin.get(`/users/me/calendar-heatmap${query}`);
+    await admin.get(`/admin/users/${ids.user}/calendar-heatmap${query}`);
+  }
+  await user.get(`/admin/users/${ids.admin}/calendar-heatmap`);
+  await admin.get("/admin/users/00000000-0000-4000-8000-000000000000/calendar-heatmap");
+  await admin.get("/admin/users/nope/calendar-heatmap");
+
+  for (const direction of ["toS3", "toDisk", "", "nope"]) await admin.get(`/storage-migration/estimate?direction=${direction}`);
+  await admin.get("/storage-migration/estimate");
+  await user.get("/storage-migration/estimate?direction=toS3");
+  await admin.get("/storage-migration/status");
+  for (const body of [
+    {}, { direction: "toS3" }, { direction: "toS3", fileTypes: {} }, { direction: "toDisk", fileTypes: { originals: false } },
+    { direction: "nope", fileTypes: { originals: 1 }, concurrency: 30, deleteSource: "x" }, { direction: "toS3", fileTypes: {}, concurrency: 0 },
+  ]) {
+    await admin.post("/storage-migration/start", body);
+  }
+  await user.post("/storage-migration/start", { direction: "toS3", fileTypes: {} });
+  await admin.post("/storage-migration/rollback/00000000-0000-4000-8000-000000000000");
+  await admin.post("/storage-migration/rollback/nope");
 });
 
 flow("admin users", async ({ login, ids, client, db }) => {

@@ -1,0 +1,1111 @@
+// runs gallery's background jobs on both servers over the same real media, see dev/parity-env.sh,
+// and diffs the rows each wrote, the follow up jobs each queued and the files each produced.
+// the first run uploads /opt/imora-samples through gallery, lets gallery extract metadata and
+// make thumbnails, and snapshots that state as `media`. every job then starts from it.
+// usage (on the container): bun job-flows.ts [job filter]
+
+import { SQL } from "bun";
+import { Queue } from "bullmq";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import sharp from "sharp";
+
+const gallery = "http://127.0.0.1:2285";
+const samples = "/opt/imora-samples";
+const media = "/opt/imora-parity/upload";
+const out = "/opt/imora-parity/job-out";
+const filter = process.argv[2];
+
+const env = Object.fromEntries(
+  (await Bun.file("/opt/immich/.env").text())
+    .split("\n")
+    .filter((line) => /^\w+=/.test(line))
+    .map((line) => line.split(/=(.*)/s).slice(0, 2)),
+);
+const sql = new SQL({ hostname: "127.0.0.1", database: "imora_parity", username: env.DB_USERNAME, password: env.DB_PASSWORD, max: 2 });
+
+const QUEUES = [
+  "thumbnailGeneration", "metadataExtraction", "videoConversion", "faceDetection", "facialRecognition",
+  "smartSearch", "duplicateDetection", "backgroundTask", "peopleBackfill", "storageTemplateMigration", "migration",
+  "search", "sidecar", "library", "backupDatabase", "ocr", "petDetection", "petRecognition", "workflow",
+  "integrityCheck", "editor", "storageBackendMigration", "classification",
+];
+type Who = "gallery" | "imora";
+// both use gallery's prefix, imora's queues live in redis database 1 so each server works its own.
+const connections: Record<Who, { host: string; port: number; db: number }> = {
+  gallery: { host: "127.0.0.1", port: 6380, db: 0 },
+  imora: { host: "127.0.0.1", port: 6380, db: 1 },
+};
+const queues = new Map<string, Queue>();
+const queue = (who: Who, name: string) => {
+  const key = `${who}:${name}`;
+  if (!queues.has(key)) queues.set(key, new Queue(name, { prefix: "immich_bull", connection: connections[who] }));
+  return queues.get(key)!;
+};
+
+async function pauseAll() {
+  for (const who of ["gallery", "imora"] as Who[]) {
+    for (const name of QUEUES) {
+      await queue(who, name).pause();
+      await queue(who, name).obliterate({ force: true });
+      await queue(who, name).pause();
+    }
+  }
+}
+
+// resumes `names` on one server until every queue of it is quiet, jobs queue follow ups.
+async function work(who: Who, names: string[], timeout = 20 * 60_000) {
+  for (const name of names) await queue(who, name).resume();
+  const start = Date.now();
+  let quiet = 0;
+  while (Date.now() - start < timeout) {
+    let busy = 0;
+    for (const name of names) {
+      const counts = await queue(who, name).getJobCounts("active", "waiting", "delayed", "prioritized", "waiting-children");
+      busy += Object.values(counts).reduce((a, b) => a + b, 0);
+    }
+    quiet = busy === 0 ? quiet + 1 : 0;
+    if (quiet >= 6) break;
+    await Bun.sleep(500);
+  }
+  if (Date.now() - start >= timeout) console.log(`    ${who} did not drain ${names.join(", ")} in time`);
+  for (const name of names) await queue(who, name).pause();
+}
+
+// the jobs a run left in the paused queues, and the ones that failed.
+async function queued(who: Who) {
+  const result: Record<string, unknown[]> = {};
+  for (const name of QUEUES) {
+    const jobs = await queue(who, name).getJobs(["waiting", "paused", "prioritized", "delayed"]);
+    if (jobs.length) {
+      result[name] = jobs
+        .map((job) => ({ name: job.name, data: job.data }))
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    }
+  }
+  return result;
+}
+
+async function failed(who: Who, names: string[]) {
+  const result: string[] = [];
+  for (const name of names) {
+    for (const job of await queue(who, name).getJobs(["failed"])) {
+      result.push(`${job.name} ${JSON.stringify(job.data)}: ${job.failedReason}`);
+    }
+  }
+  return result;
+}
+
+// snapshots, the same scheme as flows.ts.
+
+async function tables() {
+  const rows = await sql`
+    select table_name from information_schema.tables
+    where table_schema = 'public' and table_type = 'BASE TABLE'
+      and table_name !~ '^(kysely_|geodata|naturalearth)'
+    order by table_name`;
+  return rows.map((row: { table_name: string }) => row.table_name as string);
+}
+
+async function snapshot(name: string) {
+  const schema = `parity_${name}`;
+  await sql.unsafe(`drop schema if exists ${schema} cascade; create schema ${schema}`);
+  for (const table of await tables()) {
+    await sql.unsafe(`create table ${schema}."${table}" as select * from public."${table}"`);
+  }
+}
+
+async function restore(name: string) {
+  const schema = `parity_${name}`;
+  const all = await tables();
+  await sql.begin(async (tx) => {
+    await tx.unsafe("set local session_replication_role = replica");
+    await tx.unsafe(`truncate ${all.map((t) => `public."${t}"`).join(", ")} cascade`);
+    for (const table of all) {
+      const columns = await tx`
+        select attname from pg_attribute
+        where attrelid = ${`public."${table}"`}::regclass and attnum > 0 and not attisdropped and attgenerated = ''`;
+      const list = columns.map((c: { attname: string }) => `"${c.attname}"`).join(", ");
+      await tx.unsafe(`insert into public."${table}" (${list}) overriding system value select ${list} from ${schema}."${table}"`);
+    }
+  });
+  await sql.unsafe(`analyze ${all.map((t) => `public."${t}"`).join(", ")}`);
+}
+
+const exists = async (schema: string) =>
+  (await sql`select exists (select 1 from pg_namespace where nspname = ${schema})`)[0].exists as boolean;
+
+// the media every job works on, uploaded and processed by gallery.
+
+let adminKey = "";
+let sampleIds: string[] = [];
+
+async function setup() {
+  if (!(await exists("parity_base"))) {
+    console.log("bootstrapping the base fixtures through flows.ts...");
+    const bootstrap = Bun.spawnSync(["../bin/bun", "flows.ts", "__bootstrap_only__"], { stdout: "inherit", stderr: "inherit" });
+    if (bootstrap.exitCode !== 0) throw new Error("bootstrap failed");
+  }
+  const [{ value }] = await sql`select value from parity_base.parity_fixture`;
+  adminKey = value.adminKey;
+
+  if ((await exists("parity_media")) && (await exists("parity_uploaded"))) {
+    const rows = await sql`select value from parity_media.job_fixture`;
+    const value = rows[0].value;
+    sampleIds = typeof value === "string" ? JSON.parse(value) : value;
+    return;
+  }
+  console.log("uploading the samples through gallery...");
+  // everything derived from an earlier upload goes with it.
+  await sql.unsafe(`drop schema if exists parity_extra cascade; drop schema if exists parity_faces cascade`);
+  rmSync("/opt/imora-parity/pristine-upload", { recursive: true, force: true });
+  await restore("base");
+  await pauseAll();
+  const files = readdirSync(samples).sort();
+  const ids: string[] = [];
+  for (const file of files) {
+    const path = join(samples, file);
+    const stat = statSync(path);
+    const form = new FormData();
+    form.append("assetData", Bun.file(path), file);
+    form.append("filename", file);
+    form.append("fileCreatedAt", stat.mtime.toISOString());
+    form.append("fileModifiedAt", stat.mtime.toISOString());
+    const response = await fetch(`${gallery}/api/assets`, { method: "POST", headers: { "x-api-key": adminKey }, body: form });
+    const body = await response.json();
+    if (!response.ok) throw new Error(`upload ${file}: ${response.status} ${JSON.stringify(body)}`);
+    ids.push(body.id);
+  }
+  // the state right after upload, before any job ran.
+  await snapshot("uploaded");
+  // the upload chain: metadata, the storage template step that hands over to thumbnails, then
+  // thumbnails. the machine learning queues stay paused.
+  const chain = ["metadataExtraction", "sidecar", "storageTemplateMigration", "thumbnailGeneration"];
+  await work("gallery", chain);
+  const problems = await failed("gallery", chain);
+  for (const problem of problems) console.log(`    gallery failed ${problem}`);
+  await pauseAll();
+  sampleIds = ids;
+  await snapshot("media");
+  await sql`create table parity_media.job_fixture (value jsonb)`;
+  await sql`insert into parity_media.job_fixture values (${JSON.stringify(ids)}::jsonb)`;
+  console.log(`  ${ids.length} samples ready`);
+}
+
+// captures.
+
+type Capture = { rows: Record<string, unknown>; queued: Record<string, unknown[]>; failed: string[]; files: string[]; logged: string[] };
+
+// what an error line is about: the asset ids and media paths it names, temporary paths aside.
+function subjects(line: string) {
+  const clean = line.replace(/\x1b\[[0-9;]*m/g, "");
+  return new Set([...clean.matchAll(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\/opt\/imora-parity\/upload\/\S+/gi)].map((m) => m[0].toLowerCase()));
+}
+
+// errors both servers log about the same things are expected, the rest are differences.
+function unmatchedErrors(gallery: string[], imora: string[]) {
+  const about = (lines: string[]) => new Set(lines.flatMap((line) => [...subjects(line)]));
+  const [g, i] = [about(gallery), about(imora)];
+  const problems: string[] = [];
+  for (const line of gallery) {
+    const s = subjects(line);
+    if (s.size === 0 || [...s].some((x) => !i.has(x))) problems.push(`gallery logged ${line}`);
+  }
+  for (const line of imora) {
+    const s = subjects(line);
+    if (s.size === 0 || [...s].some((x) => !g.has(x))) problems.push(`imora logged ${line}`);
+  }
+  // a gallery stack line without subjects still pairs with an imora error about the same thing.
+  return problems.filter((p) => !(p.startsWith("gallery logged") && subjects(p).size === 0 && i.size > 0 && g.size > 0));
+}
+
+// error lines a server logged since `since`, handlers that throw only show up there.
+function loggedErrors(who: Who, since: number) {
+  const unit = `imora-parity-${who === "gallery" ? "gallery" : "imora"}`;
+  const result = Bun.spawnSync(["journalctl", "-u", unit, "--since", `@${Math.floor(since / 1000)}`, "--no-pager", "-o", "cat"]);
+  return new TextDecoder()
+    .decode(result.stdout)
+    .split("\n")
+    .filter((line) => / ERROR |\bERROR\b|\bFATAL\b/.test(line))
+    .map((line) => line.replace(/^.*?(ERROR|FATAL)/, "$1").slice(0, 300));
+}
+
+// assets keyed by checksum, motion photo videos get random ids.
+async function assetKeys() {
+  const rows = await sql`select id, encode(checksum, 'hex') as checksum from asset`;
+  return new Map<string, string>(rows.map((row: { id: string; checksum: string }) => [row.id, `asset:${row.checksum}`]));
+}
+
+function keyed(rows: Record<string, unknown>[], keys: Map<string, string>) {
+  return rows.map((row) =>
+    Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === "string" && keys.has(value) ? keys.get(value) : value])),
+  );
+}
+
+// row values that differ between two runs of one job whatever the server.
+const volatile = new Set(["id", "createdAt", "updatedAt", "updateId", "deletedAt", "updatedAtCursor"]);
+function stable(rows: Record<string, unknown>[]) {
+  return rows.map((row) =>
+    Object.fromEntries(
+      Object.entries(row)
+        .filter(([key]) => !volatile.has(key))
+        .map(([key, value]) => [key, value instanceof Uint8Array ? Buffer.from(value).toString("base64") : value]),
+    ),
+  );
+}
+
+// copies the files a run wrote out of the way before the other server writes the same paths.
+function keep(who: Who, paths: string[]) {
+  const kept: string[] = [];
+  for (const path of paths) {
+    if (!existsSync(path)) continue;
+    const copy = join(out, who, path);
+    mkdirSync(dirname(copy), { recursive: true });
+    cpSync(path, copy);
+    kept.push(path);
+  }
+  return kept.sort();
+}
+
+async function describe(file: string) {
+  const bytes = await Bun.file(file).bytes();
+  const meta = await sharp(bytes).metadata();
+  return {
+    format: meta.format,
+    width: meta.width,
+    height: meta.height,
+    channels: meta.channels,
+    space: meta.space,
+    hasAlpha: meta.hasAlpha,
+    hasProfile: meta.hasProfile,
+    isProgressive: meta.isProgressive,
+    chromaSubsampling: meta.chromaSubsampling,
+    sha1: createHash("sha1").update(bytes).digest("hex"),
+  };
+}
+
+// the streams of an encoded video, for outputs that differ in bytes.
+function describeVideo(file: string) {
+  const probe = Bun.spawnSync(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,profile,codec_tag_string,width,height,pix_fmt,nb_frames,channels:format=format_name", "-of", "json", file]);
+  return JSON.parse(probe.stdout.toString() || "{}");
+}
+
+// peak signal to noise ratio between two decoded images of the same size, infinite when equal.
+async function psnr(a: string, b: string) {
+  const decode = (file: string) => sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const [x, y] = await Promise.all([decode(a), decode(b)]);
+  if (x.info.width !== y.info.width || x.info.height !== y.info.height) return -1;
+  let sum = 0;
+  for (let i = 0; i < x.data.length; i++) sum += (x.data[i] - y.data[i]) ** 2;
+  const mse = sum / x.data.length;
+  return mse === 0 ? Infinity : 10 * Math.log10((255 * 255) / mse);
+}
+
+// jobs.
+
+type JobFlow = {
+  name: string;
+  // the snapshot the job starts from, `media` unless set.
+  from?: string;
+  // queues the job's workers run on, the first one receives `jobs`.
+  queues: string[];
+  // undoes what gallery's setup left of this job's work, after `media` is restored.
+  prepare: () => Promise<void>;
+  jobs: () => { name: string; data: unknown }[];
+  // `keys` renames random ids, in the rows already, in the queued jobs too.
+  capture: () => Promise<{ rows: Record<string, unknown>; files: string[]; keys?: Map<string, string> }>;
+  // runs after the capture, for state outside the database like gallery's config cache.
+  cleanup?: () => Promise<void>;
+  // the lowest psnr accepted between the two servers' images, in db.
+  minPsnr?: number;
+};
+
+// sidecar fixtures: every `.xmp` next to an original is removed, then these are written.
+const xmp = (description: string) => `<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?>
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+<rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:exif='http://ns.adobe.com/exif/1.0/'>
+<dc:description><rdf:Alt><rdf:li xml:lang='x-default'>${description}</rdf:li></rdf:Alt></dc:description>
+<exif:DateTimeOriginal>2019-05-04T13:14:15+02:00</exif:DateTimeOriginal>
+</rdf:Description></rdf:RDF></x:xmpmeta>
+<?xpacket end='w'?>`;
+
+function removeSidecars(dir = join(media, "upload")) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) removeSidecars(path);
+    else if (entry.name.toLowerCase().endsWith(".xmp")) rmSync(path);
+  }
+}
+
+async function originals() {
+  const rows = await sql`select id, "originalPath", type from asset where id in ${sql(sampleIds)} order by id`;
+  return rows as { id: string; originalPath: string; type: string }[];
+}
+
+function writeFixture(path: string, content: string) {
+  Bun.spawnSync(["install", "-o", "immich", "-g", "immich", "-m", "644", "/dev/null", path]);
+  writeFileSync(path, content);
+}
+
+// originals as uploaded, hard links survive the renames a storage template migration does.
+const pristine = "/opt/imora-parity/pristine-upload";
+function restoreOriginals() {
+  const uploads = join(media, "upload");
+  if (!existsSync(pristine)) Bun.spawnSync(["cp", "-al", uploads, pristine]);
+  rmSync(uploads, { recursive: true, force: true });
+  Bun.spawnSync(["cp", "-al", pristine, uploads]);
+  // gallery's `.immich` markers stay, it refuses to start without them.
+  const library = join(media, "library");
+  for (const entry of existsSync(library) ? readdirSync(library) : []) {
+    if (entry !== ".immich") rmSync(join(library, entry), { recursive: true, force: true });
+  }
+}
+
+// thumbnails as gallery made them for the media snapshot, copied since jobs may rewrite them in place.
+const pristineThumbs = "/opt/imora-parity/pristine-thumbs";
+async function ensureThumbs() {
+  if (existsSync(pristineThumbs)) return;
+  console.log("generating sample thumbnails through gallery...");
+  await restore("media");
+  restoreOriginals();
+  await pauseAll();
+  const thumbs = join(media, "thumbs");
+  for (const entry of existsSync(thumbs) ? readdirSync(thumbs) : []) {
+    if (entry !== ".immich") rmSync(join(thumbs, entry), { recursive: true, force: true });
+  }
+  await queue("gallery", "thumbnailGeneration").addBulk(
+    sampleIds.map((id) => ({ name: "AssetGenerateThumbnails", data: { id }, opts: { removeOnComplete: true } })),
+  );
+  await work("gallery", ["thumbnailGeneration"]);
+  await pauseAll();
+  Bun.spawnSync(["cp", "-a", thumbs, pristineThumbs]);
+}
+function restoreThumbs() {
+  const thumbs = join(media, "thumbs");
+  rmSync(thumbs, { recursive: true, force: true });
+  Bun.spawnSync(["cp", "-a", pristineThumbs, thumbs]);
+}
+
+async function galleryApi(method: string, path: string, body?: unknown) {
+  const response = await fetch(`${gallery}/api${path}`, {
+    method,
+    headers: { "x-api-key": adminKey, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
+  return text ? JSON.parse(text) : undefined;
+}
+
+// config changes go through gallery's api, its workers cache the config they last saw.
+let savedConfig: any;
+async function withConfig(change: (config: any) => void) {
+  savedConfig ??= await galleryApi("GET", "/system-config");
+  const config = structuredClone(savedConfig);
+  change(config);
+  await galleryApi("PUT", "/system-config", config);
+}
+async function restoreConfig() {
+  if (savedConfig) await galleryApi("PUT", "/system-config", savedConfig);
+}
+const withStorageTemplate = (template: string) =>
+  withConfig((config) => (config.storageTemplate = { enabled: true, hashVerificationEnabled: true, template }));
+// gallery's machine learning service on the container, stateless, shared by both servers.
+const realMachineLearning = (config: any) => (config.machineLearning.urls = ["http://127.0.0.1:3003"]);
+
+// clip embeddings of the samples, computed once by gallery and kept outside the restored tables.
+// faces gallery detects in the samples, kept once like the embeddings.
+async function ensureFaces() {
+  if (await exists("parity_faces")) return;
+  console.log("detecting sample faces through gallery...");
+  await restore("media");
+  await pauseAll();
+  await withConfig(realMachineLearning);
+  await queue("gallery", "faceDetection").addBulk(sampleIds.map((id) => ({ name: "AssetDetectFaces", data: { id }, opts: { removeOnComplete: true } })));
+  await work("gallery", ["faceDetection"]);
+  await restoreConfig();
+  await pauseAll();
+  await sql.unsafe(`create schema parity_faces`);
+  await sql`create table parity_faces.faces as select * from asset_face where "assetId" in ${sql(sampleIds)}`;
+  await sql`create table parity_faces.embeddings as select * from face_search where "faceId" in (select id from parity_faces.faces)`;
+}
+
+async function faceKeys() {
+  const faces = await sql`select f.id, encode(a.checksum, 'hex') as checksum, f."boundingBoxX1" as x1, f."boundingBoxY1" as y1 from asset_face f join asset a on a.id = f."assetId"`;
+  return new Map<string, string>(faces.map((f: any) => [f.id, `face:${f.checksum.slice(0, 12)}:${f.x1},${f.y1}`]));
+}
+
+async function ensureEmbeddings() {
+  if (await exists("parity_extra")) return;
+  console.log("computing sample embeddings through gallery...");
+  await restore("media");
+  await pauseAll();
+  await withConfig(realMachineLearning);
+  await queue("gallery", "smartSearch").addBulk(sampleIds.map((id) => ({ name: "SmartSearch", data: { id }, opts: { removeOnComplete: true } })));
+  await work("gallery", ["smartSearch"]);
+  await restoreConfig();
+  await pauseAll();
+  await sql.unsafe(`create schema parity_extra`);
+  await sql`create table parity_extra.embeddings as select "assetId", embedding from smart_search where "assetId" in ${sql(sampleIds)}`;
+}
+
+const sidecarRows = async () =>
+  stable(await sql`select "assetId", path, type from asset_file where type = 'sidecar' order by "assetId"`);
+
+// the detected faces of the samples, unassigned, with their embeddings.
+async function insertDetectedFaces() {
+  const faces = await sql`select * from parity_faces.faces`;
+  for (const face of faces) await sql`insert into asset_face ${sql({ ...face, updateId: undefined, personGroupId: null })}`;
+  await sql`insert into face_search select * from parity_faces.embeddings`;
+}
+
+// people keyed by their faces, identities by their people, so random ids compare.
+async function peopleCapture() {
+  const faceIds = await faceKeys();
+  const faces = await sql`select id, "personGroupId" from asset_face`;
+  const groups = new Map<string, string[]>();
+  for (const face of faces) {
+    if (face.personGroupId) groups.set(face.personGroupId, [...(groups.get(face.personGroupId) ?? []), faceIds.get(face.id)!].sort());
+  }
+  const keys = new Map(faceIds);
+  for (const [group, members] of groups) keys.set(group, `group:${members[0]}`);
+  const identities = await sql`select id, (select "personGroupId" from person where "identityId" = face_identity.id limit 1) as "group" from face_identity`;
+  for (const identity of identities) keys.set(identity.id, `identity:${keys.get(identity.group) ?? identity.id}`);
+  const people = keyed(stable(await sql`select "ownerId", "personGroupId", "faceAssetId", "identityId", name, "isHidden", type from person order by "personGroupId"`), keys);
+  const links = keyed(stable(await sql`select "assetFaceId", "identityId", source from face_identity_face`), keys);
+  const byKey = (a: any, b: any) => JSON.stringify(a).localeCompare(JSON.stringify(b));
+  return {
+    rows: {
+      groups: [...groups.values()].sort(byKey),
+      person: people.sort(byKey),
+      face_identity_face: links.sort(byKey),
+      person_group: (await sql`select count(*)::int as n from person_group`)[0].n,
+      face_person_verdict: keyed(stable(await sql`select "personGroupId", "assetFaceId", status, distance from face_person_verdict`), keys).sort(byKey),
+    },
+    files: [],
+    keys,
+  };
+}
+
+// pets gallery detects in the samples, with their embeddings, kept once like the faces.
+const withPets = (config: any) => {
+  realMachineLearning(config);
+  config.machineLearning.petDetection.enabled = true;
+  config.machineLearning.petRecognition.enabled = true;
+};
+async function ensurePets() {
+  if (await exists("parity_pets")) return;
+  console.log("detecting sample pets through gallery...");
+  await restore("media");
+  restoreThumbs();
+  await pauseAll();
+  await withConfig(withPets);
+  await queue("gallery", "petDetection").addBulk(sampleIds.map((id) => ({ name: "PetDetection", data: { id }, opts: { removeOnComplete: true } })));
+  await work("gallery", ["petDetection"]);
+  await restoreConfig();
+  await pauseAll();
+  await sql.unsafe(`create schema parity_pets`);
+  await sql`create table parity_pets.search as select * from pet_search`;
+  await sql`create table parity_pets.faces as select * from asset_face where id in (select "faceId" from parity_pets.search)`;
+}
+
+// the encoded videos a transcode flow leaves, removed with gallery's marker kept.
+function clearEncodedVideos() {
+  const folder = join(media, "encoded-video");
+  for (const entry of existsSync(folder) ? readdirSync(folder) : []) {
+    if (entry !== ".immich") rmSync(join(folder, entry), { recursive: true, force: true });
+  }
+}
+async function encodedCapture() {
+  const files = await sql`select "assetId", type, path, "isEdited" from asset_file where "assetId" in ${sql(sampleIds)} and type = 'encoded_video' order by "assetId"`;
+  return { rows: { asset_file: stable(files) }, files: files.map((f: { path: string }) => f.path) };
+}
+function transcodeFlow(name: string, change: (ffmpeg: any) => void): JobFlow {
+  return {
+    name,
+    queues: ["videoConversion"],
+    prepare: async () => {
+      await sql`delete from asset_file where "assetId" in ${sql(sampleIds)} and type = 'encoded_video'`;
+      clearEncodedVideos();
+      // a stale encoding of a video the policy no longer converts, deleted by the job.
+      const [kept] = await sql`
+        select a.id, a."ownerId" from asset a join asset_video v on v."assetId" = a.id
+        where a.id in ${sql(sampleIds)} and a.type = 'VIDEO' and v."codecName" = 'h264' and v."pixelFormat" = 'yuv420p' order by a.id limit 1`;
+      if (kept) {
+        const path = join(media, "encoded-video", kept.ownerId, `${kept.id}.mp4`);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "stale");
+        await sql`insert into asset_file ("assetId", type, path) values (${kept.id}, 'encoded_video', ${path})`;
+      }
+      // the servers run as immich, the harness as root.
+      Bun.spawnSync(["chown", "-R", "immich:immich", join(media, "encoded-video")]);
+      await withConfig((config) => change(config.ffmpeg));
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "AssetEncodeVideo", data: { id } })),
+    capture: encodedCapture,
+    cleanup: restoreConfig,
+  };
+}
+
+const jobFlows: JobFlow[] = [
+  transcodeFlow("transcode", () => {}),
+  transcodeFlow("transcode-all", (ffmpeg) => Object.assign(ffmpeg, { transcode: "all", targetResolution: "480", maxBitrate: "2M", twoPass: true, threads: 2 })),
+  transcodeFlow("transcode-qsv", (ffmpeg) => Object.assign(ffmpeg, { transcode: "all", targetResolution: "480", accel: "qsv", accelDecode: false })),
+  transcodeFlow("transcode-qsv-decode", (ffmpeg) => Object.assign(ffmpeg, { transcode: "optimal", targetResolution: "720", accel: "qsv", accelDecode: true, targetVideoCodec: "hevc" })),
+  {
+    name: "pet-detection",
+    queues: ["petDetection"],
+    prepare: () => withConfig(withPets),
+    jobs: () => sampleIds.map((id) => ({ name: "PetDetection", data: { id } })),
+    capture: async () => {
+      const keys = await faceKeys();
+      const faces = await sql`
+        select f."assetId", f."boundingBoxX1", f."boundingBoxY1", f."boundingBoxX2", f."boundingBoxY2", f."imageWidth", f."imageHeight",
+          f."personGroupId", s.species, s.embedding::text as embedding, f.id
+        from asset_face f join pet_search s on s."faceId" = f.id where f."assetId" in ${sql(sampleIds)}`;
+      const rows = keyed(stable(faces.map((f: any) => ({ ...f, key: keys.get(f.id) }))), keys).sort((a: any, b: any) => String(a.key).localeCompare(String(b.key)));
+      const status = await sql`select count(*)::int as n from asset_job_status where "assetId" in ${sql(sampleIds)} and "petsDetectedAt" is not null`;
+      return { rows: { pets: rows, detected: status[0].n }, files: [], keys };
+    },
+    cleanup: restoreConfig,
+  },
+  {
+    name: "pet-recognition",
+    queues: ["petRecognition"],
+    prepare: async () => {
+      // detection can reuse a face the snapshot has, those rows are replaced.
+      await sql`delete from asset_face where id in (select id from parity_pets.faces)`;
+      for (const face of await sql`select * from parity_pets.faces`) await sql`insert into asset_face ${sql({ ...face, updateId: undefined, personGroupId: null })}`;
+      await sql`insert into pet_search select * from parity_pets.search`;
+      await withConfig(withPets);
+    },
+    jobs: () => [{ name: "PetRecognitionQueueAll", data: { force: false } }],
+    capture: peopleCapture,
+    cleanup: restoreConfig,
+  },
+  {
+    name: "classification",
+    queues: ["classification"],
+    prepare: async () => {
+      await sql`insert into smart_search ("assetId", embedding) select "assetId", embedding from parity_extra.embeddings on conflict ("assetId") do update set embedding = excluded.embedding`;
+      await sql`update asset_job_status set "classifiedAt" = null where "assetId" in ${sql(sampleIds)}`;
+      await withConfig((config) => {
+        realMachineLearning(config);
+        config.classification = {
+          enabled: true,
+          categories: [
+            { name: "Screens", prompts: ["a screenshot", "a photo of a computer screen"], similarity: 0.2, action: "tag_and_archive", enabled: true, faceExclusion: "off" },
+            { name: "Outdoors", prompts: ["a landscape photo", "a photo of the sky"], similarity: 0.22, action: "tag", enabled: true, faceExclusion: "named_people" },
+            { name: "Food", prompts: ["a plate of food"], similarity: 0.18, action: "tag", enabled: true, faceExclusion: "any_assigned_face" },
+            { name: "Unused", prompts: ["anything"], similarity: 0.01, action: "tag_and_archive", enabled: false, faceExclusion: "off" },
+          ],
+        };
+      });
+    },
+    jobs: () => [{ name: "AssetClassifyQueueAll", data: { force: false } }],
+    capture: async () => {
+      const tags = await sql`select value, "parentId" is not null as child from tag order by value`;
+      const tagged = await sql`select a.id as "assetId", t.value from tag_asset ta join tag t on t.id = ta."tagId" join asset a on a.id = ta."assetId" where a.id in ${sql(sampleIds)} order by a.id, t.value`;
+      const visibility = await sql`select id, visibility from asset where id in ${sql(sampleIds)} order by id`;
+      const status = await sql`select count(*)::int as n from asset_job_status where "assetId" in ${sql(sampleIds)} and "classifiedAt" is not null`;
+      return { rows: { tag: tags, tag_asset: tagged, asset: visibility, classified: status[0].n }, files: [] };
+    },
+    cleanup: restoreConfig,
+  },
+  {
+    name: "ocr",
+    queues: ["ocr"],
+    prepare: async () => {
+      await sql`delete from asset_ocr where "assetId" in ${sql(sampleIds)}`;
+      await sql`delete from ocr_search where "assetId" in ${sql(sampleIds)}`;
+      await withConfig(realMachineLearning);
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "Ocr", data: { id } })),
+    capture: async () => ({
+      rows: {
+        asset_ocr: stable(await sql`select * from asset_ocr where "assetId" in ${sql(sampleIds)} order by "assetId", text, x1, y1`),
+        ocr_search: stable(await sql`select * from ocr_search where "assetId" in ${sql(sampleIds)} order by "assetId"`),
+        processed: (await sql`select count(*)::int as n from asset_job_status where "assetId" in ${sql(sampleIds)} and "ocrAt" is not null`)[0].n,
+      },
+      files: [],
+    }),
+    cleanup: restoreConfig,
+  },
+  {
+    name: "suggestions",
+    queues: ["peopleBackfill"],
+    prepare: async () => {
+      await insertDetectedFaces();
+      const faces = (await sql`select id from asset_face where "assetId" in ${sql(sampleIds)} order by id`).map((f: any) => f.id);
+      const [admin] = await sql`select id, "clusterGroupId" from "user" where email = 'admin@imora.local'`;
+      const group = "eeeeeeee-0000-4000-8000-000000000005";
+      await sql`insert into person_group (id, "clusterGroupId") values (${group}, ${admin.clusterGroupId})`;
+      await sql`insert into person ("ownerId", "personGroupId", name) values (${admin.id}, ${group}, 'Ann')`;
+      for (const face of faces.slice(0, 8)) await sql`update asset_face set "personGroupId" = ${group} where id = ${face}`;
+      // settled faces are never suggested.
+      await sql`insert into face_person_verdict ("personGroupId", "assetFaceId", status) values (${group}, ${faces[9]}, 'rejected')`;
+      await sql`insert into face_identity (id, type) values ('ffffffff-1111-4111-8111-000000000006', 'person')`;
+      await sql`insert into face_identity_face ("assetFaceId", "identityId", source) values (${faces[10]}, 'ffffffff-1111-4111-8111-000000000006', 'manual')`;
+    },
+    jobs: () => [{ name: "PersonSuggestionScanQueueAll", data: {} }],
+    capture: peopleCapture,
+  },
+  {
+    name: "identity-backfill",
+    queues: ["peopleBackfill"],
+    prepare: async () => {
+      await insertDetectedFaces();
+      const faces = (await sql`select id from asset_face where "assetId" in ${sql(sampleIds)} order by id`).map((f: any) => f.id);
+      const [admin] = await sql`select id, "clusterGroupId" from "user" where email = 'admin@imora.local'`;
+      const person = async (group: string, identity: string | null) => {
+        await sql`insert into person_group (id, "clusterGroupId") values (${group}, ${admin.clusterGroupId})`;
+        if (identity) await sql`insert into face_identity (id, type) values (${identity}, 'person')`;
+        await sql`insert into person ("ownerId", "personGroupId", "identityId") values (${admin.id}, ${group}, ${identity})`;
+      };
+      const [A, B, C] = ["aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002", "cccccccc-0000-4000-8000-000000000003"];
+      const [IB, IC, IX] = ["bbbbbbbb-1111-4111-8111-000000000002", "cccccccc-1111-4111-8111-000000000003", "dddddddd-1111-4111-8111-000000000004"];
+      await person(A, null);
+      await person(B, IB);
+      await person(C, IC);
+      await sql`insert into face_identity (id, type) values (${IX}, 'person')`;
+      const assign = (face: string, group: string) => sql`update asset_face set "personGroupId" = ${group} where id = ${face}`;
+      const link = (face: string, identity: string, source = "owner-person") =>
+        sql`insert into face_identity_face ("assetFaceId", "identityId", source) values (${face}, ${identity}, ${source})`;
+      for (const face of faces.slice(0, 4)) await assign(face, A);
+      await link(faces[3], IX, "manual");
+      for (const face of faces.slice(4, 7)) await assign(face, B);
+      await link(faces[4], IB);
+      await link(faces[6], IX);
+      await assign(faces[7], C);
+      await link(faces[7], IB);
+      await assign(faces[8], C);
+      await link(faces[8], IC);
+    },
+    jobs: () => [{ name: "FaceIdentityBackfill", data: {} }],
+    capture: peopleCapture,
+  },
+  {
+    name: "recognition",
+    queues: ["facialRecognition"],
+    prepare: insertDetectedFaces,
+    jobs: () => [{ name: "FacialRecognitionQueueAll", data: { force: false } }],
+    capture: peopleCapture,
+  },
+  {
+    name: "recognition-force",
+    queues: ["facialRecognition"],
+    prepare: async () => {
+      await insertDetectedFaces();
+      // people from an earlier run the forced run starts over from.
+      const faces = await sql`select id, "assetId" from asset_face where "assetId" in ${sql(sampleIds)} order by id limit 6`;
+      const [admin] = await sql`select id, "clusterGroupId" from "user" where email = 'admin@imora.local'`;
+      const [group] = await sql`insert into person_group ("clusterGroupId") values (${admin.clusterGroupId}) returning id`;
+      await sql`insert into person ("ownerId", "personGroupId", name) values (${admin.id}, ${group.id}, 'Old')`;
+      for (const face of faces) await sql`update asset_face set "personGroupId" = ${group.id} where id = ${face.id}`;
+    },
+    jobs: () => [{ name: "FacialRecognitionQueueAll", data: { force: true } }],
+    capture: peopleCapture,
+  },
+  {
+    name: "face-detection",
+    queues: ["faceDetection"],
+    prepare: async () => {
+      const faces = await sql`select * from parity_faces.faces order by "assetId", "boundingBoxX1"`;
+      const assets = [...new Set(faces.map((f: any) => f.assetId))] as string[];
+      for (const [index, face] of faces.entries()) {
+        const asset = assets.indexOf(face.assetId);
+        if (asset % 3 === 0) {
+          // known faces the detector finds again.
+          await sql`insert into asset_face ${sql({ ...face, updateId: undefined })}`;
+        } else if (asset % 3 === 1 && index % 2 === 0) {
+          // an imported face on the same spot gains an embedding, another far away goes.
+          await sql`insert into asset_face ${sql({ ...face, updateId: undefined, sourceType: "exif" })}`;
+          await sql`insert into asset_face ${sql({ ...face, updateId: undefined, id: crypto.randomUUID(), boundingBoxX1: 0, boundingBoxY1: 0, boundingBoxX2: 2, boundingBoxY2: 2 })}`;
+        }
+      }
+      await withConfig(realMachineLearning);
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "AssetDetectFaces", data: { id } })),
+    capture: async () => {
+      const keys = await faceKeys();
+      const faces = await sql`select f.*, (select embedding::text from face_search where "faceId" = f.id) as embedding from asset_face f where "assetId" in ${sql(sampleIds)}`;
+      const rows = keyed(stable(faces.map((f: any) => ({ ...f, key: keys.get(f.id) }))), keys)
+        .sort((a: any, b: any) => String(a.key).localeCompare(String(b.key)));
+      const status = await sql`select count(*)::int as n from asset_job_status where "assetId" in ${sql(sampleIds)} and "facesRecognizedAt" is not null`;
+      return { rows: { asset_face: rows, detected: status[0].n }, files: [], keys };
+    },
+    cleanup: restoreConfig,
+  },
+  {
+    name: "duplicates",
+    queues: ["duplicateDetection"],
+    prepare: async () => {
+      await sql`insert into smart_search ("assetId", embedding) select "assetId", embedding from parity_extra.embeddings on conflict ("assetId") do update set embedding = excluded.embedding`;
+      const assets = (await originals()).filter((a) => a.type === "IMAGE");
+      const copy = async (from: string, to: string) =>
+        sql`update smart_search set embedding = (select embedding from smart_search where "assetId" = ${from}) where "assetId" = ${to}`;
+      // two groups of look alikes, one already grouped, and a stale group id with nothing alike.
+      await copy(assets[0].id, assets[1].id);
+      await copy(assets[0].id, assets[2].id);
+      await copy(assets[3].id, assets[4].id);
+      await sql`update asset set "duplicateId" = ${"11111111-1111-4111-8111-111111111111"} where id in (${assets[3].id}, ${assets[4].id})`;
+      await copy(assets[3].id, assets[5].id);
+      await sql`update asset set "duplicateId" = ${"22222222-2222-4222-8222-222222222222"} where id = ${assets[6].id}`;
+      // stacked assets are left out.
+      const [stack] = await sql`insert into stack ("primaryAssetId", "ownerId") values (${assets[7].id}, (select "ownerId" from asset where id = ${assets[7].id})) returning id`;
+      await sql`update asset set "stackId" = ${stack.id} where id = ${assets[7].id}`;
+      await copy(assets[0].id, assets[7].id);
+      await withConfig(realMachineLearning);
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "AssetDetectDuplicates", data: { id } })),
+    capture: async () => {
+      const rows = await sql`select encode(checksum, 'hex') as checksum, "duplicateId" from asset where "duplicateId" is not null order by checksum`;
+      const groups = new Map<string, string[]>();
+      for (const row of rows) groups.set(row.duplicateId, [...(groups.get(row.duplicateId) ?? []), row.checksum]);
+      const fixed = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+      const detected = await sql`select count(*)::int as n from asset_job_status where "assetId" in ${sql(sampleIds)} and "duplicatesDetectedAt" is not null`;
+      return {
+        rows: {
+          groups: [...groups.entries()].map(([id, members]) => ({ id: fixed.includes(id) ? id : "<new>", members })).sort((a, b) => a.members[0].localeCompare(b.members[0])),
+          detected: detected[0].n,
+        },
+        files: [],
+      };
+    },
+    cleanup: restoreConfig,
+  },
+  {
+    name: "smart-search",
+    queues: ["smartSearch"],
+    prepare: async () => {
+      await sql`delete from smart_search where "assetId" in ${sql(sampleIds)}`;
+      await withConfig(realMachineLearning);
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "SmartSearch", data: { id } })),
+    capture: async () => ({
+      rows: {
+        smart_search: stable(await sql`select "assetId", embedding::text as embedding from smart_search where "assetId" in ${sql(sampleIds)} order by "assetId"`),
+      },
+      files: [],
+    }),
+    cleanup: restoreConfig,
+  },
+  {
+    name: "migration",
+    queues: ["migration"],
+    prepare: async () => {
+      // files an earlier run migrated go back to where the restored rows expect them.
+      const index = new Map<string, string>();
+      const walk = (dir: string) => {
+        for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+          const path = join(dir, entry.name);
+          if (entry.isDirectory()) walk(path);
+          else index.set(entry.name, path);
+        }
+      };
+      walk(join(media, "thumbs"));
+      walk(join(media, "encoded-video"));
+      const back = (expected: string, prefix: string) => {
+        if (existsSync(expected)) return;
+        const found = [...index.entries()].find(([name]) => name.startsWith(prefix));
+        if (found) {
+          mkdirSync(dirname(expected), { recursive: true });
+          Bun.spawnSync(["mv", found[1], expected]);
+        }
+      };
+      for (const file of await sql`select "assetId", type, path from asset_file where type in ('thumbnail', 'preview', 'fullsize', 'encoded_video')`) {
+        back(file.path, file.type === "encoded_video" ? `${file.assetId}.mp4` : `${file.assetId}_${file.type}.`);
+      }
+      for (const person of await sql`select "personGroupId", "thumbnailPath" from person where "thumbnailPath" != ''`) {
+        back(person.thumbnailPath, `${person.personGroupId}.jpeg`);
+      }
+      // generated files at a flat, older layout, the migration nests them again.
+      const files = await sql`select id, "assetId", type, path from asset_file where "assetId" in ${sql(sampleIds)} and type in ('thumbnail', 'preview')`;
+      for (const file of files) {
+        const owner = file.path.split("/thumbs/")[1].split("/")[0];
+        const flat = join(media, "thumbs", owner, file.path.split("/").pop());
+        if (existsSync(file.path)) Bun.spawnSync(["mv", file.path, flat]);
+        await sql`update asset_file set path = ${flat} where id = ${file.id}`;
+      }
+      const [person] = await sql`select "ownerId", "personGroupId" from person order by "personGroupId" limit 1`;
+      const portrait = join(media, "thumbs", person.ownerId, `old-${person.personGroupId}.jpeg`);
+      writeFixture(portrait, "portrait bytes");
+      await sql`update person set "thumbnailPath" = ${portrait} where "personGroupId" = ${person.personGroupId}`;
+    },
+    jobs: () => [{ name: "FileMigrationQueueAll", data: {} }],
+    capture: async () => {
+      const files = await sql`select "assetId", type, path from asset_file where "assetId" in ${sql(sampleIds)} and type in ('thumbnail', 'preview') order by "assetId", type`;
+      const people = await sql`select "personGroupId", "thumbnailPath" from person where "thumbnailPath" != '' order by "personGroupId"`;
+      const at = (path: string) => ({ path: path.replace(media, "<media>"), exists: existsSync(path) });
+      return {
+        rows: {
+          asset_file: files.map((f: { assetId: string; type: string; path: string }) => ({ assetId: f.assetId, type: f.type, ...at(f.path) })),
+          person: people.map((p: { personGroupId: string; thumbnailPath: string }) => ({ personGroupId: p.personGroupId, ...at(p.thumbnailPath) })),
+          move_history: await sql`select "pathType", "oldPath", "newPath" from move_history order by "oldPath", "pathType"`,
+        },
+        files: [],
+      };
+    },
+  },
+  {
+    name: "storage-template",
+    queues: ["storageTemplateMigration"],
+    prepare: async () => {
+      removeSidecars();
+      const assets = await originals();
+      const images = assets.filter((a) => a.type === "IMAGE");
+      // an album with a name to sanitize, a sidecar to carry along and two assets named alike.
+      const [admin] = await sql`select id from "user" where email = 'admin@imora.local'`;
+      const [album] = await sql`insert into album ("albumName") values (${"Trip.. to: Paris"}) returning id`;
+      await sql`insert into album_user ("albumId", "userId", role) values (${album.id}, ${admin.id}, 'owner')`;
+      for (const asset of images.slice(0, 5)) await sql`insert into album_asset ("albumId", "assetId") values (${album.id}, ${asset.id})`;
+      writeFixture(`${images[6].originalPath}.xmp`, xmp("carried along"));
+      await sql`insert into asset_file ("assetId", type, path) values (${images[6].id}, 'sidecar', ${`${images[6].originalPath}.xmp`})`;
+      await sql`update asset set "originalFileName" = 'SAME.jpg' where id in (${images[7].id}, ${images[8].id})`;
+      await withStorageTemplate("{{y}}/{{MMMM}}-{{dd}}/{{#if album}}{{album}} {{album-startDate-y}}/{{/if}}{{filetype}}-{{filename}}");
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "StorageTemplateMigrationSingle", data: { id } })),
+    capture: async () => {
+      const rows = await sql`select id, "originalPath", encode(checksum, 'hex') as checksum from asset order by checksum`;
+      const paths = rows.map((row: { originalPath: string; checksum: string }) => ({
+        checksum: row.checksum,
+        path: row.originalPath.replace(media, "<media>"),
+        exists: existsSync(row.originalPath),
+      }));
+      const sidecars = (await sql`select path from asset_file where type = 'sidecar'`).map((r: { path: string }) => ({
+        path: r.path.replace(media, "<media>"),
+        exists: existsSync(r.path),
+      }));
+      const moves = await sql`select "pathType", "oldPath", "newPath" from move_history order by "oldPath", "pathType"`;
+      return { rows: { originals: paths, sidecars, move_history: moves }, files: [] };
+    },
+    cleanup: restoreConfig,
+  },
+  {
+    name: "sidecar-check",
+    queues: ["sidecar"],
+    prepare: async () => {
+      removeSidecars();
+      const assets = await originals();
+      for (const [index, asset] of assets.entries()) {
+        const stem = asset.originalPath.replace(/\.[^./]*$/, "");
+        if (index % 3 === 0) writeFixture(`${asset.originalPath}.xmp`, xmp(`next to ${index}`));
+        if (index % 3 === 1) writeFixture(`${stem}.xmp`, xmp(`stem of ${index}`));
+      }
+      // a recorded sidecar that is gone, and one that moved.
+      await sql`insert into asset_file ("assetId", type, path) values (${assets[2].id}, 'sidecar', ${"/nowhere/gone.xmp"}), (${assets[3].id}, 'sidecar', ${"/nowhere/moved.xmp"})`;
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "SidecarCheck", data: { id } })),
+    capture: async () => ({ rows: { asset_file: await sidecarRows() }, files: [] }),
+  },
+  {
+    name: "sidecar-write",
+    queues: ["sidecar"],
+    prepare: async () => {
+      removeSidecars();
+      const assets = (await originals()).filter((a) => a.type === "IMAGE");
+      const lock = async (asset: { id: string }, set: Record<string, unknown>, locked: string[]) => {
+        const literal = `{${locked.map((name) => `"${name}"`).join(",")}}`;
+        await sql`update asset_exif set ${sql(set)}, "lockedProperties" = ${literal}::varchar[] where "assetId" = ${asset.id}`;
+      };
+      await lock(assets[0], { description: "Caf\u00e9 \u2615 line\nbreak" }, ["description"]);
+      await lock(assets[1], { dateTimeOriginal: new Date("2021-11-03T08:05:29.120Z"), timeZone: "UTC+1" }, ["dateTimeOriginal", "timeZone"]);
+      await lock(assets[2], { dateTimeOriginal: new Date("2020-06-01T20:00:00Z"), timeZone: "America/New_York" }, ["dateTimeOriginal"]);
+      await lock(assets[3], { latitude: 48.8584, longitude: 2.2945 }, ["latitude", "longitude"]);
+      await lock(assets[4], { rating: 4 }, ["rating", "tags"]);
+      await sql`update asset_exif set tags = '{"Places/Paris","c"}'::varchar[] where "assetId" = ${assets[4].id}`;
+      await lock(assets[5], { description: "not locked" }, []);
+      await lock(assets[6], { rating: null }, ["rating"]);
+      await lock(assets[7], { tags: null, latitude: null }, ["tags", "latitude"]);
+      // a sidecar recorded elsewhere is written in place.
+      const custom = `${assets[8].originalPath}.custom.xmp`;
+      writeFixture(custom, xmp("custom place"));
+      await sql`insert into asset_file ("assetId", type, path) values (${assets[8].id}, 'sidecar', ${custom})`;
+      await lock(assets[8], { description: "edited" }, ["description"]);
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "SidecarWrite", data: { id } })),
+    capture: async () => {
+      const files = (await sql`select path from asset_file where type = 'sidecar' order by path`).map((r: { path: string }) => r.path);
+      const locked = stable(await sql`select "assetId", "lockedProperties" from asset_exif where "assetId" in ${sql(sampleIds)} order by "assetId"`);
+      return { rows: { asset_file: await sidecarRows(), asset_exif: locked }, files };
+    },
+  },
+  {
+    name: "metadata",
+    from: "uploaded",
+    queues: ["metadataExtraction"],
+    prepare: async () => {},
+    jobs: () => sampleIds.map((id) => ({ name: "AssetExtractMetadata", data: { id, source: "upload" } })),
+    capture: async () => {
+      const keys = await assetKeys();
+      const assets = await sql`
+        select encode(checksum, 'hex') as checksum, type, "originalFileName", "livePhotoVideoId", visibility, duration,
+          "localDateTime", "fileCreatedAt", "fileModifiedAt", width, height, "checksumAlgorithm", "isExternal"
+        from asset order by checksum`;
+      const table = (name: string) =>
+        sql.unsafe(`select t.*, (select encode(checksum, 'hex') from asset where asset.id = t."assetId") as "assetChecksum" from "${name}" t order by "assetChecksum"`);
+      const [exif, video, audio, keyframe, status] = await Promise.all(
+        ["asset_exif", "asset_video", "asset_audio", "asset_keyframe", "asset_job_status"].map(table),
+      );
+      const tags = await sql`
+        select t.value, p.value as parent, (select array_agg(encode(a.checksum, 'hex') order by encode(a.checksum, 'hex')) from tag_asset ta join asset a on a.id = ta."assetId" where ta."tagId" = t.id) as assets
+        from tag t left join tag p on p.id = t."parentId" order by t.value`;
+      const closures = await sql`select a.value as ancestor, d.value as descendant from tag_closure c join tag a on a.id = c.id_ancestor join tag d on d.id = c.id_descendant order by 1, 2`;
+      const users = await sql`select email, "quotaUsageInBytes" from "user" order by email`;
+      // motion photo videos land at random paths, their bytes are compared instead.
+      const motion = await sql`select "originalPath" from asset where "originalPath" like '%/encoded-video/%'`;
+      const motionFiles = motion
+        .map((row: { originalPath: string }) => (existsSync(row.originalPath) ? createHash("sha1").update(readFileSync(row.originalPath)).digest("hex") : "missing"))
+        .sort();
+      return {
+        rows: {
+          asset: stable(keyed(assets, keys)),
+          asset_exif: stable(keyed(exif, keys)),
+          asset_video: stable(keyed(video, keys)),
+          asset_audio: stable(keyed(audio, keys)),
+          asset_keyframe: stable(keyed(keyframe, keys)),
+          asset_job_status: status.map((row: Record<string, unknown>) => ({ asset: row.assetChecksum, extracted: row.metadataExtractedAt != null, other: stable([{ ...row, metadataExtractedAt: undefined, assetId: undefined }]) })),
+          tag: tags,
+          tag_closure: closures,
+          user: users,
+          motion_files: motionFiles,
+        },
+        files: [],
+      };
+    },
+  },
+  {
+    name: "thumbnails",
+    queues: ["thumbnailGeneration"],
+    prepare: async () => {
+      await sql`delete from asset_file where "assetId" in ${sql(sampleIds)} and type in ('thumbnail', 'preview', 'fullsize')`;
+      await sql`update asset set thumbhash = null where id in ${sql(sampleIds)}`;
+      // gallery's `.immich` marker stays, it refuses to start without it.
+      const thumbs = join(media, "thumbs");
+      for (const entry of existsSync(thumbs) ? readdirSync(thumbs) : []) {
+        if (entry !== ".immich") rmSync(join(thumbs, entry), { recursive: true, force: true });
+      }
+    },
+    jobs: () => sampleIds.map((id) => ({ name: "AssetGenerateThumbnails", data: { id } })),
+    capture: async () => {
+      const files = await sql`
+        select "assetId", type, path, "isEdited", "isProgressive", "isTransparent" from asset_file
+        where "assetId" in ${sql(sampleIds)} order by "assetId", type, "isEdited"`;
+      const assets = await sql`select id, thumbhash from asset where id in ${sql(sampleIds)} order by id`;
+      return { rows: { asset_file: stable(files), asset: stable(assets) }, files: files.map((f: { path: string }) => f.path) };
+    },
+    minPsnr: 40,
+  },
+];
+
+async function runJob(flow: JobFlow, who: Who): Promise<Capture> {
+  await restore(flow.from ?? "media");
+  // originals as uploaded, whatever an earlier flow moved.
+  restoreOriginals();
+  restoreThumbs();
+  await pauseAll();
+  await flow.prepare();
+  const started = Date.now();
+  await queue(who, flow.queues[0]).addBulk(flow.jobs().map((job) => ({ ...job, opts: { removeOnComplete: true } })));
+  await work(who, flow.queues);
+  const { rows, files, keys } = await flow.capture();
+  await flow.cleanup?.();
+  const rename = (value: Record<string, unknown[]>) => {
+    if (!keys) return value;
+    let text = JSON.stringify(value);
+    for (const [id, key] of keys) text = text.replaceAll(id, key);
+    const renamed: Record<string, unknown[]> = JSON.parse(text);
+    for (const list of Object.values(renamed)) list.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    return renamed;
+  };
+  const result = {
+    rows,
+    queued: rename(await queued(who)),
+    failed: await failed(who, flow.queues),
+    files: keep(who, files),
+    logged: loggedErrors(who, started),
+  };
+  await pauseAll();
+  return result;
+}
+
+function compare(a: unknown, b: unknown, path = "", problems: string[] = []) {
+  const show = (value: unknown) => JSON.stringify(value)?.slice(0, 300);
+  if (a && b && typeof a === "object" && typeof b === "object" && Array.isArray(a) === Array.isArray(b)) {
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) compare((a as any)[key], (b as any)[key], `${path}.${key}`, problems);
+  } else if (JSON.stringify(a) !== JSON.stringify(b)) {
+    problems.push(`${path || "."}\n        gallery: ${show(a)}\n        imora:   ${show(b)}`);
+  }
+  return problems;
+}
+
+await setup();
+await ensureThumbs();
+if (!filter || ["duplicates", "classification"].some((name) => name.includes(filter) || filter.includes(name))) await ensureEmbeddings();
+if (!filter || "pet-recognition".includes(filter)) await ensurePets();
+if (!filter || ["face-detection", "recognition", "identity-backfill", "suggestions"].some((name) => name.includes(filter) || filter.includes(name))) await ensureFaces();
+let differing = 0;
+for (const flow of jobFlows) {
+  if (filter && !flow.name.includes(filter)) continue;
+  rmSync(out, { recursive: true, force: true });
+  const g = await runJob(flow, "gallery");
+  const i = await runJob(flow, "imora");
+  const problems = [
+    ...g.failed.map((f) => `gallery failed ${f}`),
+    ...i.failed.map((f) => `imora failed ${f}`),
+    ...unmatchedErrors(g.logged, i.logged),
+    ...compare(g.rows, i.rows, "rows"),
+    ...compare(g.queued, i.queued, "queued"),
+    ...compare(g.files, i.files, "files"),
+  ];
+
+  let identical = 0;
+  let worst = Infinity;
+  for (const path of g.files.filter((file) => i.files.includes(file))) {
+    const [a, b] = [join(out, "gallery", path), join(out, "imora", path)];
+    const [bytesA, bytesB] = [readFileSync(a), readFileSync(b)];
+    if (Buffer.compare(bytesA, bytesB) === 0) {
+      identical++;
+      continue;
+    }
+    if (path.endsWith(".mp4")) {
+      compare(describeVideo(a), describeVideo(b), `video ${path}`, problems);
+      continue;
+    }
+    const [da, db] = await Promise.all([describe(a).catch(() => undefined), describe(b).catch(() => undefined)]);
+    if (!da || !db) {
+      problems.push(`file ${path} differs\n        gallery: ${bytesA.toString("utf8").slice(0, 600)}\n        imora:   ${bytesB.toString("utf8").slice(0, 600)}`);
+      continue;
+    }
+    const { sha1: _a, ...ma } = da;
+    const { sha1: _b, ...mb } = db;
+    compare(ma, mb, `image ${path}`, problems);
+    const score = await psnr(a, b);
+    worst = Math.min(worst, score);
+    if (flow.minPsnr !== undefined && score < flow.minPsnr) problems.push(`image ${path} psnr ${score.toFixed(1)} db`);
+  }
+  const files = g.files.length;
+  const summary = files ? `, ${identical}/${files} files identical, worst psnr ${worst === Infinity ? "inf" : worst.toFixed(1)} db` : "";
+  console.log(`${problems.length ? "FAIL" : "ok  "} ${flow.name}${summary}`);
+  if (problems.length > 20) {
+    // where the differences are, then the full list on disk.
+    const counts = new Map<string, number>();
+    for (const problem of problems) {
+      const where = problem.split("\n")[0].replace(/\.\d+(?=\.|$)/g, ".*");
+      counts.set(where, (counts.get(where) ?? 0) + 1);
+    }
+    for (const [where, count] of [...counts].sort((a, b) => b[1] - a[1]).slice(0, 40)) console.log(`    ${count}x ${where}`);
+    await Bun.write(join(out, `${flow.name}-problems.txt`), problems.join("\n"));
+    console.log(`    full list in ${join(out, `${flow.name}-problems.txt`)}`);
+  } else {
+    for (const problem of problems) console.log(`    ${problem}`);
+  }
+  if (problems.length) differing++;
+}
+
+for (const q of queues.values()) await q.close();
+await sql.close();
+console.log(`\n${differing ? `${differing} jobs differ` : "all jobs identical"}`);
+process.exit(differing ? 1 : 0);

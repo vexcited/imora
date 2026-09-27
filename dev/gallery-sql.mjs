@@ -15,7 +15,9 @@ const db = new Kysely({
 });
 
 const module = await import(`/opt/immich/app/dist/repositories/${file}.repository.js`);
-const repository = new module[name](db);
+// constructor arguments after the database, like a logger, get an object that ignores every call.
+const stub = new Proxy(function () {}, { get: () => stub, apply: () => stub });
+const repository = new module[name](db, stub, stub, stub);
 try {
   const result = repository[method](...JSON.parse(args));
   if (result && typeof result.then === "function") await result;

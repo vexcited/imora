@@ -2025,3 +2025,149 @@ ALTER TABLE ONLY public.memory_asset
     ADD CONSTRAINT "memory_asset_memoriesId_fkey" FOREIGN KEY ("memoriesId") REFERENCES public.memory(id) ON UPDATE CASCADE ON DELETE CASCADE;
 ALTER TABLE ONLY public.memory
     ADD CONSTRAINT "memory_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES public."user"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+-- job tables: video and audio probes, job status, keyframes, metadata, moves and country shapes.
+
+CREATE TABLE public.asset_audio (
+    "assetId" uuid NOT NULL,
+    bitrate integer NOT NULL,
+    index smallint NOT NULL,
+    profile smallint,
+    "codecName" text NOT NULL
+);
+
+CREATE TABLE public.asset_job_status (
+    "assetId" uuid NOT NULL,
+    "facesRecognizedAt" timestamp with time zone,
+    "metadataExtractedAt" timestamp with time zone,
+    "duplicatesDetectedAt" timestamp with time zone,
+    "ocrAt" timestamp with time zone,
+    "petsDetectedAt" timestamp with time zone,
+    "classifiedAt" timestamp with time zone
+);
+
+CREATE TABLE public.asset_keyframe (
+    "assetId" uuid NOT NULL,
+    pts integer[] NOT NULL,
+    "accDuration" integer[] NOT NULL,
+    "ownDuration" integer[] NOT NULL,
+    "totalDuration" integer NOT NULL,
+    "packetCount" integer NOT NULL,
+    "outputFrames" integer NOT NULL
+);
+
+CREATE TABLE public.asset_metadata (
+    "assetId" uuid NOT NULL,
+    key character varying NOT NULL,
+    value jsonb NOT NULL,
+    "updateId" uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE public.asset_video (
+    "assetId" uuid NOT NULL,
+    bitrate integer NOT NULL,
+    "frameCount" integer NOT NULL,
+    "timeBase" integer NOT NULL,
+    index smallint NOT NULL,
+    profile smallint,
+    level smallint,
+    "colorPrimaries" smallint NOT NULL,
+    "colorTransfer" smallint NOT NULL,
+    "colorMatrix" smallint NOT NULL,
+    "dvProfile" smallint,
+    "dvLevel" smallint,
+    "dvBlSignalCompatibilityId" smallint,
+    "codecName" text NOT NULL,
+    "formatName" text NOT NULL,
+    "formatLongName" text NOT NULL,
+    "pixelFormat" text NOT NULL
+);
+
+CREATE TABLE public.move_history (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "entityId" uuid NOT NULL,
+    "pathType" character varying NOT NULL,
+    "oldPath" character varying NOT NULL,
+    "newPath" character varying NOT NULL
+);
+
+CREATE TABLE public.naturalearth_countries (
+    id integer NOT NULL,
+    admin character varying(50) NOT NULL,
+    admin_a3 character varying(3) NOT NULL,
+    type character varying(50) NOT NULL,
+    coordinates polygon NOT NULL
+);
+
+ALTER TABLE public.naturalearth_countries ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.naturalearth_countries_tmp_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    MAXVALUE 2147483647
+    CACHE 1
+);
+
+ALTER TABLE ONLY public.move_history
+    ADD CONSTRAINT "UQ_entityId_pathType" UNIQUE ("entityId", "pathType");
+
+ALTER TABLE ONLY public.move_history
+    ADD CONSTRAINT "UQ_newPath" UNIQUE ("newPath");
+
+ALTER TABLE ONLY public.asset_audio
+    ADD CONSTRAINT asset_audio_pkey PRIMARY KEY ("assetId");
+
+ALTER TABLE ONLY public.asset_job_status
+    ADD CONSTRAINT asset_job_status_pkey PRIMARY KEY ("assetId");
+
+ALTER TABLE ONLY public.asset_keyframe
+    ADD CONSTRAINT asset_keyframe_pkey PRIMARY KEY ("assetId");
+
+ALTER TABLE ONLY public.asset_metadata
+    ADD CONSTRAINT asset_metadata_pkey PRIMARY KEY ("assetId", key);
+
+ALTER TABLE ONLY public.asset_video
+    ADD CONSTRAINT asset_video_pkey PRIMARY KEY ("assetId");
+
+ALTER TABLE ONLY public.move_history
+    ADD CONSTRAINT move_history_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.naturalearth_countries
+    ADD CONSTRAINT naturalearth_countries_pkey PRIMARY KEY (id) WITH (fillfactor='100');
+
+CREATE INDEX "asset_metadata_updateId_idx" ON public.asset_metadata USING btree ("updateId");
+
+CREATE INDEX "asset_metadata_updatedAt_idx" ON public.asset_metadata USING btree ("updatedAt");
+
+ALTER TABLE ONLY public.asset_audio
+    ADD CONSTRAINT "asset_audio_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_job_status
+    ADD CONSTRAINT "asset_job_status_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_keyframe
+    ADD CONSTRAINT "asset_keyframe_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_metadata
+    ADD CONSTRAINT "asset_metadata_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.asset_video
+    ADD CONSTRAINT "asset_video_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;
+
+
+CREATE TABLE public.storage_migration_log (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "entityType" character varying NOT NULL,
+    "entityId" uuid NOT NULL,
+    "fileType" character varying,
+    "oldPath" text NOT NULL,
+    "newPath" text NOT NULL,
+    direction character varying NOT NULL,
+    "batchId" uuid NOT NULL,
+    "migratedAt" timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+);
+ALTER TABLE ONLY public.storage_migration_log
+    ADD CONSTRAINT storage_migration_log_pkey PRIMARY KEY (id);
+CREATE INDEX "IDX_storage_migration_log_batchId" ON public.storage_migration_log USING btree ("batchId");
+CREATE INDEX "IDX_storage_migration_log_entityId" ON public.storage_migration_log USING btree ("entityId");

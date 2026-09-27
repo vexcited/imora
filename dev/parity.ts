@@ -1,10 +1,11 @@
-// compares imora with the gallery instance it runs next to. both share one
-// database, so every request here must be read only or rejected before any write.
+// compares imora with a gallery sharing its database, by default the isolated pair of
+// dev/parity-env.sh (`dev/parity-env.sh parity`). every request here is read only or
+// rejected before any write.
 // usage: bun dev/parity.ts [gallery url] [imora url]
 // set PARITY_API_KEY to an api key (any permissions) to include authenticated cases.
 
-const gallery = process.argv[2] ?? "https://photos.vexcited.com";
-const imora = process.argv[3] ?? "https://next.photos.vexcited.com";
+const gallery = process.argv[2] ?? "http://127.0.0.1:2285";
+const imora = process.argv[3] ?? "http://127.0.0.1:2286";
 const apiKey = process.env.PARITY_API_KEY;
 
 type Case = {
@@ -66,7 +67,7 @@ const cases: Case[] = [
   // oauth, none of these reach a successful login.
   { method: "POST", path: "/oauth/authorize", ...json({}) },
   { method: "POST", path: "/oauth/authorize", ...json({ redirectUri: 5, state: null }) },
-  { method: "POST", path: "/oauth/authorize", ...json({ redirectUri: "https://next.photos.vexcited.com/auth/login" }) },
+  { method: "POST", path: "/oauth/authorize", ...json({ redirectUri: "https://photos.vexcited.com/auth/login" }) },
   { method: "POST", path: "/oauth/authorize", ...json({ redirectUri: "app.immich:///oauth-callback", state: "s", codeChallenge: "c" }) },
   { method: "POST", path: "/oauth/callback", ...json({}) },
   { method: "POST", path: "/oauth/callback", ...json({ url: "" }) },
