@@ -1623,7 +1623,7 @@ flow("asset viewer", async ({ login, ids, client }) => {
   await admin.get(`/people/${zero}/thumbnail`);
 });
 
-flow("asset updates", async ({ login, ids, db }) => {
+flow("asset updates", async ({ login, ids, db, run }) => {
   const admin = await login(users.admin);
   const other = admin.swap();
   const user = await login(users.user, "password", "other");
@@ -1674,9 +1674,11 @@ flow("asset updates", async ({ login, ids, db }) => {
   await settle();
   await db("assets", assetRows(touched));
   await db("audit", auditRows());
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
 });
 
-flow("asset trash", async ({ login, ids, db }) => {
+flow("asset trash", async ({ login, ids, db, run }) => {
   const admin = await login(users.admin);
   const other = admin.swap();
   const user = await login(users.user, "password", "other");
@@ -1706,6 +1708,44 @@ flow("asset trash", async ({ login, ids, db }) => {
   await other.post("/trash/restore/assets", { ids: [theirs] });
   await admin.post("/trash/restore/assets", { ids: ["x"] });
   await db("assets", sql`select status, "deletedAt" is not null as deleted from asset where id in ${sql([...mine, trashed, theirs])} order by id`);
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+});
+
+flow("trash empty and restore", async ({ login, client, ids, db, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and visibility = 'timeline' and "deletedAt" is null order by id limit 6`);
+  const trashRows = () => sql`select status, "deletedAt" is not null as deleted from asset where "ownerId" = ${ids.admin} and status <> 'active' order by id`;
+  const duplicates = () => sql`select count(*)::int as n from asset_duplicate_checksum where "ownerId" = ${ids.admin}`;
+
+  await client().post("/trash/empty");
+  await client("other").post("/trash/restore");
+  const { data: reader } = await admin.post("/api-keys", { name: "reader", permissions: ["asset.read"] });
+  await client("other").apiKey(reader.secret).post("/trash/empty");
+  const { data: deleter } = await admin.post("/api-keys", { name: "deleter", permissions: ["asset.delete"] });
+
+  // the user's trash is empty, the counts are zero.
+  await user.post("/trash/empty");
+  await user.swap().post("/trash/restore");
+
+  await admin.delete("/assets", { ids: mine.slice(0, 3) });
+  // restoring everything also drops the duplicate tombstones of what came back.
+  const [{ checksum }] = await sql`select checksum from asset where id = ${mine[0]}`;
+  await sql`insert into asset_duplicate_checksum ("assetId", "ownerId", checksum) values (${mine[0]}, ${ids.admin}, ${checksum}) on conflict do nothing`;
+  await other.post("/trash/restore", { ignored: true });
+  await db("restored", trashRows());
+  await db("tombstones", duplicates());
+
+  await admin.delete("/assets", { ids: mine.slice(3, 6) });
+  await client().apiKey(deleter.secret).post("/trash/empty");
+  await db("emptied", trashRows());
+  await other.post("/trash/empty");
+  await other.post("/trash/restore");
+  await db("after", trashRows());
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
 });
 
 // people. fixtures hold named, favourite, unnamed, pet, hidden and identity-less people plus suggestions.

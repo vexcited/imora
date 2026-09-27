@@ -998,7 +998,57 @@ const jobFlows: JobFlow[] = [
     },
     minPsnr: 40,
   },
+  {
+    // the nightly trash sweep and an emptied trash: rows, stacks, live photo motions, usage and files.
+    name: "trash",
+    queues: ["backgroundTask"],
+    prepare: async () => {
+      const [old, recent, emptied, head, second, third] = (
+        await sql`select id from asset where id in ${sql(sampleIds)} and "livePhotoVideoId" is null and "stackId" is null order by id limit 6`
+      ).map((row: { id: string }) => row.id);
+      const [live] = await sql`select id, "livePhotoVideoId" from asset where id in ${sql(sampleIds)} and "livePhotoVideoId" is not null order by id limit 1`;
+      const [owner] = await sql`select "ownerId" from asset where id = ${head}`;
+      const stack = crypto.randomUUID();
+      await sql`insert into stack (id, "primaryAssetId", "ownerId") values (${stack}, ${head}, ${owner.ownerId})`;
+      await sql`update asset set "stackId" = ${stack} where id in ${sql([head, second, third])}`;
+      await sql`update asset set status = 'trashed', "deletedAt" = now() - interval '60 days' where id = ${old}`;
+      await sql`update asset set status = 'trashed', "deletedAt" = now() - interval '5 days' where id = ${recent}`;
+      await sql`update asset set status = 'deleted', "deletedAt" = now() where id in ${sql([emptied, head, live.id])}`;
+      trashCase = { roles: { old, recent, emptied, head, second, third, live: live.id, motion: live.livePhotoVideoId }, stack, owner: owner.ownerId };
+      const ids = Object.values(trashCase.roles);
+      trashCase.paths = [
+        ...(await sql`select id, "originalPath" as path from asset where id in ${sql(ids)}`),
+        ...(await sql`select "assetId" as id, path from asset_file where "assetId" in ${sql(ids)}`),
+      ];
+      await withConfig((config) => (config.trash = { enabled: true, days: 30 }));
+    },
+    jobs: () => [
+      { name: "AssetDeleteCheck", data: {} },
+      { name: "AssetEmptyTrash", data: {} },
+    ],
+    capture: async () => {
+      const { roles, stack, owner, paths } = trashCase;
+      const role = (id: string) => Object.entries(roles).find(([, value]) => value === id)?.[0] ?? id;
+      const assets = await sql`select id, status, "stackId" is not null as stacked from asset where id in ${sql(Object.values(roles))}`;
+      const stacks = await sql`select "primaryAssetId" from stack where id = ${stack}`;
+      const [usage] = await sql`select "quotaUsageInBytes"::text as usage from "user" where id = ${owner}`;
+      const files = paths.map(({ id, path }: { id: string; path: string }) => ({ role: role(id), kind: path.split("/").slice(-2).join("/").replace(id, "<id>"), exists: existsSync(path) }));
+      return {
+        rows: {
+          asset: assets.map((a: any) => ({ ...a, id: role(a.id) })).sort((a: any, b: any) => a.id.localeCompare(b.id)),
+          stack: stacks.map((s: any) => ({ primary: role(s.primaryAssetId) })),
+          usage,
+          files: files.sort((a: any, b: any) => (a.role + a.kind).localeCompare(b.role + b.kind)),
+        },
+        files: [],
+      };
+    },
+    cleanup: restoreConfig,
+  },
 ];
+
+// what the trash flow set up, read back by its capture.
+let trashCase: any = {};
 
 async function runJob(flow: JobFlow, who: Who): Promise<Capture> {
   await restore(flow.from ?? "media");
@@ -1089,6 +1139,8 @@ for (const flow of jobFlows) {
   const files = g.files.length;
   const summary = files ? `, ${identical}/${files} files identical, worst psnr ${worst === Infinity ? "inf" : worst.toFixed(1)} db` : "";
   console.log(`${problems.length ? "FAIL" : "ok  "} ${flow.name}${summary}`);
+  // VERBOSE shows what the flow captured, to tell real work apart from two servers doing nothing.
+  if (process.env.VERBOSE) console.log(JSON.stringify(i.rows, null, 1).slice(0, 4000));
   if (problems.length > 20) {
     // where the differences are, then the full list on disk.
     const counts = new Map<string, number>();
