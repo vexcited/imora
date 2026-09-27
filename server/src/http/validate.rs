@@ -981,6 +981,28 @@ impl Validator<'_> {
         }
     }
 
+    /// `JsonParsed.pipe(z.array(object)).optional()`: a string is parsed as json first.
+    pub fn optional_json_object_list<T>(&mut self, key: &str, item: impl FnMut(&mut Validator) -> T) -> Option<Vec<T>> {
+        let value = self.field(key)?.clone();
+        let parsed = match value {
+            Value::String(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let path = self.path(key);
+                    self.issues.push(transform_issue(path, "Invalid input: expected JSON string, received string"));
+                    return None;
+                }
+            },
+            other => other,
+        };
+        let mut map = Map::new();
+        map.insert(key.to_string(), parsed);
+        let mut nested = Validator { map: &map, issues: Vec::new(), prefix: self.prefix.clone() };
+        let result = nested.object_list(key, false, 0, item);
+        self.issues.extend(nested.issues);
+        result
+    }
+
     /// `z.array(z.uuidv4())`, optional when `optional` is set.
     pub fn uuid_list(&mut self, key: &str, optional: bool) -> Option<Vec<Uuid>> {
         let items = match self.field(key) {

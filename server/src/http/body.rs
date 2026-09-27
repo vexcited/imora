@@ -25,8 +25,8 @@ impl Payload {
     }
 }
 
-fn media_type(req: &Request) -> String {
-    req.headers()
+fn media_type(headers: &axum::http::HeaderMap) -> String {
+    headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
@@ -50,35 +50,39 @@ fn urlencoded(bytes: &[u8]) -> Value {
     Value::Object(map)
 }
 
+/// express' json and urlencoded parsers on a request body, `None` when neither applies.
+pub async fn read(headers: &axum::http::HeaderMap, body: axum::body::Body) -> Result<Option<Value>, ApiError> {
+    let kind = media_type(headers);
+    if kind != "application/json" && kind != "application/x-www-form-urlencoded" {
+        return Ok(None);
+    }
+
+    let bytes = to_bytes(body, LIMIT).await.map_err(|_| {
+        ApiError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "request entity too large").body_parser()
+    })?;
+
+    if bytes.is_empty() {
+        return Ok(Some(Value::Object(Map::new())));
+    }
+
+    if kind == "application/x-www-form-urlencoded" {
+        return Ok(Some(urlencoded(&bytes)));
+    }
+
+    let text = String::from_utf8_lossy(&bytes);
+    if let Some(message) = json_error::strict_error(&text) {
+        return Err(ApiError::bad_request(message).body_parser());
+    }
+
+    serde_json::from_str(&text).map(Some).map_err(|error| ApiError::bad_request(error.to_string()).body_parser())
+}
+
 impl<S: Send + Sync> FromRequest<S> for Payload {
     type Rejection = ApiError;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Self::Rejection> {
-        let kind = media_type(&req);
-        if kind != "application/json" && kind != "application/x-www-form-urlencoded" {
-            return Ok(Self(None));
-        }
-
-        let bytes = to_bytes(req.into_body(), LIMIT).await.map_err(|_| {
-            ApiError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "request entity too large").body_parser()
-        })?;
-
-        if bytes.is_empty() {
-            return Ok(Self(Some(Value::Object(Map::new()))));
-        }
-
-        if kind == "application/x-www-form-urlencoded" {
-            return Ok(Self(Some(urlencoded(&bytes))));
-        }
-
-        let text = String::from_utf8_lossy(&bytes);
-        if let Some(message) = json_error::strict_error(&text) {
-            return Err(ApiError::bad_request(message).body_parser());
-        }
-
-        serde_json::from_str(&text)
-            .map(|value| Self(Some(value)))
-            .map_err(|error| ApiError::bad_request(error.to_string()).body_parser())
+        let (parts, body) = req.into_parts();
+        read(&parts.headers, body).await.map(Self)
     }
 }
 
