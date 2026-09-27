@@ -11,6 +11,7 @@ export type UserCreate = {
   quotaSizeInBytes?: number | null;
   shouldChangePassword?: boolean;
   isAdmin?: boolean;
+  notify?: boolean;
 };
 
 export type UserUpdate = Partial<{

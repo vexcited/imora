@@ -651,6 +651,44 @@ function ApiKeysSection() {
 
 // preferences.
 
+/** gallery's `NotificationsSettings`: which emails the user gets. */
+function NotificationsSection() {
+  const preferences = createMemo(() => getPreferences());
+  const update = async (changes: PreferencesUpdate) => {
+    await attempt(() => account.updatePreferences(changes), "Preferences saved");
+    revalidate(getPreferences.key);
+  };
+  const email = () => preferences().emailNotifications;
+
+  return (
+    <Card
+      title="Email notifications"
+      description="Emails are only sent once an administrator sets up email for the server."
+    >
+      <Toggle
+        label="Enable"
+        hint="Enable email notifications."
+        checked={email().enabled}
+        onChange={(enabled) => update({ emailNotifications: { enabled } })}
+      />
+      <Toggle
+        label="Album added"
+        hint="Receive an email notification when you are added to a shared album."
+        checked={email().albumInvite}
+        disabled={!email().enabled}
+        onChange={(albumInvite) => update({ emailNotifications: { albumInvite } })}
+      />
+      <Toggle
+        label="Album updated"
+        hint="Receive an email notification when a shared album has new assets."
+        checked={email().albumUpdate}
+        disabled={!email().enabled}
+        onChange={(albumUpdate) => update({ emailNotifications: { albumUpdate } })}
+      />
+    </Card>
+  );
+}
+
 function PreferencesSection() {
   const preferences = createMemo(() => getPreferences());
   const update = async (changes: PreferencesUpdate) => {
@@ -793,7 +831,7 @@ export default function UserSettings() {
         >
           <For each={USER_SETTINGS}>
             {(item) => (
-              <a class="nav-link shrink-0" href={item.href} data-active={current()?.href === item.href || undefined}>
+              <a class="nav-link shrink-0" href={item.href} data-current={current()?.href === item.href || undefined}>
                 {item.label}
               </a>
             )}
@@ -816,6 +854,9 @@ export default function UserSettings() {
               </Show>
               <Show when={section() === "api-keys"}>
                 <ApiKeysSection />
+              </Show>
+              <Show when={section() === "notifications"}>
+                <NotificationsSection />
               </Show>
               <Show when={section() === "preferences"}>
                 <PreferencesSection />

@@ -11,6 +11,7 @@ import { auth, type User } from "../api";
 import { getMe } from "../queries";
 import { closeRealtime, openRealtime } from "../realtime";
 import SearchPalette, { SearchTrigger, usePaletteShortcut } from "../search/SearchPalette";
+import NotificationBell from "../notifications/Bell";
 import DropZone from "../upload/DropZone";
 import UploadPanel from "../upload/UploadPanel";
 import { cancelUploads, pickFiles, uploadFiles } from "../upload/uploads";
@@ -135,6 +136,7 @@ function Header(props: { user: User; onMenu: () => void }) {
           <IconUpload class="size-5" />
           <span class="hidden lg:inline">Upload</span>
         </button>
+        <NotificationBell />
         <AccountMenu user={props.user} />
       </div>
     </header>

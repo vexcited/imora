@@ -45,6 +45,7 @@ export type ServerFeatures = {
   facialRecognition: boolean;
   ocr: boolean;
   trash: boolean;
+  email: boolean;
 };
 
 export type User = {

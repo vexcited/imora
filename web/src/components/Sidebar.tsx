@@ -40,6 +40,7 @@ export const USER_SETTINGS: Child[] = [
   { href: "/user-settings/security", label: "Password and PIN" },
   { href: "/user-settings/devices", label: "Devices" },
   { href: "/user-settings/api-keys", label: "API keys" },
+  { href: "/user-settings/notifications", label: "Notifications" },
   { href: "/user-settings/preferences", label: "Preferences" },
 ];
 
@@ -47,6 +48,8 @@ export const ADMIN_SETTINGS: Child[] = [
   { href: "/admin/settings/authentication", label: "Authentication" },
   { href: "/admin/settings/jobs", label: "Jobs" },
   { href: "/admin/settings/server", label: "Server" },
+  { href: "/admin/settings/email", label: "Email" },
+  { href: "/admin/settings/templates", label: "Email templates" },
   { href: "/admin/settings/memories", label: "Memories" },
   { href: "/admin/settings/trash", label: "Trash" },
   { href: "/admin/settings/users", label: "Account deletion" },
@@ -92,7 +95,7 @@ function NavItem(props: { item: Item; onNavigate: () => void }) {
         <a
           class="side-link flex-1"
           href={props.item.href}
-          data-active={active() || undefined}
+          data-current={active() || undefined}
           aria-current={active() ? "page" : undefined}
           onClick={props.onNavigate}
         >
@@ -121,7 +124,7 @@ function NavItem(props: { item: Item; onNavigate: () => void }) {
                   <a
                     class="side-sublink"
                     href={child.href}
-                    data-active={selected() || undefined}
+                    data-current={selected() || undefined}
                     aria-current={selected() ? "page" : undefined}
                     onClick={props.onNavigate}
                   >

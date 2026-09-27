@@ -50,6 +50,7 @@ export type Preferences = {
   sharedLinks: { enabled: boolean; sidebarWeb: boolean };
   download: { archiveSize: number; includeEmbeddedVideos: boolean };
   recentlyAdded: { sidebarWeb: boolean };
+  emailNotifications: { enabled: boolean; albumInvite: boolean; albumUpdate: boolean };
 };
 
 /** gallery's defaults, used when the preferences cannot be read. */
@@ -60,6 +61,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   sharedLinks: { enabled: true, sidebarWeb: false },
   download: { archiveSize: 4 * 1024 ** 3, includeEmbeddedVideos: false },
   recentlyAdded: { sidebarWeb: false },
+  emailNotifications: { enabled: true, albumInvite: true, albumUpdate: true },
 };
 
 export type PreferencesUpdate = { [K in keyof Preferences]?: Partial<Preferences[K]> };

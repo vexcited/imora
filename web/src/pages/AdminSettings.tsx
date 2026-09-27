@@ -6,11 +6,13 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { ApiError } from "../api";
 import { type SystemConfig, systemConfig } from "../admin/api";
 import Alert from "../components/Alert";
+import Dialog from "../components/Dialog";
 import { ADMIN_SETTINGS } from "../components/Sidebar";
 import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
 import Toggle from "../components/Toggle";
-import { getFeatures, getServerConfig } from "../queries";
+import { notificationAdmin } from "../notifications/api";
+import { getFeatures, getMe, getServerConfig } from "../queries";
 import { MEMORY_TYPES } from "../settings/api";
 
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
@@ -20,7 +22,7 @@ const GIB = 1024 ** 3;
 type Section = {
   key: string;
   paths: string[];
-  render: (draft: SystemConfig, set: (path: string, value: any) => void) => JSX.Element;
+  render: (draft: SystemConfig, set: (path: string, value: any) => void, save: () => Promise<void>) => JSX.Element;
 };
 
 const get = (config: SystemConfig, path: string) => path.split(".").reduce((value, key) => value?.[key], config);
@@ -105,6 +107,84 @@ function Group(props: { title: string; description?: string; children: JSX.Eleme
         {props.children}
       </div>
     </section>
+  );
+}
+
+/** gallery's `TestEmail` action: sends with the settings being edited, then saves them. */
+function TestEmail(props: { draft: SystemConfig; save: () => Promise<void> }) {
+  const me = createMemo(() => getMe());
+  const [busy, setBusy] = createSignal(false);
+  const send = async () => {
+    setBusy(true);
+    try {
+      const smtp = props.draft.notifications.smtp;
+      await notificationAdmin.testEmail({ ...smtp, replyTo: smtp.from });
+      await props.save();
+      // after the save, whose own toast would replace this one.
+      toast(`A test email has been sent to ${me()?.email}. Please check your inbox.`);
+    } catch (e) {
+      toast(e instanceof ApiError ? `Failed to send test email, check your values (${e.message})` : message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="flex justify-end pb-2 pt-3">
+      <button
+        class="btn-secondary px-4 py-2 text-sm"
+        disabled={busy() || !props.draft.notifications.smtp.enabled}
+        onClick={send}
+      >
+        Send test email and save
+      </button>
+    </div>
+  );
+}
+
+/** one custom email template, its tags and a preview rendered by the server. */
+function TemplateField(props: {
+  label: string;
+  name: "welcome" | "album-invite" | "album-update";
+  tags: string[];
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [html, setHtml] = createSignal<string>();
+  const preview = async () => {
+    try {
+      setHtml((await notificationAdmin.preview(props.name, props.value)).html);
+    } catch (e) {
+      toast(message(e));
+    }
+  };
+  return (
+    <div class="flex flex-col gap-1.5 py-3">
+      <div class="flex items-center justify-between gap-3">
+        <span class="text-[13px] font-medium">{props.label}</span>
+        <button class="btn-quiet" onClick={preview}>
+          Preview
+        </button>
+      </div>
+      <textarea
+        class="field min-h-28 font-mono text-[13px]"
+        value={props.value ?? ""}
+        disabled={props.disabled}
+        placeholder="Empty uses the default email."
+        onInput={(e) => props.onChange(e.currentTarget.value)}
+      />
+      <span class="text-[12px] muted">
+        You can use the following variables in your template: {props.tags.map((tag) => `{${tag}}`).join(", ")}.
+      </span>
+      <Dialog open={html() !== undefined} title={`${props.label} preview`} wide onClose={() => setHtml(undefined)}>
+        <iframe
+          class="h-[60vh] w-full rounded-xl border border-hairline bg-white dark:border-hairline-dark"
+          sandbox=""
+          srcdoc={html()}
+          title={`${props.label} preview`}
+        />
+      </Dialog>
+    </div>
   );
 }
 
@@ -329,6 +409,107 @@ const SECTIONS: Section[] = [
     ),
   },
   {
+    key: "email",
+    paths: ["notifications.smtp"],
+    render: (c, set, save) => {
+      const off = () => !c.notifications.smtp.enabled;
+      return (
+        <Group title="Email" description="Settings for sending email notifications.">
+          <Toggle
+            label="Enable email notifications"
+            hint="Album invites, new photos in shared albums and welcome emails are sent by email."
+            checked={c.notifications.smtp.enabled}
+            onChange={(v) => set("notifications.smtp.enabled", v)}
+          />
+          <fieldset disabled={off()} class={off() ? "opacity-60" : undefined}>
+            <Text
+              label="Host"
+              hint="Host of the email server, for example smtp.example.com."
+              value={c.notifications.smtp.transport.host}
+              onChange={(v) => set("notifications.smtp.transport.host", v)}
+            />
+            <NumberField
+              label="Port"
+              hint="Port of the email server, for example 25, 465 or 587."
+              min={0}
+              value={c.notifications.smtp.transport.port}
+              onChange={(v) => set("notifications.smtp.transport.port", v)}
+            />
+            <Text
+              label="Username"
+              hint="Username to use when authenticating with the email server."
+              value={c.notifications.smtp.transport.username}
+              onChange={(v) => set("notifications.smtp.transport.username", v)}
+            />
+            <Text
+              label="Password"
+              type="password"
+              hint="Password to use when authenticating with the email server."
+              value={c.notifications.smtp.transport.password}
+              onChange={(v) => set("notifications.smtp.transport.password", v)}
+            />
+            <Toggle
+              label="SMTPS"
+              hint="Use SMTPS, SMTP over TLS."
+              checked={c.notifications.smtp.transport.secure}
+              onChange={(v) => set("notifications.smtp.transport.secure", v)}
+            />
+            <Toggle
+              label="Ignore certificate errors"
+              hint="Ignore TLS certificate validation errors, not recommended."
+              checked={c.notifications.smtp.transport.ignoreCert}
+              onChange={(v) => set("notifications.smtp.transport.ignoreCert", v)}
+            />
+            <Text
+              label="From address"
+              hint={
+                'Sender email address, for example "Imora <noreply@example.com>". Use an address you are allowed to send emails from.'
+              }
+              value={c.notifications.smtp.from}
+              onChange={(v) => set("notifications.smtp.from", v)}
+            />
+          </fieldset>
+          <TestEmail draft={c} save={save} />
+        </Group>
+      );
+    },
+  },
+  {
+    key: "templates",
+    paths: ["templates.email"],
+    render: (c, set) => (
+      <Group
+        title="Email templates"
+        description={`Custom templates for the emails. If a template is empty, the default email is used.${c.notifications.smtp.enabled ? "" : " Turn on email to edit them."}`}
+      >
+        <TemplateField
+          label="Welcome email template"
+          name="welcome"
+          tags={["username", "password", "displayName", "baseUrl"]}
+          value={c.templates.email.welcomeTemplate}
+          disabled={!c.notifications.smtp.enabled}
+          onChange={(v) => set("templates.email.welcomeTemplate", v)}
+        />
+        <TemplateField
+          label="Invite album template"
+          name="album-invite"
+          tags={["senderName", "recipientName", "albumId", "albumName", "baseUrl"]}
+          value={c.templates.email.albumInviteTemplate}
+          disabled={!c.notifications.smtp.enabled}
+          onChange={(v) => set("templates.email.albumInviteTemplate", v)}
+        />
+        <TemplateField
+          label="Update album template"
+          name="album-update"
+          tags={["recipientName", "albumId", "albumName", "baseUrl"]}
+          value={c.templates.email.albumUpdateTemplate}
+          disabled={!c.notifications.smtp.enabled}
+          onChange={(v) => set("templates.email.albumUpdateTemplate", v)}
+        />
+      </Group>
+    ),
+  },
+  {
     key: "memories",
     paths: ["memories.types"],
     render: (c, set) => (
@@ -485,7 +666,7 @@ export default function AdminSettings() {
               <a
                 class="nav-link shrink-0"
                 href={item.href}
-                data-active={item.href.endsWith(`/${params.section}`) || undefined}
+                data-current={item.href.endsWith(`/${params.section}`) || undefined}
               >
                 {item.label}
               </a>
@@ -507,7 +688,7 @@ export default function AdminSettings() {
           <Show when={section()} fallback={<Alert message="This settings page does not exist." />}>
             {(s) => (
               <>
-                {s().render(d(), set)}
+                {s().render(d(), set, save)}
                 <div class="sticky bottom-4 flex justify-end gap-2">
                   <div class="surface flex gap-2 p-2 shadow-lg shadow-black/10 dark:shadow-black/50">
                     <button class="btn-quiet" onClick={reset} disabled={busy()}>

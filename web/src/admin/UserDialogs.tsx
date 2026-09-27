@@ -10,7 +10,7 @@ import { adminUsers } from "./api";
 import Dialog from "../components/Dialog";
 import { toast } from "../components/Toast";
 import Toggle from "../components/Toggle";
-import { getMe } from "../queries";
+import { getFeatures, getMe } from "../queries";
 
 const GIB = 1024 ** 3;
 export const errorMessage = (error: unknown) =>
@@ -24,6 +24,7 @@ type Draft = {
   quota: string;
   isAdmin: boolean;
   shouldChangePassword: boolean;
+  notify: boolean;
 };
 
 const emptyDraft = (): Draft => ({
@@ -34,6 +35,7 @@ const emptyDraft = (): Draft => ({
   quota: "",
   isAdmin: false,
   shouldChangePassword: true,
+  notify: true,
 });
 
 const quotaBytes = (value: string) => (value.trim() ? Math.round(Number(value) * GIB) : null);
@@ -80,6 +82,7 @@ type Confirm = { title: string; body: string; action: string; danger?: boolean; 
 /** the user actions and the dialogs they open, `onChanged` runs after anything was saved. */
 export function createUserActions(onChanged: (user?: User) => void | Promise<void>) {
   const me = createMemo(() => getMe());
+  const features = createMemo(() => getFeatures());
   const [editing, setEditing] = createSignal<User | "new">();
   const [draft, setDraft] = createSignal<Draft>(emptyDraft());
   const [removing, setRemoving] = createSignal<User>();
@@ -102,6 +105,7 @@ export function createUserActions(onChanged: (user?: User) => void | Promise<voi
             quota: user.quotaSizeInBytes === null ? "" : String(+(user.quotaSizeInBytes / GIB).toFixed(2)),
             isAdmin: user.isAdmin,
             shouldChangePassword: user.shouldChangePassword,
+            notify: false,
           },
     );
     setEditing(user);
@@ -138,6 +142,8 @@ export function createUserActions(onChanged: (user?: User) => void | Promise<voi
             quotaSizeInBytes: quotaBytes(d.quota),
             shouldChangePassword: d.shouldChangePassword,
             isAdmin: d.isAdmin,
+            // gallery only sends the welcome email when email is on.
+            notify: features()?.email ? d.notify : undefined,
           });
         }
         const user = await adminUsers.update(target.id, {
@@ -245,6 +251,14 @@ export function createUserActions(onChanged: (user?: User) => void | Promise<voi
               value={draft().quota}
               onInput={(quota) => patch({ quota })}
             />
+            <Show when={editing() === "new" && features()?.email}>
+              <Toggle
+                label="Send welcome email"
+                hint="Emails them their sign in details."
+                checked={draft().notify}
+                onChange={(notify) => patch({ notify })}
+              />
+            </Show>
             <Toggle
               label="Must change password"
               hint="Asked for a new password at their next sign in."
