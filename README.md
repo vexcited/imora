@@ -103,6 +103,14 @@ a running instance.
   settings) that follows the `sidebarWeb` preferences, user settings (account, password and PIN,
   devices, API keys, preferences) and admin settings for authentication, server, memories, trash and
   account deletion.
+- locked folder: `/locked` shows the locked timeline once the session is unlocked, otherwise
+  `/auth/pin-prompt` asks for the PIN (or creates the first one) and comes back. Photos move in and out
+  from selections and the viewer with gallery's confirmations, locked photos are deleted for good
+  rather than trashed, files dropped on the page upload as locked, and "Lock" locks the session again.
+- trash: `/trash/empty`, `/trash/restore` and `/trash/restore/assets`, and a `/trash` page (when the
+  trash is on) with the retention notice, restore all, empty trash, and restoring or deleting a
+  selection. Deleting elsewhere trashes with an undo, or deletes for good after a confirmation when the
+  photo is already trashed or locked, the trash is off, or with shift+delete.
 
 - realtime: a websocket only socket.io 4 server at `/api/socket.io` like gallery's gateway (engine.io
   errors, cors, the client bundles, heartbeats, `error: unauthorized` for bad credentials), sending
@@ -122,7 +130,10 @@ a running instance.
   extraction (exiftool with exiftool-vendored's parsing and time zone rules), sidecar check and write,
   smart search, duplicate detection, face detection, facial recognition, the people identity backfill
   and suggestion scans, OCR, pet detection and recognition, auto classification, video transcoding
-  (software, NVENC, QSV, VAAPI and RKMPP), the storage template migration and file migration.
+  (software, NVENC, QSV, VAAPI and RKMPP), the storage template migration, file migration, and the
+  trash (`AssetEmptyTrash`, `AssetDeleteCheck`, `AssetDelete` with its stack, live photo and file
+  cleanup). `server/src/jobs/nightly.rs` queues gallery's nightly jobs at the configured start time when
+  no gallery api holds its advisory lock, imora skips the ones it has no handler for.
   External libraries, backups, notifications and integrity checks are not ported. `IMORA_JOBS` picks
   how much runs: `off` (the default) queues nothing, `queue` adds jobs for whoever works the queues,
   `on` also starts imora's workers. The queues are gallery's own (`immich_bull` in gallery's redis), so

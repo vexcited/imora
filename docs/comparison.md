@@ -17,13 +17,13 @@ Each one was checked against Imora's web and server code by reading it, so a few
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 167 | | 204 |
-| Route map | 8 | 12 | 22 |
-| App shell | 31 | 44 | 109 |
-| Auth | 5 | 5 | 20 |
+| Server API operations | 169 | | 202 |
+| Route map | 10 | 11 | 21 |
+| App shell | 35 | 43 | 106 |
+| Auth | 9 | 5 | 16 |
 | User settings | 10 | 22 | 44 |
-| Timeline and timeline pages | 42 | 50 | 158 |
-| Asset viewer | 22 | 63 | 136 |
+| Timeline and timeline pages | 51 | 55 | 144 |
+| Asset viewer | 25 | 62 | 134 |
 | Memories | 21 | 6 | 2 |
 | Albums | 21 | 30 | 57 |
 | Explore | 3 | 5 | 0 |
@@ -37,7 +37,7 @@ Each one was checked against Imora's web and server code by reading it, so a few
 | Import (Google Takeout) | 0 | 0 | 45 |
 | Fork concepts | 4 | 13 | 44 |
 | Administration | 109 | 159 | 259 |
-| **Web total** | **336** | **517** | **1,375** |
+| **Web total** | **358** | **519** | **1,351** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -58,16 +58,16 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-167 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
-status, body, key order, headers, cookies, validation messages and database writes. That is checked by 69 flows in
+169 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
+status, body, key order, headers, cookies, validation messages and database writes. That is checked by 70 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
 
 ### Differences inside implemented routes
 
-- [~] With `IMORA_JOBS=off`, Imora only makes the write where Gallery queues a job after it. A date, description or location change is
-  not written to the sidecar or re-extracted, a new portrait is not rendered, a forced delete leaves the files until
-  Gallery empties its trash.
+- [~] With `IMORA_JOBS=off`, Imora only makes the write where Gallery queues a job after it. With jobs on, the asset
+  update, live photo unlink and forced delete paths queue the same jobs as Gallery (`SidecarWrite`,
+  `AssetGenerateThumbnails`, `AssetEmptyTrash`). The people routes still skip the jobs Gallery queues.
 - [~] Album update notifications are written by Imora after Gallery's five minute quiet period, but the timer lives in
   memory, so one pending notification is lost if Imora restarts in that window. No email is sent for invites or
   updates.
@@ -556,10 +556,10 @@ Gallery's OpenAPI schemas.
 - [x] `GET /timeline/bucket-covers` getTimeBucketCovers
 - [x] `GET /timeline/buckets` getTimeBuckets
 
-#### Trash (1 of 3)
+#### Trash (3 of 3)
 
-- [ ] `POST /trash/empty` emptyTrash
-- [ ] `POST /trash/restore` restoreTrash
+- [x] `POST /trash/empty` emptyTrash
+- [x] `POST /trash/restore` restoreTrash
 - [x] `POST /trash/restore/assets` restoreAssets
 
 #### User Groups (0 of 6)
@@ -636,7 +636,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] `/auth/change-password` forced first-login password change
 - [ ] `/auth/logout` with `?continue=`. Imora: signing out is an action in the account menu, there is no route
 - [ ] `/auth/onboarding` with `?step=`
-- [ ] `/auth/pin-prompt` with `?continue=`
+- [x] `/auth/pin-prompt` with `?continue=`
 - [ ] `/maintenance` maintenance mode and restore flow screen
 - [ ] `/link?target=home|unsubscribe|view_asset|activate_license` deep-link redirector
 - [x] `/share/<key>` and `/s/<slug>` public shared link viewers, each with its own error page
@@ -656,7 +656,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] `/shared-links` with `?filter=`, and `/shared-links/<id>/edit`. Imora: `/shared-links` without a filter param; links are edited in a dialog
 - [ ] `/partners/<userId>`
 - [ ] `/spaces`, `/spaces/<id>` with `?at=`, plus `activity`, `albums` with `?folder=`, `albums/<albumId>`, `libraries`, `members`, `people`, `people/<personId>` [fork]
-- [~] `/favorites`, `/archive`, `/trash`, `/locked`. Imora: `/favorites` and `/archive` only
+- [x] `/favorites`, `/archive`, `/trash`, `/locked`
 - [ ] `/folders` with `?path=`
 - [ ] `/tags` with `?path=`
 - [x] `/search` with `?query=<json>`
@@ -732,7 +732,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Actions: Shift+a archives or unarchives a photo
 - [ ] Actions: Shift+d downloads
 - [~] Actions: Space plays or pauses a video. Imora: Space pauses a playing memory; the viewer has no Space shortcut
-- [~] Actions: Del trashes or deletes an asset, with a tooltip saying to hold Shift to delete permanently. Imora: Del trashes the owner's photo in the viewer, no Shift permanent delete
+- [x] Actions: Del trashes or deletes an asset, with a tooltip saying to hold Shift to delete permanently. Imora: Del trashes, or deletes after confirmation when the photo is trashed or locked or the trash is off, Shift+Del always deletes after confirmation
 - [ ] Actions: 1 to 5 rate an asset and 0 clears the rating, listed only when the Ratings feature is enabled
 - [ ] Scope prefix `@` searches people [fork]. Imora: the palette matches people as you type, without a prefix
 - [ ] Scope prefix `#` searches tags [fork]. Imora: tags are matched without a prefix
@@ -757,7 +757,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Dragging files over the app shows a full-screen "Drop files to upload" overlay with a bouncing logo
 - [x] Dropping recursively collects files from dropped folders
 - [x] Files dropped on an album page upload into that album
-- [ ] Files dropped in the locked folder upload as locked assets. Imora: no locked folder page
+- [x] Files dropped in the locked folder upload as locked assets
 - [x] On shared-link pages, dropped files are routed to the shared-link upload flow
 - [x] Dragging elements inside the app does not trigger the overlay
 
@@ -826,8 +826,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Utilities entry
 - [ ] Import entry [fork]
 - [x] Archive entry
-- [ ] Locked folder entry
-- [ ] Trash entry, shown only when the trash feature flag is on
+- [x] Locked folder entry
+- [x] Trash entry, shown only when the trash feature flag is on
 - [~] The active entry is highlighted with a filled icon variant. Imora: highlighted, same outline icon
 - [~] The subtree expand chevron is hidden on small screens and in rail mode; expanded state is persisted. Imora: state persisted in localStorage, the chevron always shows
 - [~] Recent albums: the 3 most recently updated albums with a thumbnail and name. Imora: names only, no thumbnail
@@ -931,10 +931,10 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Logout page shows a spinner, logs out, and follows the server redirect URI, which covers OAuth logout. Imora: the account menu signs out and follows the redirect URI (OAuth logout included), no logout page or spinner
 
 ### PIN prompt
-- [ ] Enter a 6-digit PIN to unlock the session, with a lock icon that turns red on a wrong PIN. Imora: session unlock API exists, no UI
-- [ ] Unlock animation, then redirect to `continue` (default: locked folder)
-- [ ] Users without a PIN are asked to create one inline
-- [ ] Cancel button returns to /photos
+- [x] Enter a 6-digit PIN to unlock the session, with a lock icon that turns red on a wrong PIN
+- [x] Unlock animation, then redirect to `continue` (default: locked folder)
+- [x] Users without a PIN are asked to create one inline
+- [x] Cancel button returns to /photos
 
 ### Onboarding
 - [ ] Multi-step flow with a progress bar, previous and next buttons named after the adjacent steps, and Done at the end. Imora: onboarding API is missing
@@ -1183,7 +1183,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Download: a single asset downloads the file directly (edited version). Imora: a single asset is still downloaded as a zip
 - [x] Download: multiple assets download as a zip archive
 - [ ] Archive / Unarchive applies to owned assets only; archiving shows an Undo toast. Imora: archive only from the viewer
-- [ ] Move to locked folder, and Move out of locked folder, with a confirmation dialog
+- [x] Move to locked folder, and Move out of locked folder, with a confirmation dialog
 - [ ] Stack: needs 2 or more selected; the toast has a "View stack" button. Imora: stack editing API not implemented
 - [ ] Unstack: needs exactly 1 selected asset that is a stack
 - [ ] Link motion video: needs exactly 1 image + 1 video, all owned
@@ -1195,8 +1195,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Change location: pick a point on the map and bulk-set lat/lng on owned assets
 - [ ] Metadata actions skip assets you do not own and warn with a count
 - [ ] Tag: opens the tag modal for owned assets; needs the tags preference enabled. Imora: tags API not implemented
-- [ ] Delete (move to trash) shows an Undo toast for 5s. Imora: trash only from the viewer
-- [ ] Permanently delete when trash is disabled or forced, with a confirm modal that has a "Do not show again" checkbox
+- [x] Delete (move to trash) shows an Undo toast for 5s
+- [~] Permanently delete when trash is disabled or forced, with a confirm modal that has a "Do not show again" checkbox. Imora: a confirmation, no "Do not show again"
 - [~] Remove from album: confirmation, then reports partial success or failure per asset. Imora: removes at once with no confirmation and no per-asset report
 - [ ] Remove from space: removes direct members only, and names the linked albums that block removal [fork]
 - [~] Set as album cover, or set as space cover [fork], when exactly 1 asset is selected and you can edit. Imora: album cover only
@@ -1258,7 +1258,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Sort order from the URL (newest, oldest, relevance)
 - [x] Empty state "Click to upload your first photo" opens the file picker
 - [~] Selection bar: share, select all, add to album or space, then for all-owned selections favorite plus the full menu. Imora: add to album, share and download only
-- [~] Full menu: download, stack/unstack, link/unlink, rotate, date, description, location, archive, tag, delete, locked folder, jobs. Imora: download only
+- [~] Full menu: download, stack/unstack, link/unlink, rotate, date, description, location, archive, tag, delete, locked folder, jobs. Imora: download and move to locked folder
 - [~] With non-owned assets in the selection, only a top-level Download is offered. Imora: the same three actions are offered whatever the ownership
 
 ### Recently added page [fork]
@@ -1270,28 +1270,28 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Archive page
 - [~] Timeline of archived assets, with the empty state "Archive photos and videos to hide them from your Photos view". Imora: generic "No photos yet." empty state under a heading about archived photos
 - [~] Selection bar: Unarchive, share, select all, add to album or space, favorite. Imora: share and add to album only, no unarchive, select all or favorite
-- [~] Selection menu: download, rotate, move to locked folder, delete. Imora: download only
+- [~] Selection menu: download, rotate, move to locked folder, delete. Imora: download and move to locked folder
 - [x] Unarchiving from the viewer removes the asset from the list
 
 ### Favorites page
 - [~] Timeline of favorites with stacks, and a favorites empty state. Imora: generic "No photos yet." empty state
 - [ ] Unfavorite removes assets from the view. Imora: unfavoriting in the viewer leaves the photo in the grid until reload
-- [~] Selection menu: download, rotate, date, description, location, archive, tag, locked folder, delete with undo. Imora: download only, next to share and add to album
+- [~] Selection menu: download, rotate, date, description, location, archive, tag, locked folder, delete with undo. Imora: download and move to locked folder, next to share and add to album
 
 ### Trash page
-- [ ] Only available when trash is enabled; otherwise it redirects to Photos. Imora: no trash page
-- [ ] Retention notice "Trashed items will be permanently deleted after N days"
-- [ ] Header actions: Empty trash and Restore all, each with a confirmation dialog and a count toast. Imora: `/trash/empty` and `/trash/restore` not implemented
-- [ ] Selection bar: select all, permanently delete, restore selected with a count toast. Imora: `/trash/restore/assets` exists, no UI
-- [ ] Empty state "Trashed photos and videos will show up here." with an illustration
+- [x] Only available when trash is enabled; otherwise it redirects to Photos
+- [x] Retention notice "Trashed items will be permanently deleted after N days"
+- [x] Header actions: Empty trash and Restore all, each with a confirmation dialog and a count toast
+- [~] Selection bar: select all, permanently delete, restore selected with a count toast. Imora: restore and permanent delete, no select all
+- [~] Empty state "Trashed photos and videos will show up here." with an illustration. Imora: the text with an icon
 
 ### Locked folder
-- [ ] PIN gate: redirects to the PIN prompt with a continue URL unless the session is elevated and a PIN is set. Imora: PIN and session lock APIs exist, no locked folder page
-- [ ] "Lock" header action re-locks the session and returns to Photos
-- [ ] Selection bar: select all (text button), move out of locked folder with confirmation
-- [ ] Selection menu: download, change date, change location, permanently delete
-- [ ] Files dropped on the locked page upload directly as locked. Imora: no locked folder page
-- [ ] Empty state "Nothing here yet"
+- [x] PIN gate: redirects to the PIN prompt with a continue URL unless the session is elevated and a PIN is set
+- [x] "Lock" header action re-locks the session and returns to Photos
+- [~] Selection bar: select all (text button), move out of locked folder with confirmation. Imora: move out with confirmation, no select all
+- [~] Selection menu: download, change date, change location, permanently delete. Imora: download and permanent delete with confirmation, no date or location changes
+- [x] Files dropped on the locked page upload directly as locked
+- [x] Empty state "Nothing here yet"
 
 ### Partner timeline
 - [ ] Partner's timeline with stacks, a "{user}'s photos" header and a back arrow to Sharing. Imora: partners API not implemented
@@ -1385,7 +1385,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] "Edited" pill shown on assets that have non-destructive edits. Imora: asset editing is not implemented.
 - [~] Loading dots while the preview loads, or while the original loads when zoomed in. Imora: a spinner while the asset info loads, nothing while the full size image loads.
 - [ ] Cast button. Shown only when a Google Cast device is available. Highlighted, with a "connected" icon, while casting. Opens the Cast device picker.
-- [~] Share: creates a shared link for this asset. Owner only (or ownership unknown on a no-metadata shared link). Hidden for trashed or locked assets. Imora: "Share link" item in the overflow menu, owner only, not hidden for trashed or locked assets.
+- [~] Share: creates a shared link for this asset. Owner only (or ownership unknown on a no-metadata shared link). Hidden for trashed or locked assets. Imora: "Share link" item in the overflow menu, owner only, hidden for locked assets, not for trashed ones.
 - [ ] "Asset Offline" warning button, red, shown for offline assets. It toggles the detail panel.
 - [ ] Zoom in button. Shown only when zoom is available and the zoom level is 1. Imora: zoom by wheel, pinch or double click only.
 - [ ] Zoom out button. Shown only when zoomed in.
@@ -1398,7 +1398,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Rating shortcuts are bound here. Owner only, and only when ratings are enabled in preferences.
 - [ ] Quick rotate right 90 degrees. Owner, editable images only, not on shared links.
 - [ ] Editor button (opens the editor). Owner only. Available for editable images (not live, not 360, not .insp, .gif or .svg) and for videos of 2 seconds or longer. Shortcut e.
-- [~] Delete button. Owner only. Moves to trash, or deletes permanently (with a different icon) when the asset is already trashed or trash is disabled. Imora: "Move to trash" in the overflow menu, owner only, no permanent delete.
+- [x] Delete button. Owner only. Moves to trash, or deletes permanently (with a different icon) when the asset is already trashed or trash is disabled
 - [x] Overflow "More" menu. Hidden on shared links.
 
 ### Overflow menu items
@@ -1407,8 +1407,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Download original (the unedited file). Only shown for edited assets. Imora: asset editing is not implemented.
 - [ ] Rotate left 90 degrees. Editable images only.
 - [ ] Rotate 180 degrees. Editable images only.
-- [ ] Restore from trash. Trashed, non-locked assets only. Shows a toast. Imora: the restore API exists, no UI.
-- [~] "Add to album or space". Shortcut l. Hidden for locked or trashed assets. On a space surface, a non-owner sees only that space's albums, and space viewers do not get the item at all. [fork] Imora: "Add to album" (owned albums and albums you edit, or a new one), no l shortcut, no spaces, not hidden for locked or trashed assets.
+- [x] Restore from trash. Trashed, non-locked assets only. Shows a toast.
+- [~] "Add to album or space". Shortcut l. Hidden for locked or trashed assets. On a space surface, a non-owner sees only that space's albums, and space viewers do not get the item at all. [fork] Imora: "Add to album" (owned albums and albums you edit, or a new one), hidden for locked assets, no l shortcut, no spaces, not hidden for trashed assets.
 - [~] Remove from album, with a confirmation dialog. Shown when viewing inside an album, to the asset owner or the album owner. Imora: shown to album owners and editors, removes without confirmation.
 - [ ] Add upload to stack: pick files to upload and stack them with this asset. Owner only. Imora: no upload and no stack editing.
 - [ ] Unstack. Owner only, when the asset is in a stack. Closes the viewer.
@@ -1418,10 +1418,10 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Set as album cover. Shown when viewing inside an album.
 - [ ] Set as featured photo of a person. Shown when viewing from a person page. Shows a toast. Imora: the portrait is picked from a face grid on the person page instead.
 - [ ] Set as profile picture. Images that are not locked. Opens a crop modal.
-- [~] Archive / Unarchive. Owner, not locked. Shortcut Shift+A. Imora: owner only, no Shift+A.
+- [~] Archive / Unarchive. Owner, not locked. Shortcut Shift+A. Imora: owner only, hidden for locked assets, no Shift+A.
 - [ ] View in timeline: jumps to /photos at this asset, or at the stack primary. Owner, not locked, archived or trashed. Imora: only the memory viewer has a "View in timeline" button.
-- [~] View similar photos: runs a smart search by this asset. Needs smart search enabled; not for locked, archived or trashed assets. Imora: "Show similar photos" for any signed in viewer, not gated on smart search or visibility.
-- [ ] Move to locked folder / Move out of locked folder, with a confirmation dialog. Owner, not trashed.
+- [~] View similar photos: runs a smart search by this asset. Needs smart search enabled; not for locked, archived or trashed assets. Imora: "Show similar photos" for signed in viewers, hidden for locked assets, not gated on smart search, archive or trash.
+- [x] Move to locked folder / Move out of locked folder, with a confirmation dialog. Owner, not trashed.
 - [ ] Play original video / Play transcoded video toggle. Videos only.
 - [ ] Refresh faces job. Owner only. Imora: needs background jobs, intentionally left out.
 - [ ] Refresh metadata job. Owner only. Imora: needs background jobs, intentionally left out.
@@ -1629,7 +1629,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Other viewer behaviors
 - [ ] Undo after deleting or archiving can bring the viewer back to that asset.
-- [~] Permanent delete asks for confirmation when that preference is on. Trashing shows an undo toast. Imora: trashing shows a toast without undo, there is no permanent delete.
+- [~] Permanent delete asks for confirmation when that preference is on. Trashing shows an undo toast. Imora: undo toast and confirmation, the confirmation cannot be turned off
 - [~] Only one of detail panel, activity panel or editor is open at a time. Imora: the detail panel is the only panel.
 - [ ] Mobile "open in app" banner on viewer links. It hands off to the `noodle-gallery://` app, shows dark over the viewer, and can be dismissed for 30 days. [fork]
 - [ ] Wake lock is used only while uploads are running, not in the viewer. Imora: uploads hold no wake lock.
@@ -1913,7 +1913,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] The share icon in the selection toolbar creates an individual link for the selected photos
 - [ ] [fork] Outside spaces, only the photos you own are shared. If you own none of them, you get a warning toast instead. Imora: the whole selection is sent
 - [ ] [fork] In a space where you are Owner or Editor, the whole selection is shared, including photos other members added. Imora: needs shared spaces
-- [~] The asset viewer "Share" action is shown only when you are signed in, you own the photo and it is not trashed or locked. Imora: "Share link" checks sign in and ownership, not trashed or locked
+- [~] The asset viewer "Share" action is shown only when you are signed in, you own the photo and it is not trashed or locked. Imora: "Share link" checks sign in, ownership and locked, not trashed
 - [~] Each existing album link in the album options shows its description or the album name, the creation date and what it allows, with "View QR code", "Copy link" and "Delete link". Imora: description or slug, expiry and flags, copy field, edit and delete, no creation date and no QR code
 - [ ] [fork] The space album page has a "Create link to share" button that is limited to the space. Imora: needs shared spaces
 
@@ -2115,7 +2115,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The selection bar has create shared link, select all and add to album. Imora: share, add to album and download, no select all
 - [ ] When all selected photos are yours, the bar adds favorite and a menu with Add to album, Download, Rotate, Change date, Change description, Change location, Archive, Set visibility, Tag (when tags are on), Delete, Regenerate thumbnail, Refresh metadata and Transcode video
 - [ ] When some selected photos are not yours, only Download is offered. Imora: the same bar whoever owns the photos
-- [~] Deleted or hidden photos leave the results right away, and undoing a delete runs the search again. Imora: photos trashed from the viewer leave the results, no undo
+- [~] Deleted or hidden photos leave the results right away, and undoing a delete runs the search again. Imora: photos trashed from the viewer leave the results, the undo restores them without running the search again
 - [~] Archiving removes photos from results that are filtered to another visibility. Adding photos to an album removes them from "not in any album" results. Imora: archiving does, adding to an album does not
 - [ ] [fork] The bulk actions are added to the command palette under "Assets", along with the selection commands
 
