@@ -5,6 +5,7 @@
 // usage (on the container): bun flows.ts [name filter]
 
 import { RedisClient, SQL } from "bun";
+import { readFileSync, statSync } from "node:fs";
 
 import { checkResponse } from "./contract";
 import { seedAssets } from "./fixtures";
@@ -92,6 +93,8 @@ class Normalizer {
         if (!this.ids.has(key)) this.ids.set(key, `<id${this.ids.size + 1}>`);
         return this.ids.get(key)!;
       })
+      // uploads are nested under two hex folders taken from their random name.
+      .replace(/\/[0-9a-f]{2}\/[0-9a-f]{2}\/(?=<id)/g, "/xx/xx/")
       .replace(random, "<random>");
   }
 
@@ -189,7 +192,7 @@ class Client {
     const headers: Record<string, string> = { "user-agent": "imora-parity", ...this.headers, ...extra };
     if (this.cookies.size && !headers.cookie) headers.cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
     let payload: BodyInit | undefined;
-    if (body instanceof FormData) payload = body;
+    if (body instanceof FormData || body instanceof Uint8Array) payload = body;
     else if (body !== undefined) {
       headers["content-type"] ??= "application/json";
       payload = typeof body === "string" ? body : JSON.stringify(body);
@@ -235,7 +238,16 @@ class Client {
         HEADERS.map((name) => [name, response.headers.get(name)]).filter(([name, value]) => value !== null && name !== "etag"),
       ),
       // etags hash the raw body, so they only compare when nothing in it is random.
-      ...(response.headers.get("etag") ? { etag: new Normalizer().text(text) === text && !/\d{4}-\d{2}-\d{2}T/.test(text) ? response.headers.get("etag") : "<etag>" } : {}),
+      ...(response.headers.get("etag")
+        ? {
+            etag: response.headers.get("etag")!.startsWith("W/")
+              ? // express' file etags are the size and the modification time of the file.
+                response.headers.get("etag")!.replace(/-[0-9a-f]+"$/, '-<mtime>"')
+              : new Normalizer().text(text) === text && !/\d{4}-\d{2}-\d{2}T/.test(text)
+                ? response.headers.get("etag")
+                : "<etag>",
+          }
+        : {}),
       cookies: setCookies.map((cookie) => {
         const [pair, ...rest] = cookie.replace(/Expires=[^;]+/, "Expires=<date>").split(";");
         const [key, value] = pair.split(/=(.*)/s);
@@ -2617,6 +2629,252 @@ flow("socket config events", async ({ login, listen, client }) => {
   await self.take("after restoring the config");
 });
 
+
+// uploads.
+
+const SAMPLES = "/opt/imora-samples";
+const sample = (name: string) => new Uint8Array(readFileSync(`${SAMPLES}/${name}`));
+const samples = {
+  jpg: "7cadbfa1-ab27-4705-b583-3125766f5422.JPG",
+  jpgB: "bcc3ebfa-5026-43be-9765-a040836eb4e6.JPG",
+  mov: "0bf49eaa-e53b-42c8-8fa1-a72e0b429c12.MOV",
+  png: "e6114fdf-d970-48c1-b20d-29b9a92b21e7.PNG",
+};
+
+type Part = { name?: string; filename?: string; type?: string; data: string | Uint8Array; header?: string };
+
+// a multipart body written by hand, so malformed and unusual forms can be sent as they are.
+function multipart(parts: Part[], boundary = "imoraParityBoundary", end = true) {
+  const chunks: Uint8Array[] = [];
+  const text = (value: string) => chunks.push(new TextEncoder().encode(value));
+  for (const part of parts) {
+    text(`--${boundary}\r\n`);
+    if (part.header !== undefined) text(part.header);
+    else {
+      let disposition = "Content-Disposition: form-data";
+      if (part.name !== undefined) disposition += `; name="${part.name}"`;
+      if (part.filename !== undefined) disposition += `; filename="${part.filename}"`;
+      text(`${disposition}\r\n`);
+      if (part.type) text(`Content-Type: ${part.type}\r\n`);
+    }
+    text("\r\n");
+    chunks.push(typeof part.data === "string" ? new TextEncoder().encode(part.data) : part.data);
+    text("\r\n");
+  }
+  if (end) text(`--${boundary}--\r\n`);
+  const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return body;
+}
+
+const FORM = { "content-type": "multipart/form-data; boundary=imoraParityBoundary" };
+const dates = (created = "2024-05-01T10:00:00.000Z", modified = "2024-05-02T11:30:00.000Z"): Part[] => [
+  { name: "fileCreatedAt", data: created },
+  { name: "fileModifiedAt", data: modified },
+];
+const sha1 = (bytes: Uint8Array, encoding: "hex" | "base64" = "hex") => new Bun.CryptoHasher("sha1").update(bytes).digest(encoding);
+
+// the jobs a server queued while its queues were paused, then dropped.
+async function queuedJobs(who: Who) {
+  const redis = redises[who === "gallery" ? 0 : 1];
+  const jobs: unknown[] = [];
+  for (const queue of QUEUES) {
+    for (const list of ["wait", "paused", "prioritized"]) {
+      const key = `immich_bull:${queue}:${list}`;
+      const type = await redis.send("TYPE", [key]);
+      const ids = (type === "zset" ? await redis.send("ZRANGE", [key, "0", "-1"]) : type === "list" ? await redis.send("LRANGE", [key, "0", "-1"]) : []) as string[];
+      for (const id of ids) {
+        const [name, data] = (await redis.send("HMGET", [`immich_bull:${queue}:${id}`, "name", "data"])) as string[];
+        const parsed = JSON.parse(data ?? "{}");
+        if (Array.isArray(parsed.files)) parsed.files = parsed.files.map((file: string | null) => file?.replace(/\/[0-9a-f]{2}\/[0-9a-f]{2}\//, "/xx/xx/") ?? file);
+        jobs.push({ queue, name, data: parsed });
+      }
+      await redis.send("DEL", [key]);
+    }
+  }
+  return jobs.sort((a: any, b: any) => (a.queue + a.name < b.queue + b.name ? -1 : a.queue + a.name > b.queue + b.name ? 1 : 0));
+}
+
+const uploadRows = () => sql`
+  select a."originalFileName", a.type, encode(a.checksum, 'base64') as checksum, a."checksumAlgorithm", a.visibility, a."isFavorite", a.duration,
+    a."fileCreatedAt"::text, a."fileModifiedAt"::text, a."localDateTime"::text, a."livePhotoVideoId", a."libraryId", a."deletedAt" is not null as trashed,
+    regexp_replace(a."originalPath", '/[0-9a-f]{2}/[0-9a-f]{2}/', '/xx/xx/') as path, e."fileSizeInByte",
+    (select json_agg(json_build_object('key', m.key, 'value', m.value) order by m.key) from asset_metadata m where m."assetId" = a.id) as metadata,
+    (select json_agg(regexp_replace(f.path, '/[0-9a-f]{2}/[0-9a-f]{2}/', '/xx/xx/')) from asset_file f where f."assetId" = a.id and f.type = 'sidecar') as sidecars,
+    (select json_agg(l."sharedLinkId") from shared_link_asset l where l."assetId" = a.id) as links,
+    (select json_agg(aa."albumId") from album_asset aa where aa."assetId" = a.id) as albums
+  from asset a left join asset_exif e on e."assetId" = a.id
+  where a."libraryId" is null and a."originalPath" like '%/upload/upload/%'
+  order by a."createdAt", a."originalFileName"`;
+
+// what was written to disk for each uploaded asset: size and the modification time gallery sets.
+async function uploadFiles() {
+  const rows = await sql`select "originalPath" as path from asset where "originalPath" like '%/upload/upload/%' order by "createdAt", "originalFileName"`;
+  const sidecars = await sql`select f.path from asset_file f join asset a on a.id = f."assetId" where f.type = 'sidecar' and a."originalPath" like '%/upload/upload/%' order by a."createdAt"`;
+  return [...rows, ...sidecars].map(({ path }: { path: string }) => {
+    try {
+      const stat = statSync(path);
+      return { size: stat.size, mtime: stat.mtime.getTime() };
+    } catch {
+      return "missing";
+    }
+  });
+}
+
+flow("asset uploads", async ({ login, client, db, run, expect, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user);
+  const jpg = sample(samples.jpg);
+  const mov = sample(samples.mov);
+  const file = (name = "photo.jpg", data: Uint8Array = jpg, field = "assetData"): Part => ({ name: field, filename: name, type: "image/jpeg", data });
+
+  await client().post("/assets", multipart([...dates(), file()]), FORM);
+  await admin.get("/server/media-types");
+  await client().get("/server/media-types");
+
+  // what reaches the pipes when the body is not multipart.
+  await admin.post("/assets", {});
+  await admin.post("/assets", { fileCreatedAt: "2024-01-01T00:00:00.000Z", fileModifiedAt: "2024-01-01T00:00:00.000Z" });
+  await admin.post("/assets", "{bad", { "content-type": "application/json" });
+  await admin.post("/assets", "fileCreatedAt=x", { "content-type": "application/x-www-form-urlencoded" });
+  await admin.call("POST", "/assets");
+  await admin.post("/assets", "plain", { "content-type": "text/plain" });
+
+  // multer and busboy.
+  await admin.post("/assets", multipart(dates()), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "sidecarData", filename: "a.xmp", data: "<x/>" }]), FORM);
+  await admin.post("/assets", multipart([...dates(), file("notes.txt")]), FORM);
+  await admin.post("/assets", multipart([...dates(), file("photo.jpg", jpg, "photo")]), FORM);
+  await admin.post("/assets", multipart([...dates(), file(), file("again.jpg")]), FORM);
+  await admin.post("/assets", multipart([...dates(), file("empty.jpg", new Uint8Array())]), FORM);
+  await admin.post("/assets", multipart([...dates(), file()]), { "content-type": "multipart/form-data" });
+  await admin.post("/assets", multipart([...dates(), file()]), { "content-type": "multipart/mixed; boundary=imoraParityBoundary" });
+  await admin.post("/assets", multipart([...dates(), file()]), { "content-type": "multipart/form-data;" });
+  await admin.post("/assets", multipart([...dates(), file()], "imoraParityBoundary", false), FORM);
+  await admin.post("/assets", multipart([{ header: "Broken header\r\n", data: "x" }]), FORM);
+  await admin.post("/assets", multipart([{ header: "Content-Disposition: form-data\r\n", data: "x" }, ...dates(), file()]), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "x", data: "a".repeat(1024 * 1024 + 1) }, file()]), FORM);
+  await admin.post("/assets", multipart([...dates(), { filename: "noname.jpg", data: jpg }]), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "assetData", filename: "", data: jpg }]), FORM);
+
+  // the body pipe, after multer stored the file.
+  await admin.post("/assets", multipart([file()]), FORM);
+  await admin.post("/assets", multipart([...dates("2024-13-01", "yesterday"), file()]), FORM);
+  for (const [name, value] of [
+    ["duration", "-1"], ["duration", "1.5"], ["duration", "abc"], ["isFavorite", "yes"], ["visibility", "gone"],
+    ["livePhotoVideoId", "x"], ["metadata", "not json"], ["metadata", '[{"key":1,"value":[]}]'], ["metadata", '{"key":"a"}'],
+  ]) {
+    await admin.post("/assets", multipart([...dates(), { name, data: value }, file()]), FORM);
+  }
+  await admin.post("/assets", multipart([...dates(), { name: "filename", data: "a.jpg" }, { name: "filename", data: "b.jpg" }, file()]), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "filename", data: "renamed.txt" }, file()]), FORM);
+
+  // successful uploads.
+  const created = await admin.post("/assets", multipart([
+    ...dates("2024-05-01T12:00:00+02:00", "2024-05-02T08:15:30.123Z"),
+    { name: "isFavorite", data: "true" },
+    { name: "visibility", data: "archive" },
+    { name: "duration", data: "0" },
+    { name: "metadata", data: JSON.stringify([{ key: "mobile-app", value: { iCloudId: "abc" } }]) },
+    file("ignored.jpg"),
+    { name: "sidecarData", filename: "photo.xmp", type: "application/xml", data: "<x:xmpmeta xmlns:x='adobe:ns:meta/'/>" },
+  ]), FORM);
+  expect("the upload is created", created.status === 201, created.data);
+  await admin.post("/assets", multipart([...dates(), { name: "filename", data: "Holiday.JPG" }, file("second name.jpg", sample(samples.jpgB))]), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "filename", data: "sidecar.JPG" }, file("x.jpg", mov.slice(20000, 30000)), { name: "sidecarData", filename: "x.xmp", data: "<x/>" }]), FORM);
+  await admin.post("/assets", multipart([...dates(), file("second name.jpg")]), FORM);
+  await admin.swap().post("/assets", multipart([...dates(), file("third.jpg")]), FORM);
+  await user.post("/assets", multipart([...dates(), file("café über.jpg")]), FORM);
+  await user.post("/assets", multipart([...dates(), { header: `Content-Disposition: form-data; name="assetData"; filename*=UTF-8''%E6%97%A5%E6%9C%AC.jpg\r\n`, data: sample(samples.jpgB) }]), FORM);
+
+  // duplicates, by header before the body is read, then by checksum.
+  await admin.post("/assets", new TextEncoder().encode("garbage"), { ...FORM, "x-immich-checksum": sha1(jpg) });
+  await admin.post("/assets", new TextEncoder().encode("garbage"), { ...FORM, "x-immich-checksum": sha1(jpg, "base64") });
+  await admin.post("/assets", multipart([...dates(), file()]), { ...FORM, "x-immich-checksum": "0000" });
+  await user.post("/assets", multipart([...dates(), file("again.jpg")]), { ...FORM, "x-immich-checksum": sha1(jpg).toUpperCase() });
+
+  // live photos.
+  const video = await admin.post("/assets", multipart([...dates(), { name: "assetData", filename: "motion.mov", type: "video/quicktime", data: mov }, { name: "duration", data: "1500" }]), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "livePhotoVideoId", data: "11111111-1111-4111-8111-111111111111" }, file("still.jpg", sample(samples.jpgB))]), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "livePhotoVideoId", data: created.data.id }, file("still.jpg", sample(samples.jpgB))]), FORM);
+  await user.post("/assets", multipart([...dates(), { name: "livePhotoVideoId", data: video.data.id }, file("still.jpg", mov.slice(0, 5000))]), FORM);
+  await admin.post("/assets", multipart([...dates(), { name: "livePhotoVideoId", data: video.data.id }, file("still.jpg", sample(samples.jpgB))]), FORM);
+  await admin.get(`/assets/${video.data.id}`);
+
+  // quota.
+  await admin.put(`/admin/users/${ids.fresh}`, { quotaSizeInBytes: 1000 });
+  const fresh = await login(users.fresh);
+  await fresh.post("/assets", multipart([...dates(), file("big.jpg")]), FORM);
+
+  // shared links.
+  const withUpload = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, allowUpload: true });
+  const withoutUpload = await admin.post("/shared-links", { type: "ALBUM", albumId: ids.fixtureAlbum, allowUpload: false });
+  const individual = await admin.post("/shared-links", { type: "INDIVIDUAL", assetIds: [created.data.id], allowUpload: true });
+  const visitor = client();
+  await visitor.post(`/assets?key=${withoutUpload.data.key}`, multipart([...dates(), file("visitor.jpg", mov.slice(100, 9000))]), FORM);
+  await visitor.post(`/assets?key=${withoutUpload.data.key}`, multipart(dates()), FORM);
+  await visitor.post(`/assets?key=${withUpload.data.key}`, multipart([...dates(), file("visitor.jpg", mov.slice(100, 9000))]), FORM);
+  await visitor.post(`/assets?key=${individual.data.key}`, multipart([...dates(), file("visitor.jpg", mov.slice(9000, 20000))]), FORM);
+  await visitor.post(`/assets?key=${individual.data.key}`, multipart([...dates(), file("visitor.jpg", mov.slice(100, 9000))]), FORM);
+  await visitor.post(`/assets/bulk-upload-check?key=${withUpload.data.key}`, { assets: [] });
+
+  // bulk upload checks.
+  await admin.delete("/assets", { ids: [created.data.id] });
+  const check = [
+    { id: "hex", checksum: sha1(jpg) },
+    { id: "base64", checksum: sha1(jpg, "base64") },
+    { id: "trashed", checksum: sha1(jpg) },
+    { id: "unknown", checksum: "ff".repeat(20) },
+    { id: "odd", checksum: "abc" },
+    { id: "bad", checksum: "zz" },
+  ];
+  await admin.post("/assets/bulk-upload-check", { assets: check });
+  await user.post("/assets/bulk-upload-check", { assets: check });
+  await admin.post("/assets/bulk-upload-check", { assets: [] });
+  await admin.post("/assets/bulk-upload-check", {});
+  await admin.post("/assets/bulk-upload-check", { assets: [{ id: 1 }, "x"] });
+  await client().post("/assets/bulk-upload-check", { assets: [] });
+
+  await db("uploaded assets", uploadRows());
+  await db("usage", sql`select email, "quotaUsageInBytes" from "user" order by email`);
+  run.record("files", await uploadFiles());
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+});
+
+flow("profile images", async ({ login, client, db, run, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user);
+  const png = sample(samples.png);
+  const jpg = sample(samples.jpg);
+
+  await client().post("/users/profile-image", multipart([{ name: "file", filename: "me.jpg", data: jpg }]), FORM);
+  await user.post("/users/profile-image", multipart([{ name: "file", filename: "me.txt", data: jpg }]), FORM);
+  await user.post("/users/profile-image", multipart([{ name: "avatar", filename: "me.jpg", data: jpg }]), FORM);
+  await user.post("/users/profile-image", multipart([]), FORM);
+  await user.post("/users/profile-image", {});
+  await user.post("/users/profile-image", multipart([{ name: "file", filename: "broken.jpg", data: new TextEncoder().encode("not an image") }]), FORM);
+  await user.delete("/users/profile-image");
+
+  const first = await user.post("/users/profile-image", multipart([{ name: "file", filename: "me.jpg", data: jpg }]), FORM);
+  run.record("first path", String(first.data.profileImagePath).replace(/\/[^/]+$/, "/<file>"));
+  await user.swap().post("/users/profile-image", multipart([{ name: "file", filename: "me.PNG", data: png }]), FORM);
+  await user.get(`/users/${ids.user}/profile-image`);
+  await admin.get(`/users/${ids.user}/profile-image`);
+  await user.get("/users/me");
+  await db("profile", sql`select email, regexp_replace("profileImagePath", '[0-9a-f-]{36}', 'x', 'g') as path, "profileChangedAt" > now() - interval '1 minute' as changed from "user" order by email`);
+  await user.delete("/users/profile-image");
+  await user.delete("/users/profile-image");
+  await user.get(`/users/${ids.user}/profile-image`);
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+});
+
 // runner.
 
 async function runFlow(flow: Flow, self: Who, other: Who) {
@@ -2748,6 +3006,7 @@ for (const flow of flows) {
     for (const entry of a.entries) {
       const value = entry.value as { status?: number; body?: { message?: string }; frames?: unknown[] };
       if (value?.frames) console.log(`      ${entry.label} ${JSON.stringify(value).slice(0, 260)}`);
+      else if (value?.status === undefined) console.log(`      ${entry.label} ${JSON.stringify(value).slice(0, 1200)}`);
       else console.log(`      ${entry.label} ${value?.status ?? ""} ${value?.body?.message ?? ""}`);
     }
   }
