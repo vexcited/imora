@@ -177,6 +177,13 @@ Bun.serve({
       case "/end-session":
         return new Response("logged out");
 
+      // test helper: the mails the smtp sink received, `?clear` empties the list.
+      case "/smtp/messages": {
+        const list = mails.map(({ from, to, data }) => ({ from, to, headers: headersOf(data), parts: partsOf(data) }));
+        if (url.searchParams.has("clear")) mails.length = 0;
+        return json(list);
+      }
+
       // test helper: returns a signed back-channel logout token.
       case "/logout-token": {
         const token = await sign({
@@ -193,4 +200,105 @@ Bun.serve({
   },
 });
 
-console.log(`mock oidc provider listening on ${issuer}`);
+// a smtp sink on the provider's port plus 26: it accepts any mail, `/smtp/messages` lists them.
+type Mail = { from: string; to: string[]; data: string };
+const mails: Mail[] = [];
+// rfc 2047 encoded words, decoded so different encodings of one subject compare equal.
+const words = (value?: string) =>
+  value
+    ?.replace(/\?=\s+=\?/g, "?==?")
+    .replace(/=\?([^?]+)\?([bq])\?([^?]*)\?=/gi, (_, charset, kind, text) =>
+      kind.toLowerCase() === "b"
+        ? Buffer.from(text, "base64").toString("utf8")
+        : decode(text.replace(/_/g, " "), "quoted-printable").toString("utf8"),
+    );
+const headersOf = (data: string) => {
+  const head = data.split(/\r?\n\r?\n/)[0].replace(/\r?\n[ \t]+/g, " ");
+  const pick = (name: string) => words(head.match(new RegExp(`^${name}: (.*)$`, "im"))?.[1]);
+  return { subject: pick("Subject"), from: pick("From"), to: pick("To"), replyTo: pick("Reply-To") ?? null };
+};
+// every mime part in order: containers by type, text decoded, images by size and content id.
+type Part = { type: string; body?: string; size?: number; cid?: string };
+const unfold = (head: string) => head.replace(/\r?\n[ \t]+/g, " ");
+const header = (head: string, name: string) => head.match(new RegExp(`^${name}:\\s*(.*)$`, "im"))?.[1]?.trim();
+const decode = (body: string, encoding = "") => {
+  if (/base64/i.test(encoding)) return Buffer.from(body.replace(/\s+/g, ""), "base64");
+  if (/quoted-printable/i.test(encoding)) {
+    const soft = body.replace(/=\r?\n/g, "");
+    const bytes: number[] = [];
+    for (let i = 0; i < soft.length; i++) {
+      if (soft[i] === "=" && /^[0-9A-F]{2}$/i.test(soft.slice(i + 1, i + 3))) {
+        bytes.push(parseInt(soft.slice(i + 1, i + 3), 16));
+        i += 2;
+      } else bytes.push(...Buffer.from(soft[i]));
+    }
+    return Buffer.from(bytes);
+  }
+  return Buffer.from(body);
+};
+const partsOf = (data: string, out: Part[] = []): Part[] => {
+  const split = data.search(/\r?\n\r?\n/);
+  const head = unfold(data.slice(0, split));
+  const body = data.slice(split).replace(/^\r?\n\r?\n/, "");
+  const type = (header(head, "Content-Type") ?? "text/plain").split(";")[0].trim().toLowerCase();
+  if (type.startsWith("multipart/")) {
+    out.push({ type });
+    const boundary = header(head, "Content-Type")?.match(/boundary="?([^";]+)"?/i)?.[1];
+    if (boundary) {
+      for (const chunk of body.split(`--${boundary}`).slice(1)) {
+        if (chunk.startsWith("--")) break;
+        partsOf(chunk.replace(/^\r?\n/, ""), out);
+      }
+    }
+  } else {
+    const bytes = decode(body.replace(/\r?\n$/, ""), header(head, "Content-Transfer-Encoding"));
+    if (type.startsWith("text/")) out.push({ type, body: bytes.toString("utf8").replace(/\r\n/g, "\n").replace(/\n$/, "") });
+    else out.push({ type, size: bytes.length, cid: header(head, "Content-ID") });
+  }
+  return out;
+};
+Bun.listen<{ buffer: string; mail?: Mail; data: boolean }>({
+  hostname: host,
+  port: port + 26,
+  socket: {
+    open(socket) {
+      socket.data = { buffer: "", data: false };
+      socket.write("220 mock smtp\r\n");
+    },
+    data(socket, chunk) {
+      socket.data.buffer += new TextDecoder().decode(chunk);
+      let index;
+      while ((index = socket.data.buffer.indexOf("\r\n")) >= 0) {
+        const line = socket.data.buffer.slice(0, index);
+        socket.data.buffer = socket.data.buffer.slice(index + 2);
+        if (socket.data.data) {
+          if (line === ".") {
+            socket.data.data = false;
+            mails.push(socket.data.mail!);
+            socket.write("250 queued\r\n");
+          } else socket.data.mail!.data += `${line.startsWith("..") ? line.slice(1) : line}\n`;
+          continue;
+        }
+        const command = line.slice(0, 4).toUpperCase();
+        if (command === "EHLO") socket.write("250-mock\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n");
+        else if (command === "HELO") socket.write("250 mock\r\n");
+        else if (command === "AUTH") socket.write("235 ok\r\n");
+        else if (command === "MAIL") {
+          socket.data.mail = { from: line.match(/<(.*)>/)?.[1] ?? "", to: [], data: "" };
+          socket.write("250 ok\r\n");
+        } else if (command === "RCPT") {
+          socket.data.mail?.to.push(line.match(/<(.*)>/)?.[1] ?? "");
+          socket.write("250 ok\r\n");
+        } else if (command === "DATA") {
+          socket.data.data = true;
+          socket.write("354 go on\r\n");
+        } else if (command === "QUIT") {
+          socket.write("221 bye\r\n");
+          socket.end();
+        } else socket.write("250 ok\r\n");
+      }
+    },
+  },
+});
+
+console.log(`mock oidc provider listening on ${issuer}, smtp on ${host}:${port + 26}`);

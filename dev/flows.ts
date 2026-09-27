@@ -2182,6 +2182,87 @@ const memoryRows = () =>
 const memoryIds = async (where = sql`true`) =>
   (await sql`select id from memory where ${where} order by "memoryAt", id`).map((row: { id: string }) => row.id);
 
+flow("notifications", async ({ login, client, ids, db, config, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const notificationRows = () =>
+    sql`select u.email, n.title, n.level, n.type, n.description, n.data, n."readAt" is not null as read, n."deletedAt" is not null as deleted
+      from notification n join "user" u on u.id = n."userId" where n.title like 'flow %' order by n.title`;
+
+  await admin.post("/admin/notifications", { userId: ids.admin, title: "flow a", description: "World", data: { albumId: "x", n: 1 } });
+  await other.post("/admin/notifications", { userId: ids.user, title: "flow b", level: "warning", type: "SystemMessage", readAt: null });
+  await admin.post("/admin/notifications", { userId: ids.admin, title: "flow c", description: null, level: "error" });
+  await user.post("/admin/notifications", { userId: ids.user, title: "flow not admin" });
+  await admin.post("/admin/notifications", { level: "x", type: "y", title: 1, description: 2, data: [], readAt: "z", userId: "u" });
+  await other.post("/admin/notifications", {});
+  const { data: reader } = await admin.post("/api-keys", { name: "reader", permissions: ["notification.read"] });
+  await client("other").apiKey(reader.secret).post("/admin/notifications", { userId: ids.admin, title: "flow key" });
+  await client("other").apiKey(reader.secret).get("/notifications?unread=true");
+  await db("created", notificationRows());
+
+  await admin.get("/notifications");
+  for (const query of ["?unread=true", "?unread=false", "?level=error", "?type=Custom", "?level=info&type=Custom&unread=true", "?unread=maybe&level=x&id=y", "?type=AlbumInvite"]) {
+    await other.get(`/notifications${query}`);
+  }
+  await user.get("/notifications");
+  const [a, c] = (await sql`select id from notification where title in ('flow a', 'flow c') order by title`).map((row: { id: string }) => row.id);
+
+  await admin.get(`/notifications/${a}`);
+  await user.get(`/notifications/${a}`);
+  await other.get("/notifications/x");
+  await admin.put(`/notifications/${a}`, { readAt: "2026-01-02T03:04:05.678Z" });
+  await other.put(`/notifications/${a}`, { readAt: null });
+  await admin.put(`/notifications/${a}`, {});
+  await admin.put(`/notifications/${a}`, { readAt: "yesterday" });
+  await user.put(`/notifications/${a}`, { readAt: null });
+  await other.put("/notifications", { ids: [a, c], readAt: "2026-01-02T03:04:05+02:00" });
+  await admin.put("/notifications", { ids: [] });
+  await admin.put("/notifications", { ids: ["x", 1], readAt: 5 });
+  await admin.put("/notifications", { ids: [a] });
+  await user.put("/notifications", { ids: [a], readAt: null });
+  await db("updated", notificationRows());
+  await admin.get("/notifications?unread=true");
+
+  await other.delete(`/notifications/${c}`);
+  await admin.get(`/notifications/${c}`);
+  await other.put(`/notifications/${c}`, { readAt: null });
+  await user.delete(`/notifications/${a}`);
+  await admin.delete("/notifications", { ids: [] });
+  await admin.delete("/notifications", { ids: ["x"] });
+  await user.delete("/notifications", { ids: [a] });
+  await other.delete("/notifications", { ids: [a] });
+  await admin.get("/notifications");
+  await db("deleted", notificationRows());
+
+  // the email templates, with samples, custom templates and the stored ones.
+  const custom = `Hi {displayName} & {recipientName} <b>{albumName}</b> from {senderName} at {baseUrl}/{albumId}, {unknown} {{password}} {username}\nsecond {line}${"é".repeat(90)}`;
+  for (const name of ["welcome", "album-invite", "album-update", "test", "nope"]) {
+    await admin.post(`/admin/notifications/templates/${name}`, { template: "" });
+    await other.post(`/admin/notifications/templates/${name}`, { template: custom });
+  }
+  await config((c) => {
+    c.server.externalDomain = "https://photos.example.com";
+    c.templates.email.welcomeTemplate = "Welcome {displayName}, sign in as {username} with {password}.";
+    c.templates.email.albumInviteTemplate = "{senderName} invited {recipientName} to {albumName}";
+  });
+  for (const name of ["welcome", "album-invite", "album-update"]) await admin.post(`/admin/notifications/templates/${name}`, { template: "" });
+  await admin.post("/admin/notifications/templates/welcome", {});
+  await other.post("/admin/notifications/templates/welcome", { template: 1 });
+  await user.post("/admin/notifications/templates/welcome", { template: "" });
+
+  // test emails: a refused connection, then the mock provider's smtp sink.
+  await fetch(`${oidc}/smtp/messages?clear`);
+  const smtp = { enabled: true, from: "Imora Flow <noreply@imora.local>", replyTo: "replies@imora.local", transport: { host: "127.0.0.1", port: 1, username: "", password: "", ignoreCert: false, secure: false } };
+  await admin.post("/admin/notifications/test-email", smtp);
+  await other.post("/admin/notifications/test-email", { ...smtp, transport: { ...smtp.transport, port: 10025 } });
+  await admin.post("/admin/notifications/test-email", { ...smtp, transport: { ...smtp.transport, port: 10025, username: "user", password: "secret" } });
+  await admin.post("/admin/notifications/test-email", {});
+  await other.post("/admin/notifications/test-email", { ...smtp, from: 1, transport: { host: 2 } });
+  await user.post("/admin/notifications/test-email", smtp);
+  run.record("mails", await (await fetch(`${oidc}/smtp/messages?clear`)).json());
+});
+
 flow("memories read", async ({ login, ids, client, config }) => {
   const admin = await login(users.admin);
   const other = admin.swap();

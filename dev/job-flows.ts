@@ -999,6 +999,57 @@ const jobFlows: JobFlow[] = [
     minPsnr: 40,
   },
   {
+    // the album invite, album update and welcome jobs, through to the mails the smtp sink receives.
+    name: "notify",
+    queues: ["notifications"],
+    prepare: async () => {
+      const [admin] = await sql`select id from "user" where email = 'admin@imora.local'`;
+      const [user] = await sql`select id from "user" where email = 'user@imora.local'`;
+      const [cover] = await sql`select id from asset where id in ${sql(sampleIds)} and type = 'IMAGE' order by id limit 1`;
+      const album = crypto.randomUUID();
+      await sql`insert into album (id, "albumName", "albumThumbnailAssetId") values (${album}, ${"Trip & <Friends> é"}, ${cover.id})`;
+      await sql`insert into album_user ("albumId", "userId", role) values (${album}, ${admin.id}, 'owner'), (${album}, ${user.id}, 'editor')`;
+      // the admin turned emails off, the user keeps gallery's defaults.
+      await sql`delete from user_metadata where key = 'preferences'`;
+      await sql`insert into user_metadata ("userId", key, value) values (${admin.id}, 'preferences', ${{ emailNotifications: { enabled: false } }})`;
+      notifyCase = { album, admin: admin.id, user: user.id };
+      await fetch(`${sink}?clear`);
+      await withConfig((config) => {
+        config.server.externalDomain = "https://photos.example.com";
+        config.notifications.smtp = {
+          enabled: true,
+          from: "Gallery Flow <noreply@imora.local>",
+          replyTo: "",
+          transport: { host: "127.0.0.1", port: 10025, username: "", password: "", ignoreCert: false, secure: false },
+        };
+        config.templates.email.albumUpdateTemplate = "New in {albumName} for {recipientName}: {baseUrl}/albums/{albumId} {missing}";
+      });
+    },
+    jobs: () => [
+      { name: "NotifyAlbumInvite", data: { id: notifyCase.album, recipientId: notifyCase.user, senderName: "Admin & Co" } },
+      { name: "NotifyAlbumInvite", data: { id: notifyCase.album, recipientId: notifyCase.admin, senderName: "User" } },
+      { name: "NotifyAlbumInvite", data: { id: crypto.randomUUID(), recipientId: notifyCase.user, senderName: "Nobody" } },
+      { name: "NotifyAlbumUpdate", data: { id: notifyCase.album, recipientId: notifyCase.user } },
+      { name: "NotifyUserSignup", data: { id: notifyCase.user, password: "Secret1 <&>" } },
+      { name: "NotifyUserSignup", data: { id: notifyCase.admin } },
+    ],
+    capture: async () => {
+      const rows = await sql`select u.email, n.type, n.level, n.title, n.description, n.data from notification n
+        join "user" u on u.id = n."userId" where n.data::text like ${"%" + notifyCase.album + "%"} order by n.type, u.email`;
+      const mails = (await (await fetch(`${sink}?clear`)).json()) as any[];
+      const album = notifyCase.album;
+      const text = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(album, "<album>"));
+      return {
+        rows: {
+          notification: text(rows),
+          mails: text(mails).sort((a: any, b: any) => `${a.headers.subject}${a.to}`.localeCompare(`${b.headers.subject}${b.to}`)),
+        },
+        files: [],
+      };
+    },
+    cleanup: restoreConfig,
+  },
+  {
     // the nightly trash sweep and an emptied trash: rows, stacks, live photo motions, usage and files.
     name: "trash",
     queues: ["backgroundTask"],
@@ -1047,6 +1098,9 @@ const jobFlows: JobFlow[] = [
   },
 ];
 
+// what the notify flow set up, read back by its capture.
+let notifyCase: any = {};
+const sink = "http://127.0.0.1:9999/smtp/messages";
 // what the trash flow set up, read back by its capture.
 let trashCase: any = {};
 
