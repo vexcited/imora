@@ -12,7 +12,7 @@ mod files;
 mod follow_up;
 pub mod handlers;
 mod identity;
-mod metadata;
+pub(crate) mod metadata;
 mod migration;
 mod ocr;
 mod pets;

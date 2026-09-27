@@ -3,7 +3,7 @@ use axum::{
     extract::{OriginalUri, RawQuery, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::{get, post},
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -21,7 +21,8 @@ use crate::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/", put(update_all).patch(update_all).delete(delete_all))
+        .route("/", post(upload).put(update_all).patch(update_all).delete(delete_all))
+        .route("/bulk-upload-check", post(bulk_upload_check))
         .route("/statistics", get(statistics))
         .route("/{id}", get(get_one).put(update).patch(update))
         .route("/{id}/ocr", get(ocr))
@@ -372,4 +373,72 @@ async fn statistics(
     Query(query): Query<crate::admin_users::AssetStats>,
 ) -> ApiResult<Json<serde_json::Value>> {
     Ok(Json(crate::admin_users::own_statistics(&mut state.db(), &auth, query).await?))
+}
+
+/// `uploadAsset`: the guard, `AssetUploadInterceptor`, multer, then the file and body pipes.
+async fn upload(State(state): State<AppState>, request: Request) -> ApiResult<Response> {
+    use axum::extract::FromRequestParts;
+
+    use crate::upload::{self, ASSET_DATA, SIDECAR_DATA, multer};
+
+    let (mut parts, body) = request.into_parts();
+    let multipart = multer::is_multipart(&parts.headers);
+    let mut body = Some(body);
+    // express' body parsers run before nest's guard.
+    let parsed = if multipart { None } else { crate::http::body::read(&parts.headers, body.take().unwrap()).await? };
+
+    let auth = Auth::<Shared<perm::AssetUpload>>::from_request_parts(&mut parts, &state).await?;
+
+    let checksum = parts.headers.get("x-immich-checksum").and_then(|v| v.to_str().ok());
+    if let Some(duplicate) = upload::duplicate_by_header(&state, &auth, checksum).await? {
+        return Ok((StatusCode::OK, Json(duplicate)).into_response());
+    }
+
+    let form = match body.take().filter(|_| multipart) {
+        Some(body) => {
+            let mut storage = upload::AssetStorage { state: &state, auth: &auth };
+            multer::parse(&parts.headers, body, &[(ASSET_DATA, 1), (SIDECAR_DATA, 1)], &mut storage).await?
+        }
+        None => None,
+    };
+    let (files, fields) = match form {
+        Some(form) => (Some(form.files), Some(Value::Object(form.body))),
+        None => (None, parsed),
+    };
+    let discard = |files: &Option<multer::Files>| {
+        for file in files.iter().flat_map(|f| f.values()).flatten() {
+            let _ = std::fs::remove_file(&file.path);
+        }
+    };
+
+    let dto = match crate::http::validate::parse::<upload::AssetMediaCreate>(fields.as_ref()) {
+        Ok(dto) => dto,
+        Err(error) => {
+            discard(&files);
+            return Err(error);
+        }
+    };
+    let Some(file) = files.as_ref().and_then(|files| files.get(ASSET_DATA)).and_then(|list| list.first()) else {
+        let empty = files.as_ref().is_none_or(|files| files.is_empty());
+        discard(&files);
+        return Err(ApiError::bad_request(if empty {
+            "File is required"
+        } else {
+            "Field(s) assetData should not be empty"
+        }));
+    };
+    let sidecar = files.as_ref().and_then(|files| files.get(SIDECAR_DATA)).and_then(|list| list.first());
+
+    let (created, response) = upload::upload_asset(&state, &auth, dto, upload::Uploaded { file, sidecar }).await?;
+    let status = if created { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(response)).into_response())
+}
+
+/// `checkBulkUpload`.
+async fn bulk_upload_check(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetUpload>,
+    Body(dto): Body<crate::upload::BulkUploadCheck>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::upload::bulk_upload_check(&state, &auth, dto).await?))
 }

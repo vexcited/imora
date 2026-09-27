@@ -862,7 +862,7 @@ async fn apply_tag_list(state: &AppState, id: &str, owner: &str) -> anyhow::Resu
 }
 
 /// the `AssetHide` listeners: the owner's clients drop the asset and shared spaces purge it.
-async fn asset_hidden(state: &AppState, asset: &str, owner: &str) -> anyhow::Result<()> {
+pub(crate) async fn asset_hidden(state: &AppState, asset: &str, owner: &str) -> anyhow::Result<()> {
     for statement in [
         r#"insert into "shared_space_asset_audit" ("spaceId", "assetId") select "shared_space_asset"."spaceId", "shared_space_asset"."assetId" from "shared_space_asset" where "shared_space_asset"."assetId" in ($1::uuid)"#,
         r#"insert into "shared_space_album_asset_audit" ("albumId", "assetId") select "album_asset"."albumId", "album_asset"."assetId" from "album_asset" where "album_asset"."assetId" in ($1::uuid) and "album_asset"."albumId" in (select "shared_space_album"."albumId" from "shared_space_album")"#,
@@ -875,7 +875,7 @@ async fn asset_hidden(state: &AppState, asset: &str, owner: &str) -> anyhow::Res
     Ok(())
 }
 
-async fn set_visibility_hidden(state: &AppState, id: &str) -> anyhow::Result<()> {
+pub(crate) async fn set_visibility_hidden(state: &AppState, id: &str) -> anyhow::Result<()> {
     db::execute(
         state,
         r#"update "asset" set "id" = $1::uuid, "visibility" = 'hidden' where "id" = $2::uuid"#,

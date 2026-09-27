@@ -133,6 +133,9 @@ pub mod perm {
       ApiKeyRotate => Some("apiKey.rotate");
       UserRead => Some("user.read");
       UserProfileImageRead => Some("userProfileImage.read");
+      UserProfileImageUpdate => Some("userProfileImage.update");
+      UserProfileImageDelete => Some("userProfileImage.delete");
+      AssetUpload => Some("asset.upload");
       ServerAbout => Some("server.about");
       ServerStorage => Some("server.storage");
       ServerStatistics => Some("server.statistics"), admin = true;

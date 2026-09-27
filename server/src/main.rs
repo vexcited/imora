@@ -29,6 +29,7 @@ mod state;
 mod storage_migration;
 mod system_config;
 mod timeline;
+mod upload;
 mod users;
 mod web;
 

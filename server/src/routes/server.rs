@@ -69,6 +69,7 @@ pub fn router() -> Router<AppState> {
         .route("/features", get(features))
         .route("/config", get(config))
         .route("/about", get(about))
+        .route("/media-types", get(media_types))
         .route("/statistics", get(statistics))
         .route("/storage", get(storage))
 }
@@ -213,4 +214,13 @@ async fn about(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> Api
     });
     about.as_object_mut().expect("object").extend(metadata);
     ok(about)
+}
+
+/// `getSupportedMediaTypes`.
+async fn media_types() -> Json<Value> {
+    Json(json!({
+        "video": crate::media::VIDEO_EXTENSIONS,
+        "image": crate::media::IMAGE_EXTENSIONS,
+        "sidecar": crate::media::SIDECAR_EXTENSIONS,
+    }))
 }

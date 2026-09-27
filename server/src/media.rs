@@ -103,7 +103,7 @@ pub fn extension(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rfind('.') {
         Some(0) | None => {
-            if name.is_empty() && path.starts_with('.') && !path[1..].contains('.') {
+            if path.starts_with('.') && !path[1..].contains('.') {
                 path
             } else {
                 ""
@@ -136,6 +136,48 @@ const HEIF_IMAGES: &[&str] = &[".avif", ".heic", ".heif", ".hif"];
 
 fn has_extension(path: &str, list: &[&str]) -> bool {
     list.contains(&extension(path).to_lowercase().as_str())
+}
+
+/// `Object.keys(mimeTypes.image)`, in gallery's order.
+pub const IMAGE_EXTENSIONS: &[&str] = &[
+    ".avif", ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".webp", ".3fr", ".ari", ".arw", ".cap", ".cin", ".cr2", ".cr3",
+    ".crw", ".dcr", ".dng", ".erf", ".fff", ".iiq", ".k25", ".kdc", ".mrw", ".nef", ".nrw", ".orf", ".ori", ".pef",
+    ".psd", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srf", ".srw", ".x3f", ".heic", ".heif", ".hif", ".insp", ".jp2",
+    ".jpe", ".jxl", ".mpo", ".svg", ".tif", ".tiff",
+];
+/// `Object.keys(mimeTypes.video)`.
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    ".3gp", ".3gpp", ".avi", ".flv", ".insv", ".m2t", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpe", ".mpeg", ".mpg",
+    ".mts", ".mxf", ".ts", ".vob", ".webm", ".wmv",
+];
+pub const SIDECAR_EXTENSIONS: &[&str] = &[".xmp"];
+const PROFILE_EXTENSIONS: &[&str] = &[".avif", ".jpeg", ".jpg", ".png", ".webp", ".dng", ".heic", ".heif", ".svg"];
+
+/// `mimeTypes.isAsset`.
+pub fn is_asset(path: &str) -> bool {
+    has_extension(path, IMAGE_EXTENSIONS) || has_extension(path, VIDEO_EXTENSIONS)
+}
+
+/// `mimeTypes.isSidecar`.
+pub fn is_sidecar(path: &str) -> bool {
+    has_extension(path, SIDECAR_EXTENSIONS)
+}
+
+/// `mimeTypes.isProfile`.
+pub fn is_profile(path: &str) -> bool {
+    has_extension(path, PROFILE_EXTENSIONS)
+}
+
+/// `mimeTypes.assetType`.
+pub fn asset_type(path: &str) -> &'static str {
+    let mime = lookup(path);
+    if mime.starts_with("image/") {
+        "IMAGE"
+    } else if mime == "application/mxf" || mime.starts_with("video/") {
+        "VIDEO"
+    } else {
+        "OTHER"
+    }
 }
 
 /// `mimeTypes.isVideo`.
