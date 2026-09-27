@@ -63,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
     let db = db::connect(&config.database_url).await?;
     let state = AppState::new(db, config.clone());
     jobs::worker::start(state.clone(), &jobs::handlers::HANDLERS);
+    jobs::nightly::start(state.clone());
 
     let mut app = Router::new().nest("/api", routes::api()).merge(routes::root());
     if let Some(root) = &config.web_root {

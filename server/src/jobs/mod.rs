@@ -14,6 +14,7 @@ pub mod handlers;
 mod identity;
 pub(crate) mod metadata;
 mod migration;
+pub mod nightly;
 mod ocr;
 mod pets;
 pub mod queues;
@@ -26,6 +27,7 @@ mod suggestions;
 mod tags;
 mod thumbnails;
 mod transcode;
+mod trash;
 pub mod worker;
 
 use std::{collections::HashMap, sync::Arc};

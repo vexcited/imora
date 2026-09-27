@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 use super::{
     classification, duplicates, faces, files, identity, metadata, migration, ocr, pets, recognition, sidecar,
-    smart_search, storage_template, suggestions, thumbnails, transcode, worker::Handler,
+    smart_search, storage_template, suggestions, thumbnails, transcode, trash, worker::Handler,
 };
 
 pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(|| {
@@ -61,5 +61,8 @@ pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(||
     handlers.insert("AssetEncodeVideoQueueAll", |state, data| Box::pin(transcode::queue_all(state, data)));
     handlers.insert("AssetEncodeVideo", |state, data| Box::pin(transcode::encode(state, data)));
     handlers.insert("FileDelete", |state, data| Box::pin(files::delete(state, data)));
+    handlers.insert("AssetEmptyTrash", |state, data| Box::pin(trash::empty(state, data)));
+    handlers.insert("AssetDeleteCheck", |state, data| Box::pin(trash::check(state, data)));
+    handlers.insert("AssetDelete", |state, data| Box::pin(trash::delete(state, data)));
     handlers
 });
