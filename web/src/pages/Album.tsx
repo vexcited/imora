@@ -1,6 +1,6 @@
 import { Title } from "@solidjs/meta";
 import { useNavigate, useParams } from "@solidjs/router";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import IconArrowLeft from "~icons/tabler/arrow-left";
 import IconSort from "~icons/tabler/arrows-sort";
 import IconDots from "~icons/tabler/dots";
@@ -11,6 +11,7 @@ import IconPhoto from "~icons/tabler/photo";
 import IconPhotoPlus from "~icons/tabler/photo-plus";
 import IconShare from "~icons/tabler/share";
 import IconTrash from "~icons/tabler/trash";
+import IconUpload from "~icons/tabler/upload";
 
 import ActivityPanel from "../albums/ActivityPanel";
 import AddPhotos from "../albums/AddPhotos";
@@ -25,6 +26,7 @@ import { downloadArchive, formatBytes } from "../sharing/api";
 import { getMe } from "../queries";
 import { createSelection } from "../timeline/selection";
 import Timeline from "../timeline/Timeline";
+import { albumUploaded, pickFiles, uploadFiles } from "../upload/uploads";
 import { createViewerRoute } from "../viewer/route";
 import Viewer from "../viewer/Viewer";
 
@@ -122,6 +124,19 @@ export default function Album() {
   const refresh = async () => {
     await load();
     setVersion((v) => v + 1);
+  };
+
+  // uploads dropped on this page, or picked from its menu, land in the album.
+  createEffect(
+    () => [albumUploaded(), params.id] as const,
+    ([batch, id]) => {
+      if (batch?.albumId === id) void untrack(refresh);
+    },
+  );
+  const upload = async () => {
+    closeMenu();
+    const files = await pickFiles();
+    if (files.length) await uploadFiles(files, { albumId: params.id });
   };
 
   const run = async (task: () => Promise<unknown>) => {
@@ -226,6 +241,12 @@ export default function Album() {
                 popover="auto"
                 class="surface w-64 border border-hairline p-2 text-ink shadow-xl shadow-black/10 dark:(border-hairline-dark text-snow shadow-black/60)"
               >
+                <Show when={canEdit()}>
+                  <button class="menu-item" onClick={() => void upload()}>
+                    <IconUpload class="size-4.5 muted" />
+                    Upload photos
+                  </button>
+                </Show>
                 <Show when={album().assetCount > 0}>
                   <button class="menu-item" onClick={() => (closeMenu(), download({ albumId: album().id }))}>
                     <IconDownload class="size-4.5 muted" />

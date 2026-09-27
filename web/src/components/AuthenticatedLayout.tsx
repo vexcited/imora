@@ -1,15 +1,19 @@
-import { useNavigate } from "@solidjs/router";
+import { useLocation, useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, Loading, onSettled, Show, type ParentProps } from "solid-js";
 import IconLink from "~icons/tabler/link";
 import IconLogout from "~icons/tabler/logout";
 import IconMenu from "~icons/tabler/menu-2";
 import IconSettings from "~icons/tabler/settings";
 import IconShield from "~icons/tabler/shield-lock";
+import IconUpload from "~icons/tabler/upload";
 
 import { auth, type User } from "../api";
 import { getMe } from "../queries";
 import { closeRealtime, openRealtime } from "../realtime";
 import SearchPalette, { SearchTrigger, usePaletteShortcut } from "../search/SearchPalette";
+import DropZone from "../upload/DropZone";
+import UploadPanel from "../upload/UploadPanel";
+import { cancelUploads, pickFiles, uploadFiles } from "../upload/uploads";
 import Avatar from "./Avatar";
 import Logo from "./Logo";
 import { RestartOverlay, VersionAnnouncement } from "./Realtime";
@@ -28,6 +32,7 @@ function AccountMenu(props: { user: User }) {
   const logout = async () => {
     setBusy(true);
     closeRealtime();
+    cancelUploads();
     try {
       const { redirectUri } = await auth.logout();
       // may point at the identity provider, so leave the app entirely.
@@ -122,6 +127,14 @@ function Header(props: { user: User; onMenu: () => void }) {
           <SearchTrigger onOpen={() => setSearching(true)} />
         </div>
         <SearchPalette open={searching()} onClose={() => setSearching(false)} />
+        <button
+          class="btn-quiet shrink-0 px-2.5 text-ink lg:px-3.5 dark:text-snow"
+          aria-label="Upload"
+          onClick={() => void pickFiles().then((files) => uploadFiles(files))}
+        >
+          <IconUpload class="size-5" />
+          <span class="hidden lg:inline">Upload</span>
+        </button>
         <AccountMenu user={props.user} />
       </div>
     </header>
@@ -140,6 +153,9 @@ function Realtime() {
 export default function AuthenticatedLayout(props: ParentProps) {
   const user = createMemo(() => getMe());
   const [menu, setMenu] = createSignal(false);
+  const location = useLocation();
+  // files dropped on an album page go into that album, like gallery.
+  const albumId = () => location.pathname.match(/^\/albums\/([0-9a-f-]{36})/)?.[1];
 
   return (
     <Loading fallback={<Spinner fullscreen />}>
@@ -151,6 +167,8 @@ export default function AuthenticatedLayout(props: ParentProps) {
             <RestartOverlay />
             <Header user={user()} onMenu={() => setMenu(true)} />
             <Sidebar user={user()} open={menu()} onClose={() => setMenu(false)} />
+            <DropZone target={() => ({ albumId: albumId() })} />
+            <UploadPanel />
             <div class="lg:pl-64">
               <main class="mx-auto max-w-6xl px-4 py-10 sm:px-8">{props.children}</main>
             </div>

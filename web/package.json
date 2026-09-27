@@ -9,6 +9,7 @@
     "format": "prettier --write src"
   },
   "dependencies": {
+    "@noble/hashes": "2",
     "@solidjs/meta": "1.0.0-next.2",
     "@solidjs/router": "2.0.0-next.30",
     "@solidjs/web": "2.0.0-rc.9",

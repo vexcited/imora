@@ -75,8 +75,14 @@ export function Thumbnail(props: {
   onOpen?: (asset: TimelineAsset) => void;
 }) {
   const [loaded, setLoaded] = createSignal(false);
+  // a fresh upload is listed before its thumbnail exists, so a missing one is asked for again.
+  const [attempt, setAttempt] = createSignal(0);
   const asset = () => props.tile.asset;
   const selected = () => props.selection?.isSelected(asset().id) ?? false;
+  const source = () => {
+    const url = thumbnailUrl(asset(), props.share);
+    return attempt() ? `${url}${url.includes("?") ? "&" : "?"}retry=${attempt()}` : url;
+  };
 
   return (
     <div
@@ -102,11 +108,14 @@ export function Thumbnail(props: {
           "size-full object-cover transition-[opacity,transform,border-radius] duration-200",
           { "opacity-0": !loaded(), "scale-[0.86] rounded-xl": selected() },
         ]}
-        src={thumbnailUrl(asset(), props.share)}
+        src={source()}
         alt=""
         decoding="async"
         draggable="false"
         onLoad={() => setLoaded(true)}
+        onError={() => {
+          if (attempt() < 5) setTimeout(() => setAttempt((n) => n + 1), 2000 * (attempt() + 1));
+        }}
       />
       <Show when={!asset().isImage && asset().duration !== null}>
         <span class="tile-badge right-1.5 top-1.5">

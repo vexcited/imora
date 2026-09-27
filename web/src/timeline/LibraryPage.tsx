@@ -25,6 +25,7 @@ type LibraryPageProps = {
   base: string;
   options: (userId: string) => TimelineOptions;
   heading?: (total: () => number | undefined) => JSX.Element;
+  empty?: JSX.Element;
   byAdded?: boolean;
   /** whether the page loses a photo after a viewer change, photos drops archived and trashed ones. */
   leaves?: (change: Change) => boolean;
@@ -81,6 +82,7 @@ export default function LibraryPage(props: LibraryPageProps) {
                 onOpen={viewer.open}
                 controller={viewer.bind}
                 heading={props.heading}
+                empty={props.empty}
                 options={props.options(user().id)}
               />
             </div>
