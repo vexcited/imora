@@ -1,65 +1,145 @@
 //! the `system-config` row stores only the values an admin changed, so we merge it
 //! on top of the defaults before reading anything out of it.
 
+pub mod admin;
+mod cron;
+pub mod zod;
+
+use std::sync::LazyLock;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{db::SystemMetadata, error::ApiResult};
+use crate::{db::SystemMetadata, error::ApiResult, lodash};
 
 pub const SYSTEM_CONFIG_KEY: &str = "system-config";
 
-fn defaults() -> Value {
-    json!({
-      "oauth": {
-        "enabled": false,
-        "autoLaunch": false,
-        "autoRegister": true,
-        "buttonText": "Login with OAuth",
-        "clientId": "",
-        "clientSecret": "",
-        "defaultStorageQuota": null,
-        "issuerUrl": "",
-        "accountManagementUrl": "",
-        "endSessionEndpoint": "",
-        "mobileOverrideEnabled": false,
-        "mobileRedirectUri": "",
-        "prompt": "",
-        "scope": "openid email profile",
-        "signingAlgorithm": "RS256",
-        "profileSigningAlgorithm": "none",
-        "storageLabelClaim": "preferred_username",
-        "storageQuotaClaim": "immich_quota",
-        "roleClaim": "immich_role",
-        "tokenEndpointAuthMethod": "client_secret_post",
-        "timeout": 30000,
-        "allowInsecureRequests": false
-      },
-      "passwordLogin": { "enabled": true },
-      "image": { "thumbnail": { "format": "webp", "size": 250, "quality": 80, "progressive": false } },
-      "server": { "externalDomain": "", "loginPageMessage": "", "publicUsers": true },
-      "trash": { "enabled": true, "days": 30 },
-      "user": { "deleteDelay": 7 },
-      "map": {
-        "enabled": true,
-        "lightStyle": "https://tiles.openfreemap.org/styles/positron",
-        "darkStyle": "https://tiles.openfreemap.org/styles/dark"
-      },
-      "reverseGeocoding": { "enabled": true },
-      "metadata": { "faces": { "import": false } },
-      "notifications": { "smtp": { "enabled": false } },
-      "ffmpeg": { "realtime": { "enabled": false } },
-      "machineLearning": {
-        "enabled": std::env::var("IMMICH_MACHINE_LEARNING_ENABLED").map_or(true, |v| v != "false"),
-        "urls": [std::env::var("IMMICH_MACHINE_LEARNING_URL")
-          .ok()
-          .filter(|url| !url.is_empty())
-          .unwrap_or_else(|| "http://immich-machine-learning:3003".into())],
-        "clip": { "enabled": true, "modelName": "ViT-B-32__openai", "maxDistance": 0 },
-        "duplicateDetection": { "enabled": true },
-        "facialRecognition": { "enabled": true, "maxDistance": 0.5, "minFaces": 3, "suggestions": { "enabled": true, "maxDistance": 0.7 } },
-        "ocr": { "enabled": true }
-      }
-    })
+/// gallery's admin config schema and defaults, dumped from its compiled dto by
+/// `dev/gallery-config-schema.mjs`.
+static GALLERY: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("system_config/gallery.json")).unwrap());
+
+pub fn schema() -> &'static Value {
+    &GALLERY["schema"]
+}
+
+/// gallery's `defaults`, whose machine learning switch and url come from the environment.
+pub fn defaults() -> Value {
+    let mut defaults = GALLERY["defaults"].clone();
+    defaults["machineLearning"]["enabled"] =
+        std::env::var("IMMICH_MACHINE_LEARNING_ENABLED").map_or(true, |v| v != "false").into();
+    defaults["machineLearning"]["urls"] = json!([std::env::var("IMMICH_MACHINE_LEARNING_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| "http://immich-machine-learning:3003".into())]);
+    defaults
+}
+
+/// `foldLegacyFaceSuggestionConfig`: the renamed `suggestionMaxDistance` becomes the `suggestions` block.
+fn fold_legacy_suggestions(partial: &Value) -> Value {
+    let legacy_path = "machineLearning.facialRecognition.suggestionMaxDistance";
+    let Some(legacy) = lodash::get(partial, legacy_path).cloned() else { return partial.clone() };
+    let mut folded = partial.clone();
+    if let Some(recognition) = folded["machineLearning"]["facialRecognition"].as_object_mut() {
+        recognition.remove("suggestionMaxDistance");
+        if recognition.is_empty() {
+            folded["machineLearning"].as_object_mut().map(|ml| ml.remove("facialRecognition"));
+        }
+    }
+    if lodash::get(&folded, "machineLearning.facialRecognition.suggestions").is_none() {
+        let legacy = legacy.as_f64().unwrap_or(0.0);
+        let max_distance = lodash::get(&folded, "machineLearning.facialRecognition.maxDistance")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.5);
+        let fallback =
+            GALLERY["defaults"]["machineLearning"]["facialRecognition"]["suggestions"]["maxDistance"].clone();
+        lodash::set(
+            &mut folded,
+            "machineLearning.facialRecognition.suggestions",
+            json!({ "enabled": legacy > max_distance, "maxDistance": if legacy >= 0.1 { zod::js_value(legacy) } else { fallback } }),
+        );
+    }
+    folded
+}
+
+/// `deriveSuggestionBand`: an unset suggestion band follows a raised recognition distance.
+fn derive_suggestion_band(partial: &Value, config: &mut Value) {
+    if lodash::get(partial, "machineLearning.facialRecognition.suggestions.maxDistance").is_some() {
+        return;
+    }
+    let recognition = &mut config["machineLearning"]["facialRecognition"];
+    let (Some(max_distance), Some(suggestion)) =
+        (recognition["maxDistance"].as_f64(), recognition["suggestions"]["maxDistance"].as_f64())
+    else {
+        return;
+    };
+    if suggestion > max_distance {
+        return;
+    }
+    let derived = (((max_distance + 0.2) * 100.0).round() / 100.0).min(2.0);
+    recognition["suggestions"]["maxDistance"] = zod::js_value(derived);
+    if derived <= max_distance {
+        recognition["suggestions"]["enabled"] = false.into();
+    }
+}
+
+/// `buildConfig`: the stored partial over the defaults, parsed by the schema, then normalized.
+pub fn build(partial: Option<&Value>) -> Value {
+    let partial = partial.map(fold_legacy_suggestions).unwrap_or_else(|| json!({}));
+    let mut raw = lodash::merge(&defaults(), &partial);
+
+    // retired yolo pet models become the current default.
+    if let Some(model) = raw["machineLearning"]["petDetection"]["modelName"].as_str()
+        && model.to_lowercase().starts_with("yolo")
+    {
+        raw["machineLearning"]["petDetection"]["modelName"] = "rfdetr-nano".into();
+    }
+
+    let mut parser = zod::Parser::default();
+    let parsed = parser.parse(schema(), Some(&raw), &[]);
+    let mut config = if parser.has_issues() {
+        tracing::error!("invalid system config: {:?}", parser.into_issues());
+        raw
+    } else {
+        parsed.unwrap_or(raw)
+    };
+    derive_suggestion_band(&partial, &mut config);
+
+    if let Some(domain) = config["server"]["externalDomain"].as_str().filter(|d| !d.is_empty())
+        && let Ok(url) = url::Url::parse(domain)
+    {
+        config["server"]["externalDomain"] = if !url.username().is_empty()
+            && url.password().is_some_and(|p| !p.is_empty())
+        {
+            let host = url.host_str().unwrap_or_default();
+            let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+            format!("{}//{}:{}@{host}{port}", url.scheme().to_owned() + ":", url.username(), url.password().unwrap())
+        } else {
+            url.origin().ascii_serialization()
+        }
+        .into();
+    }
+
+    for (accepted, target) in [("acceptedVideoCodecs", "targetVideoCodec"), ("acceptedAudioCodecs", "targetAudioCodec")]
+    {
+        let target = config["ffmpeg"][target].clone();
+        if let Some(list) = config["ffmpeg"][accepted].as_array_mut()
+            && !list.contains(&target)
+        {
+            list.push(target);
+        }
+    }
+    config
+}
+
+/// the stored partial of the `system-config` row.
+pub async fn stored(db: &mut toasty::Db) -> ApiResult<Option<Value>> {
+    Ok(SystemMetadata::filter_by_key(SYSTEM_CONFIG_KEY).first().exec(db).await?.map(|row| row.value))
+}
+
+/// `getConfig`, the whole config as gallery's admin settings read it.
+pub async fn load_value(db: &mut toasty::Db) -> ApiResult<Value> {
+    Ok(build(stored(db).await?.as_ref()))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -77,6 +157,7 @@ pub struct SystemConfig {
     pub notifications: NotificationsConfig,
     pub ffmpeg: FfmpegConfig,
     pub machine_learning: MachineLearningConfig,
+    pub memories: MemoriesConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -198,6 +279,16 @@ pub struct MachineLearningConfig {
     pub ocr: Toggle,
 }
 
+/// the memory type switches, `types` wins over the legacy `birthday` and `recentTrips`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoriesConfig {
+    pub birthday: Option<bool>,
+    pub recent_trips: Option<bool>,
+    #[serde(default)]
+    pub types: std::collections::HashMap<String, bool>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipConfig {
@@ -247,30 +338,13 @@ impl MachineLearningConfig {
     }
 }
 
-fn merge(base: &mut Value, overrides: Value) {
-    match (base, overrides) {
-        (Value::Object(base), Value::Object(overrides)) => {
-            for (key, value) in overrides {
-                merge(base.entry(key).or_insert(Value::Null), value);
-            }
-        }
-        (base, value) => *base = value,
-    }
-}
-
 impl SystemConfig {
     pub fn from_overrides(overrides: Option<Value>) -> Result<Self, serde_json::Error> {
-        let mut config = defaults();
-        if let Some(overrides) = overrides {
-            merge(&mut config, overrides);
-        }
-        serde_json::from_value(config)
+        serde_json::from_value(build(overrides.as_ref()))
     }
 
     pub async fn load(db: &mut toasty::Db) -> ApiResult<Self> {
-        let overrides = SystemMetadata::filter_by_key(SYSTEM_CONFIG_KEY).first().exec(db).await?.map(|row| row.value);
-
-        Ok(Self::from_overrides(overrides)?)
+        Ok(Self::from_overrides(stored(db).await?)?)
     }
 }
 

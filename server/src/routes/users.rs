@@ -6,12 +6,15 @@ use axum::{
 };
 
 use crate::{
+    admin_users::{self, UpdateMe},
     auth::{Auth, perm},
     db::User,
     dto::{UserAdminResponse, UserResponse},
     error::{ApiError, ApiResult, ok},
+    http::Body,
     http::Id,
     media::{SendFile, send_file},
+    preferences::{self, PreferencesUpdate},
     profile_image,
     state::AppState,
     system_config::SystemConfig,
@@ -19,7 +22,34 @@ use crate::{
 };
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/", get(search)).route("/me", get(me)).route("/{id}/profile-image", get(profile_image))
+    Router::new()
+        .route("/", get(search))
+        .route("/me", get(me).put(update_me).patch(update_me))
+        .route("/me/preferences", get(my_preferences).put(update_my_preferences).patch(update_my_preferences))
+        .route("/{id}/profile-image", get(profile_image))
+}
+
+async fn update_me(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserUpdate>,
+    Body(dto): Body<UpdateMe>,
+) -> ApiResult<Json<serde_json::Value>> {
+    ok(admin_users::update_me(&mut state.db(), &auth, dto).await?)
+}
+
+async fn my_preferences(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserPreferenceRead>,
+) -> ApiResult<Json<serde_json::Value>> {
+    ok(preferences::get(&mut state.db(), auth.user.id).await?)
+}
+
+async fn update_my_preferences(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserPreferenceUpdate>,
+    Body(dto): Body<PreferencesUpdate>,
+) -> ApiResult<Json<serde_json::Value>> {
+    ok(preferences::update(&mut state.db(), auth.user.id, dto).await?)
 }
 
 /// `searchUsers`: everyone when users are public or the caller is an admin, else only the caller.

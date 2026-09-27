@@ -63,6 +63,9 @@ pub struct NewUser {
     pub oauth_id: String,
     pub storage_label: Option<String>,
     pub quota_size_in_bytes: Option<i64>,
+    pub avatar_color: Option<String>,
+    pub pin_code: Option<String>,
+    pub should_change_password: Option<bool>,
 }
 
 pub async fn create(db: &mut toasty::Db, new: NewUser) -> ApiResult<User> {
@@ -74,12 +77,19 @@ pub async fn create(db: &mut toasty::Db, new: NewUser) -> ApiResult<User> {
         return Err(ApiError::bad_request("The first registered account must the administrator."));
     }
 
+    // an empty password is stored as sent, like gallery which only hashes a non empty one.
     let password = match new.password {
-        Some(password) => Some(crypto::hash_secret(&password).map_err(ApiError::internal)?),
-        None => None,
+        Some(password) if !password.is_empty() => Some(crypto::hash_secret(&password).map_err(ApiError::internal)?),
+        other => other,
     };
 
-    let storage_label = new.storage_label.map(|label| sanitize_storage_label(&label)).filter(|l| !l.is_empty());
+    // an empty label is stored as sent, only a non empty one is sanitized.
+    let storage_label =
+        new.storage_label.map(|label| if label.is_empty() { label } else { sanitize_storage_label(&label) });
+    let pin_code = match new.pin_code {
+        Some(pin) => Some(crypto::hash_secret(&pin).map_err(ApiError::internal)?),
+        None => None,
+    };
 
     let cluster_group = toasty::create!(ClusterGroup {}).exec(db).await?;
     let user = toasty::create!(User {
@@ -90,6 +100,9 @@ pub async fn create(db: &mut toasty::Db, new: NewUser) -> ApiResult<User> {
         oauth_id: new.oauth_id,
         storage_label,
         quota_size_in_bytes: new.quota_size_in_bytes,
+        avatar_color: new.avatar_color,
+        pin_code,
+        should_change_password: new.should_change_password.unwrap_or(true),
         cluster_group_id: cluster_group.id,
     })
     .exec(db)

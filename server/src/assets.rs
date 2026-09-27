@@ -719,11 +719,15 @@ pub async fn delete_all(state: &AppState, auth: &AuthContext, dto: BulkDelete) -
     .await?;
     // a forced delete also queues gallery's `AssetEmptyTrash`, imora runs no jobs, so the files stay until
     // gallery empties its trash.
+    if !force {
+        crate::socket::events::assets_trashed(state, auth.user.id, &dto.ids);
+    }
     Ok(())
 }
 
 /// `TrashService.restoreAssets`.
-pub async fn restore(db: &mut toasty::Db, auth: &AuthContext, ids: Vec<Uuid>) -> ApiResult<Value> {
+pub async fn restore(state: &AppState, auth: &AuthContext, ids: Vec<Uuid>) -> ApiResult<Value> {
+    let db = &mut state.db();
     if ids.is_empty() {
         return Ok(json!({ "count": 0 }));
     }
@@ -742,6 +746,7 @@ pub async fn restore(db: &mut toasty::Db, auth: &AuthContext, ids: Vec<Uuid>) ->
           and "checksum" in (select "checksum" from "asset" where "id" = any({list}))"#
     ));
     sql.try_execute(db).await.map_err(ApiError::internal)?;
+    crate::socket::events::assets_restored(state, auth.user.id, &ids);
     Ok(json!({ "count": ids.len() }))
 }
 

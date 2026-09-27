@@ -608,6 +608,8 @@ impl Validator<'_> {
 }
 
 const DATETIME_PATTERN: &str = r"/^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$/";
+const DATE_PATTERN: &str = r"/^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))$/";
+static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&DATE_PATTERN[1..DATE_PATTERN.len() - 1]).unwrap());
 static DATETIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&DATETIME_PATTERN[1..DATETIME_PATTERN.len() - 1]).unwrap());
 
@@ -926,6 +928,59 @@ impl Validator<'_> {
         }
     }
 
+    /// gallery's required `isoDatetimeToDate`, a missing value is reported like any other type.
+    pub fn iso_datetime(&mut self, key: &str) -> String {
+        if self.field(key).is_none() {
+            let path = self.path(key);
+            let mut issue = invalid_type("string", path, None);
+            issue["message"] = "Invalid input: expected ISO 8601 datetime string, received undefined".into();
+            self.issues.push(issue);
+            return String::new();
+        }
+        self.optional_iso_datetime(key).unwrap_or_default()
+    }
+
+    /// gallery's `isoDateToDate`, a `YYYY-MM-DD` calendar date.
+    pub fn optional_iso_date(&mut self, key: &str) -> Option<String> {
+        let value = self.field(key)?;
+        let path = self.path(key);
+        let message =
+            format!("Invalid input: expected ISO date string (YYYY-MM-DD), received {}", type_of(Some(value)));
+        match value {
+            Value::String(text) if DATE.is_match(text) => Some(text.clone()),
+            Value::String(_) => {
+                self.issues.push(invalid_format("date", DATE_PATTERN, path, message));
+                None
+            }
+            other => {
+                let mut issue = invalid_type("string", path, Some(other));
+                issue["message"] = message.into();
+                self.issues.push(issue);
+                None
+            }
+        }
+    }
+
+    /// `z.record(z.string(), z.unknown())`.
+    pub fn record(&mut self, key: &str) -> Map<String, Value> {
+        match self.field(key) {
+            Some(Value::Object(map)) => map.clone(),
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("record", path, other));
+                Map::new()
+            }
+        }
+    }
+
+    /// an object `.refine(check, { path })`, reported at a nested path.
+    pub fn refine_at(&mut self, segments: &[Value], valid: bool, message: &str) {
+        if !valid {
+            let path = self.path_to(segments);
+            self.issues.push(custom(path, message));
+        }
+    }
+
     /// `z.array(z.uuidv4())`, optional when `optional` is set.
     pub fn uuid_list(&mut self, key: &str, optional: bool) -> Option<Vec<Uuid>> {
         let items = match self.field(key) {
@@ -945,6 +1000,33 @@ impl Validator<'_> {
             }
         }
         Some(ids)
+    }
+
+    /// gallery's `toEmail.optional()`, lowercased.
+    pub fn optional_email(&mut self, key: &str) -> Option<String> {
+        self.field(key)?;
+        Some(self.email(key))
+    }
+
+    /// `z.enum(values).nullish()`, the outer option is presence.
+    pub fn optional_nullable_enum(&mut self, key: &str, values: &[&str]) -> Option<Option<String>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            _ => Some(Some(self.enum_value(key, values))),
+        }
+    }
+
+    /// `z.string().regex(pinCodeRegex).nullable().optional()`.
+    pub fn optional_nullable_pin_code(&mut self, key: &str) -> Option<Option<String>> {
+        match self.field(key)? {
+            Value::Null => Some(None),
+            _ => self.optional_pin_code(key).map(Some),
+        }
+    }
+
+    /// the whole object being validated, for schemas checked outside this validator.
+    pub fn input(&self) -> Value {
+        Value::Object(self.map.clone())
     }
 
     /// issues found by another schema validator, in order.

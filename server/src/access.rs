@@ -39,6 +39,9 @@ pub enum Permission {
     PersonDelete,
     PersonMerge,
     FaceDelete,
+    MemoryRead,
+    MemoryUpdate,
+    MemoryDelete,
 }
 
 impl Permission {
@@ -70,6 +73,9 @@ impl Permission {
             Self::PersonDelete => "person.delete",
             Self::PersonMerge => "person.merge",
             Self::FaceDelete => "face.delete",
+            Self::MemoryRead => "memory.read",
+            Self::MemoryUpdate => "memory.update",
+            Self::MemoryDelete => "memory.delete",
         }
     }
 }
@@ -165,6 +171,9 @@ pub async fn check(
             granted
         }
         Permission::AlbumDelete => album_owner(db, user, ids).await?,
+        Permission::MemoryRead | Permission::MemoryUpdate | Permission::MemoryDelete => {
+            memory_owner(db, user, ids).await?
+        }
         Permission::ActivityCreate => {
             let mut sql = Sql::default();
             let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
@@ -297,7 +306,12 @@ fn list(ids: &HashSet<Uuid>) -> Vec<Uuid> {
     ids.iter().copied().collect()
 }
 
-async fn asset_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>, elevated: bool) -> ApiResult<HashSet<Uuid>> {
+pub async fn asset_owner(
+    db: &mut toasty::Db,
+    user: Uuid,
+    ids: &HashSet<Uuid>,
+    elevated: bool,
+) -> ApiResult<HashSet<Uuid>> {
     let mut sql = Sql::default();
     let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
     let locked = if elevated { "" } else { r#" and visibility != 'locked'"# };
@@ -427,6 +441,16 @@ async fn asset_space_editor(db: &mut toasty::Db, user: Uuid, ids: HashSet<Uuid>)
         ) as "combined""#
     ));
     granted_with_live_videos(db, sql, &ids).await
+}
+
+async fn memory_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    sql.push(&format!(
+        r#"select "memory"."id" from "memory" where "memory"."id" = any({ids}) and "memory"."ownerId" = {user}::uuid
+          and "memory"."deletedAt" is null"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
 }
 
 async fn album_owner(db: &mut toasty::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
