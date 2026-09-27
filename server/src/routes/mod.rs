@@ -165,6 +165,8 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("DELETE", "/assets") => "deleteAssets",
         ("GET", "/assets/{id}/ocr") => "getAssetOcr",
         ("GET", "/assets/{id}/video/playback") => "playAssetVideo",
+        ("POST", "/trash/empty") => "emptyTrash",
+        ("POST", "/trash/restore") => "restoreTrash",
         ("POST", "/trash/restore/assets") => "restoreAssets",
         ("GET", "/stacks/{id}") => "getStack",
         ("GET", "/people/{id}/thumbnail") => "getPersonThumbnail",
