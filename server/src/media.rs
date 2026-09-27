@@ -12,6 +12,13 @@ use tower_http::services::ServeFile;
 
 use crate::error::{ApiError, ApiResult};
 
+pub mod exiftool;
+pub mod ffmpeg;
+pub mod probe;
+pub mod sharp;
+pub mod thumbhash;
+pub mod vips;
+
 /// `cacheControlHeaders[CacheControl.PrivateWithCache]`.
 pub const PRIVATE_WITHOUT_CACHE: &str = "private, no-cache, no-transform";
 pub const PRIVATE_WITH_CACHE: &str =
@@ -118,6 +125,32 @@ pub fn file_stem(path: &str) -> &str {
 pub fn lookup(path: &str) -> &'static str {
     let ext = extension(path).to_lowercase();
     TYPES.iter().find(|(e, _)| *e == ext).map_or("application/octet-stream", |(_, t)| t)
+}
+
+const VIDEOS: &[&str] = &[
+    ".3gp", ".3gpp", ".avi", ".flv", ".insv", ".m2t", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpe", ".mpeg", ".mpg",
+    ".mts", ".mxf", ".ts", ".vob", ".webm", ".wmv",
+];
+const POSSIBLY_ANIMATED_IMAGES: &[&str] = &[".avif", ".gif", ".heic", ".heif", ".jxl", ".png", ".webp"];
+const HEIF_IMAGES: &[&str] = &[".avif", ".heic", ".heif", ".hif"];
+
+fn has_extension(path: &str, list: &[&str]) -> bool {
+    list.contains(&extension(path).to_lowercase().as_str())
+}
+
+/// `mimeTypes.isVideo`.
+pub fn is_video(path: &str) -> bool {
+    has_extension(path, VIDEOS)
+}
+
+/// `mimeTypes.isPossiblyAnimatedImage`.
+pub fn is_possibly_animated_image(path: &str) -> bool {
+    has_extension(path, POSSIBLY_ANIMATED_IMAGES)
+}
+
+/// `mimeTypes.isHeifImage`.
+pub fn is_heif_image(path: &str) -> bool {
+    has_extension(path, HEIF_IMAGES)
 }
 
 pub fn is_web_supported_image(path: &str) -> bool {

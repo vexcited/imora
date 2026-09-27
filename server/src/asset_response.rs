@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::media;
 
 /// `hexOrBufferToBase64` on a bytea rendered by postgres' `to_json`.
-fn hex_to_base64(value: &Value) -> Option<String> {
+pub(crate) fn hex_to_base64(value: &Value) -> Option<String> {
     let hex = value.as_str()?.get(2..)?;
     let bytes: Vec<u8> = hex
         .as_bytes()

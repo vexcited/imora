@@ -141,7 +141,7 @@ pub fn use_iso_dates(asset: &mut Value) {
 }
 
 /// `getById` with exif, owner, faces with people, stack with its assets, tags and edits.
-async fn find_full(db: &mut toasty::Db, id: Uuid, viewer: Uuid) -> ApiResult<Option<Value>> {
+pub(crate) async fn find_full(db: &mut toasty::Db, id: Uuid, viewer: Uuid) -> ApiResult<Option<Value>> {
     let mut sql = Sql::default();
     let (viewer, id) = (sql.param(viewer), sql.param(id));
     sql.push(&format!(
@@ -291,7 +291,11 @@ fn country_name(code: &str) -> Option<&'static str> {
 }
 
 /// `reverseGeocode`: the nearest populated place within 25 km, else the country around the point.
-async fn reverse_geocode(db: &mut toasty::Db, latitude: f64, longitude: f64) -> ApiResult<[Option<String>; 3]> {
+pub(crate) async fn reverse_geocode(
+    db: &mut toasty::Db,
+    latitude: f64,
+    longitude: f64,
+) -> ApiResult<[Option<String>; 3]> {
     let mut sql = Sql::default();
     let (lat, lon) = (sql.param(latitude), sql.param(longitude));
     sql.push(&format!(

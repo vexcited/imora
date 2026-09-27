@@ -413,9 +413,15 @@ pub struct Smart {
 }
 
 /// `probes[VectorIndex.Clip]`: an eighth of the clip index lists, one without vectorchord.
-async fn clip_probes(db: &mut toasty::Db) -> ApiResult<i64> {
+pub(crate) async fn clip_probes(db: &mut toasty::Db) -> ApiResult<i64> {
+    index_probes(db, "clip_index").await
+}
+
+/// `probes[index]`, from the lists the index was built with.
+pub(crate) async fn index_probes(db: &mut toasty::Db, index: &str) -> ApiResult<i64> {
     let mut sql = Sql::default();
-    sql.push(r#"select indexdef from pg_indexes where indexname = 'clip_index'"#);
+    let name = sql.param(index);
+    sql.push(&format!("select indexdef from pg_indexes where indexname = {name}"));
     let definition = sql.text(db).await?.unwrap_or_default();
     if !definition.to_lowercase().contains("using vchordrq") {
         return Ok(1);
