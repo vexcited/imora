@@ -82,6 +82,8 @@ export const account = {
   setupPin: (pinCode: string) => api<void>("POST", "/auth/pin-code", { pinCode }),
   changePin: (proof: { pinCode?: string; password?: string }, newPinCode: string) =>
     api<void>("PUT", "/auth/pin-code", { ...proof, newPinCode }),
+  unlock: (pinCode: string) => api<void>("POST", "/auth/session/unlock", { pinCode }),
+  lock: () => api<void>("POST", "/auth/session/lock"),
   resetPin: (proof: { pinCode?: string; password?: string }) => api<void>("DELETE", "/auth/pin-code", proof),
   uploadPicture: async (file: File) => {
     const form = new FormData();

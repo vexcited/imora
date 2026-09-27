@@ -5,7 +5,12 @@ import Logo from "../components/Logo";
 import type { ShareAuth } from "../sharing/api";
 import { uploadFiles } from "./uploads";
 
-export type UploadTarget = { albumId?: string; share?: ShareAuth; onUploaded?: (ids: string[]) => void };
+export type UploadTarget = {
+  albumId?: string;
+  share?: ShareAuth;
+  visibility?: "locked";
+  onUploaded?: (ids: string[]) => void;
+};
 
 // directories dropped from the file manager are walked for their files.
 async function filesOf(transfer: DataTransfer): Promise<File[]> {

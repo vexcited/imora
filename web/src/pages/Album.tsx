@@ -361,7 +361,7 @@ export default function Album() {
                     void load();
                   }}
                   // trashed photos leave the album's timeline, archived ones stay in it.
-                  leaves={(change) => change === "trash"}
+                  leaves={(change) => change === "trash" || change === "lock" || change === "delete"}
                   album={{
                     id: album().id,
                     name: album().albumName,

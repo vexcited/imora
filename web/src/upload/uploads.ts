@@ -17,6 +17,8 @@ export type UploadItem = {
   file: File;
   albumId?: string;
   share?: ShareAuth;
+  /** files dropped on the locked folder go straight into it. */
+  visibility?: "locked";
   state: UploadState;
   progress: number;
   speed: number;
@@ -157,6 +159,7 @@ async function upload(item: UploadItem): Promise<string | undefined> {
     form.append("fileCreatedAt", new Date(file.lastModified).toISOString());
     form.append("fileModifiedAt", new Date(file.lastModified).toISOString());
     form.append("isFavorite", "false");
+    if (item.visibility) form.append("visibility", item.visibility);
     form.append("assetData", new File([file], file.name));
 
     let response: (UploadResponse & { isTrashed?: boolean }) | undefined;
@@ -225,7 +228,7 @@ function pump() {
 /** queues `files`, skipping the ones the server would refuse. resolves with the new asset ids. */
 export async function uploadFiles(
   files: File[],
-  options: { albumId?: string; share?: ShareAuth } = {},
+  options: { albumId?: string; share?: ShareAuth; visibility?: "locked" } = {},
 ): Promise<string[]> {
   const accepted = await extensions();
   const tasks: Promise<string | undefined>[] = [];
@@ -252,7 +255,7 @@ export async function uploadFiles(
 
 export function retry(item: UploadItem) {
   dismiss(item.id);
-  void uploadFiles([item.file], { albumId: item.albumId, share: item.share });
+  void uploadFiles([item.file], { albumId: item.albumId, share: item.share, visibility: item.visibility });
 }
 
 /** gallery's file picker: a hidden input limited to the supported extensions. */

@@ -167,7 +167,11 @@ export default function AuthenticatedLayout(props: ParentProps) {
             <RestartOverlay />
             <Header user={user()} onMenu={() => setMenu(true)} />
             <Sidebar user={user()} open={menu()} onClose={() => setMenu(false)} />
-            <DropZone target={() => ({ albumId: albumId() })} />
+            <DropZone
+              target={() =>
+                location.pathname.startsWith("/locked") ? { visibility: "locked" } : { albumId: albumId() }
+              }
+            />
             <UploadPanel />
             <div class="lg:pl-64">
               <main class="mx-auto max-w-6xl px-4 py-10 sm:px-8">{props.children}</main>

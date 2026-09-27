@@ -581,7 +581,7 @@ export default function Person() {
                 id={id()}
                 me={me() ?? undefined}
                 {...viewer.props}
-                leaves={(change) => change === "trash" || change === "archive"}
+                leaves={(change) => change !== "unarchive" && change !== "unlock"}
               />
             )}
           </Show>
