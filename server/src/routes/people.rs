@@ -164,7 +164,7 @@ async fn face_thumbnail(
     let (Ok(id), Ok(face)) = (id.parse::<Uuid>(), face.parse::<Uuid>()) else {
         return Err(ApiError::not_found());
     };
-    thumbnail::face(&mut state.db(), &auth, id, face).await
+    thumbnail::face(&mut state.db(), &auth, id, face).await.map_err(ApiError::in_send_file)
 }
 
 async fn representative_face(

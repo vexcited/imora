@@ -70,6 +70,11 @@ impl ApiError {
         Self { in_route: true, ..Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error") }
     }
 
+    /// gallery's `sendFile`: an unexpected failure while serving a file answers 404, http errors stay.
+    pub fn in_send_file(self) -> Self {
+        if self.in_route { Self::not_found() } else { self }
+    }
+
     /// an http error thrown with an object, like `new BadRequestException({ code, message })`.
     pub fn with_body(status: StatusCode, body: serde_json::Value) -> Self {
         let message = body["message"].as_str().unwrap_or_default().to_string();
