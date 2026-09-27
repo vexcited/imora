@@ -32,8 +32,8 @@ a running instance.
 
 - albums: every `/albums` route (list with filters, statistics, names, create, update, delete, map
   markers, adding and removing assets, sharing with roles, leaving), `/activities` comments and
-  likes, and `GET /users` for sharing. Invites and new photos write the same in app notifications as
-  gallery's jobs (updates after gallery's five minute delay), emails are not sent yet. The web app
+  likes, and `GET /users` for sharing. Invites and new photos go through gallery's notification jobs
+  (updates after gallery's five minute delay), which write the in app notification and send the email. The web app
   has an albums page, album pages with sharing, activity, cover and sort order, and adding photos
   from the timeline selection.
 
@@ -95,9 +95,9 @@ a running instance.
   preferences) and `/system-config` (read, defaults, save). The config is validated against gallery's
   own admin schema, dumped from its compiled zod by `dev/gallery-schema.mjs` into
   `server/src/system_config/gallery.json`, and saved as the part that differs from the defaults like
-  gallery does. A save tells gallery's nodes through the socket cluster, so they reload it at once. A welcome email on
-  create and the erasing job of a forced delete are left to gallery, which finishes deleted accounts
-  after the configured delay.
+  gallery does. A save tells gallery's nodes through the socket cluster, so they reload it at once. Creating a user
+  with `notify` queues the welcome email. The erasing job of a forced delete is left out, deleted accounts
+  are finished after the configured delay.
   The web app has a sidebar (photos, explore with people, places, memories and recently added,
   favorites, albums with the recent ones, archive, settings and, for admins, users and system
   settings) that follows the `sidebarWeb` preferences, user settings (account, password and PIN,
@@ -107,6 +107,12 @@ a running instance.
   `/auth/pin-prompt` asks for the PIN (or creates the first one) and comes back. Photos move in and out
   from selections and the viewer with gallery's confirmations, locked photos are deleted for good
   rather than trashed, files dropped on the page upload as locked, and "Lock" locks the session again.
+- notifications: `/notifications` and `/admin/notifications` (create, test email, template previews),
+  the `NotifyAlbumInvite`, `NotifyAlbumUpdate`, `NotifyUserSignup`, `SendMail` and `NotificationsCleanup` jobs, and
+  gallery's emails: `server/src/emails.json` holds gallery's react email templates rendered with marker values
+  (`dev/gallery-emails.mjs`), which `server/src/emails.rs` fills the way react would, so the html is gallery's byte for
+  byte, and `server/src/smtp.rs` sends them like nodemailer. The web app has the notification bell, the email switches
+  in user settings, the email and template sections in system settings, and the welcome email switch.
 - trash: `/trash/empty`, `/trash/restore` and `/trash/restore/assets`, and a `/trash` page (when the
   trash is on) with the retention notice, restore all, empty trash, and restoring or deleting a
   selection. Deleting elsewhere trashes with an undo, or deletes for good after a confirmation when the
@@ -134,7 +140,7 @@ a running instance.
   trash (`AssetEmptyTrash`, `AssetDeleteCheck`, `AssetDelete` with its stack, live photo and file
   cleanup). `server/src/jobs/nightly.rs` queues gallery's nightly jobs at the configured start time when
   no gallery api holds its advisory lock, imora skips the ones it has no handler for.
-  External libraries, backups, notifications and integrity checks are not ported. `IMORA_JOBS` picks
+  External libraries, backups and integrity checks are not ported. `IMORA_JOBS` picks
   how much runs: `off` (the default) queues nothing, `queue` adds jobs for whoever works the queues,
   `on` also starts imora's workers. The queues are gallery's own (`immich_bull` in gallery's redis), so
   imora can take over gallery's pending work or share it with gallery's workers. The admin queue endpoints work

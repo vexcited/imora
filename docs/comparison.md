@@ -17,11 +17,11 @@ Each one was checked against Imora's web and server code by reading it, so a few
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 169 | | 202 |
+| Server API operations | 178 | | 193 |
 | Route map | 10 | 11 | 21 |
-| App shell | 35 | 43 | 106 |
+| App shell | 44 | 43 | 97 |
 | Auth | 9 | 5 | 16 |
-| User settings | 10 | 22 | 44 |
+| User settings | 13 | 22 | 41 |
 | Timeline and timeline pages | 51 | 55 | 144 |
 | Asset viewer | 25 | 62 | 134 |
 | Memories | 21 | 6 | 2 |
@@ -36,15 +36,16 @@ Each one was checked against Imora's web and server code by reading it, so a few
 | Workflows and plugins | 0 | 1 | 64 |
 | Import (Google Takeout) | 0 | 0 | 45 |
 | Fork concepts | 4 | 13 | 44 |
-| Administration | 109 | 159 | 259 |
-| **Web total** | **358** | **519** | **1,351** |
+| Administration | 124 | 148 | 255 |
+| **Web total** | **385** | **508** | **1,335** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
 - **Background jobs are ported.** Imora works Gallery's queues with the thumbnail, metadata, sidecar, smart
   search, duplicate, face, people identity, OCR, pet, classification, transcoding, storage template and file
   migration jobs, each compared against Gallery on real samples, and runs them in production in place of Gallery.
-  External libraries, backups, notifications, integrity checks, nightly tasks and memory generation are not ported,
+  The notification jobs send Gallery's emails, and the nightly scheduler queues Gallery's nightly jobs. External
+  libraries, backups, integrity checks and memory generation are not ported,
   and the web app has no admin pages for queues, libraries, machine learning, video transcoding, images, storage
   template, backups or maintenance yet.
 - **Upload is done.** The file picker, drag and drop, paste, the upload panel, album and shared link uploads and
@@ -58,8 +59,8 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-169 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
-status, body, key order, headers, cookies, validation messages and database writes. That is checked by 70 flows in
+178 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
+status, body, key order, headers, cookies, validation messages and database writes. That is checked by 71 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
 
@@ -68,9 +69,10 @@ Gallery's OpenAPI schemas.
 - [~] With `IMORA_JOBS=off`, Imora only makes the write where Gallery queues a job after it. With jobs on, the asset
   update, live photo unlink and forced delete paths queue the same jobs as Gallery (`SidecarWrite`,
   `AssetGenerateThumbnails`, `AssetEmptyTrash`). The people routes still skip the jobs Gallery queues.
-- [~] Album update notifications are written by Imora after Gallery's five minute quiet period, but the timer lives in
-  memory, so one pending notification is lost if Imora restarts in that window. No email is sent for invites or
-  updates.
+- [~] With jobs off, album notifications are written by Imora itself after Gallery's five minute quiet period, kept
+  in memory, and no email is sent. With jobs on they go through Gallery's `NotifyAlbumInvite` and `NotifyAlbumUpdate`
+  jobs and emails, like Gallery. Emails match Gallery's html and text, except the text of custom templates, whose
+  html is stripped of tags rather than converted by html-to-text.
 - [~] Session device names come from Imora's own user agent parser, not ua-parser-js, so rare browsers may be named
   differently.
 - [x] Profile pictures, uploaded or imported from the OAuth provider, go through the same libvips pipeline as
@@ -323,20 +325,20 @@ Gallery's OpenAPI schemas.
 - [x] `DELETE /memories/{id}/assets` removeMemoryAssets
 - [x] `PUT /memories/{id}/assets` addMemoryAssets
 
-#### Notifications (0 of 6)
+#### Notifications (6 of 6)
 
-- [ ] `DELETE /notifications` deleteNotifications
-- [ ] `GET /notifications` getNotifications
-- [ ] `PUT /notifications` updateNotifications
-- [ ] `DELETE /notifications/{id}` deleteNotification
-- [ ] `GET /notifications/{id}` getNotification
-- [ ] `PUT /notifications/{id}` updateNotification
+- [x] `DELETE /notifications` deleteNotifications
+- [x] `GET /notifications` getNotifications
+- [x] `PUT /notifications` updateNotifications
+- [x] `DELETE /notifications/{id}` deleteNotification
+- [x] `GET /notifications/{id}` getNotification
+- [x] `PUT /notifications/{id}` updateNotification
 
-#### Notifications (admin) (0 of 3)
+#### Notifications (admin) (3 of 3)
 
-- [ ] `POST /admin/notifications` createNotification
-- [ ] `POST /admin/notifications/templates/{name}` getNotificationTemplateAdmin
-- [ ] `POST /admin/notifications/test-email` sendTestEmailAdmin
+- [x] `POST /admin/notifications` createNotification
+- [x] `POST /admin/notifications/templates/{name}` getNotificationTemplateAdmin
+- [x] `POST /admin/notifications/test-email` sendTestEmailAdmin
 
 #### Partners (0 of 5)
 
@@ -692,7 +694,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Server restarting modal ("This page will refresh momentarily") shows when the server restarts, and the page reloads automatically once it is back
 - [ ] Redirect into or out of maintenance mode according to the server config
 - [x] Deleting the current session remotely (websocket `on_session_delete`) forces a logout
-- [ ] Notifications refresh live on the websocket `on_notification` event. Imora: the event is received but there is no notifications UI
+- [x] Notifications refresh live on the websocket `on_notification` event
 - [~] The open mobile sidebar overlay closes on every navigation. Imora: it closes when one of its links is followed, not on other navigation
 - [ ] Media player (media-chrome) labels are translated into the UI language. Imora: native video controls, no i18n
 - [~] The command palette is enabled globally. Imora: a global search palette, no command palette
@@ -770,22 +772,22 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Below xl, a magnifier icon button opens search instead of the field. Imora switches to the icon below sm
 - [~] Upload button: text button from lg up, icon button below; hidden on admin pages. Imora: shown on admin pages too
 - [ ] The theme switcher button appears only when the theme preference is not "System"
-- [ ] The notifications bell shows a badged icon and an unread count bubble when there are unread items. Imora: no notifications API or UI
+- [x] The notifications bell shows a badged icon and an unread count bubble when there are unread items
 - [ ] The Cast button appears only when a Google Cast destination is available, and is highlighted while casting
 - [~] The avatar button opens the account panel and its tooltip shows name and email. Imora: no tooltip, the name shows beside the avatar from sm up
-- [~] Notification and account panels close on outside click or Escape and trap focus. Imora: the account menu is a native popover that closes on outside click or Escape, no focus trap
+- [~] Notification and account panels close on outside click or Escape and trap focus. Imora: both are native popovers that close on outside click or Escape, no focus trap
 - [ ] The navbar is shorter on small screens (max-md height variable)
 
 ### Notifications panel
-- [ ] Lists unread notifications only, loaded on mount and after login. Imora: the notifications API is not implemented, although Imora writes album notifications for Gallery clients
+- [x] Lists unread notifications only, loaded on mount and after login
 - [ ] A "Mark all as read" button, disabled when the list is empty, shows a confirmation toast
-- [ ] Empty state: bell icon with "No notifications"
-- [ ] Clicking a notification marks it as read and removes it from the list
-- [ ] AlbumInvite and AlbumUpdate notifications navigate to the album named in their data
+- [x] Empty state: bell icon with "No notifications"
+- [x] Clicking a notification marks it as read and removes it from the list
+- [x] AlbumInvite and AlbumUpdate notifications navigate to the album named in their data
 - [ ] ClusterGroupRequest notifications open user settings with the Sharing section expanded
-- [ ] Per-type icons: BackupFailed, JobFailed, SystemMessage, Custom, AlbumInvite, AlbumUpdate
-- [ ] Icon color follows the level: error, warning, info or success
-- [ ] Each item shows title, optional description, relative time with the exact date as a tooltip, and an unread dot
+- [x] Per-type icons: BackupFailed, JobFailed, SystemMessage, Custom, AlbumInvite, AlbumUpdate
+- [x] Icon color follows the level: error, warning, info or success
+- [x] Each item shows title, optional description, relative time with the exact date as a tooltip, and an unread dot
 - [ ] The list animates as items are removed
 
 ### Account menu panel
@@ -1022,9 +1024,9 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Recently added: show in sidebar [fork]
 
 ### Notifications
-- [ ] Master email notifications toggle. Imora: sends no emails yet
-- [ ] "Album added" email toggle, disabled when the master toggle is off
-- [ ] "Album updated" email toggle, disabled when the master toggle is off
+- [x] Master email notifications toggle
+- [x] "Album added" email toggle, disabled when the master toggle is off
+- [x] "Album updated" email toggle, disabled when the master toggle is off
 
 ### OAuth, password, PIN
 - [x] OAuth section appears only when OAuth is enabled; it handles the link callback on return
@@ -2857,7 +2859,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 
 #### Users: create (modal at /admin/users/new)
 - [x] Email field, required
-- [ ] "Send welcome email" switch, on by default, shown only when email notifications are enabled. Imora: no welcome email option, Imora sends no email
+- [x] "Send welcome email" switch, on by default, shown only when email notifications are enabled
 - [~] Password field; required unless OAuth is enabled. Imora: always optional, with a hint about single sign-on
 - [ ] Confirm password field with a "Password does not match" check
 - [x] "Require user to change password on first login" switch, on by default
@@ -3201,21 +3203,21 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [~] Number: Person throwback dormancy, 1 to 120 months [fork]. Imora: API only, no UI
 
 #### Settings: Notifications and email templates
-- [~] Toggle: Enable email notifications. Imora: API only, no UI
-- [~] Text: Host, required. Imora: API only, no UI
-- [~] Number: Port, required. Imora: API only, no UI
-- [~] Text: Username. Imora: API only, no UI
-- [~] Password: Password. Imora: API only, no UI
-- [~] Toggle: SMTPS. Imora: API only, no UI
-- [~] Toggle: Ignore certificate errors. Imora: API only, no UI
-- [~] Text: From address, required. Imora: API only, no UI
-- [ ] Button: "Send test email and save" ("Send test email" with a config file); the test goes to the admin's own email. Imora: no test email route
-- [~] Email Templates sub-accordion; an empty template means the default is used. Imora: API only, no UI
-- [~] Textarea: Welcome email template (tags: username, password, displayName, baseUrl). Imora: API only, no UI
-- [~] Textarea: Invite Album Template (tags: senderName, recipientName, albumId, albumName, baseUrl). Imora: API only, no UI
-- [~] Textarea: Update Album Template (tags: recipientName, albumId, albumName, baseUrl). Imora: API only, no UI
-- [ ] Template fields are disabled while SMTP is off
-- [ ] Preview button per template, which renders the HTML in a large iframe modal. Imora: no template preview route
+- [x] Toggle: Enable email notifications
+- [x] Text: Host, required
+- [x] Number: Port, required
+- [x] Text: Username
+- [x] Password: Password
+- [x] Toggle: SMTPS
+- [x] Toggle: Ignore certificate errors
+- [x] Text: From address, required
+- [~] Button: "Send test email and save" ("Send test email" with a config file); the test goes to the admin's own email. Imora: no config file variant
+- [x] Email Templates sub-accordion; an empty template means the default is used
+- [x] Textarea: Welcome email template (tags: username, password, displayName, baseUrl)
+- [x] Textarea: Invite Album Template (tags: senderName, recipientName, albumId, albumName, baseUrl)
+- [x] Textarea: Update Album Template (tags: recipientName, albumId, albumName, baseUrl)
+- [x] Template fields are disabled while SMTP is off
+- [x] Preview button per template, which renders the HTML in a large iframe modal
 
 #### Settings: Server
 - [x] Text: External domain
