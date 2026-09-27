@@ -1,16 +1,18 @@
 [Unit]
 Description=Imora, an immich compatible server
-After=network.target postgresql.service
-Wants=postgresql.service
+After=network.target postgresql.service redis-server.service immich-ml.service
+Wants=postgresql.service redis-server.service immich-ml.service
 
 [Service]
 Type=simple
 User=immich
 Group=immich
-# reuses the database settings of the immich install next to it.
+# reuses the settings of the immich install it replaces, its machine learning service included.
 EnvironmentFile=/opt/immich/.env
-Environment=IMORA_PORT=2284
+Environment=IMORA_PORT=2283
 Environment=IMORA_WEB_ROOT=/opt/imora/web
+Environment=IMORA_JOBS=on
+Environment=IMORA_EXIFTOOL=/opt/immich/app/node_modules/.pnpm/exiftool-vendored.pl@13.59.0/node_modules/exiftool-vendored.pl/bin/exiftool
 Environment=RUST_LOG=imora=info,tower_http=info
 ExecStart=/opt/imora/imora
 Restart=on-failure
@@ -19,8 +21,8 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 UMask=0077
-# oauth logins store the provider profile picture here.
-ReadWritePaths=/opt/immich/upload/profile
+# originals, thumbnails, encoded videos, sidecars and profile pictures.
+ReadWritePaths=/opt/immich/upload
 
 [Install]
 WantedBy=multi-user.target

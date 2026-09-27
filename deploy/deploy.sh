@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# builds imora and installs it in the immich container of the proxmox host.
+# builds imora and installs it in the immich container of the proxmox host, in place of gallery's server.
 # usage: deploy/deploy.sh [ssh host] [container id]
 set -euo pipefail
 
@@ -26,6 +26,8 @@ tar czf - -C "$staging" . | ssh "$host" "pct exec $ct -- bash -c '
   mv /opt/imora.next /opt/imora
   chown -R root:root /opt/imora && chmod -R u=rwX,go=rX /opt/imora && chmod 0755 /opt/imora/imora
   systemctl daemon-reload
+  # imora replaces gallery on its port, gallery stays installed but stopped. its ml service keeps running.
+  systemctl disable --now --quiet immich-web 2>/dev/null || true
   systemctl enable --quiet imora
   systemctl restart imora
   sleep 2
