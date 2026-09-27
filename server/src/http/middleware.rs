@@ -12,7 +12,10 @@ use rand::RngExt;
 use serde_json::json;
 use sha1::{Digest, Sha1};
 
-use crate::{error::RouteError, state::AppState};
+use crate::{
+    error::{BodyParserError, RouteError},
+    state::AppState,
+};
 
 const CORRELATION_ID: &str = "x-correlation-id";
 const MAX_JSON_BODY: usize = 64 * 1024 * 1024;
@@ -29,7 +32,7 @@ fn correlation_id(headers: &HeaderMap) -> HeaderValue {
 }
 
 /// the strong etag express computes for `res.send` bodies.
-fn etag(body: &[u8]) -> String {
+pub(crate) fn etag(body: &[u8]) -> String {
     if body.is_empty() {
         return "\"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk\"".into();
     }
@@ -37,7 +40,7 @@ fn etag(body: &[u8]) -> String {
     format!("\"{:x}-{}\"", body.len(), &hash[..27])
 }
 
-fn is_fresh(request: &HeaderMap, etag: &str) -> bool {
+pub(crate) fn is_fresh(request: &HeaderMap, etag: &str) -> bool {
     let no_cache = request
         .get(header::CACHE_CONTROL)
         .and_then(|v| v.to_str().ok())
@@ -70,6 +73,9 @@ pub async fn conventions(State(state): State<AppState>, request: Request, next: 
     let method = request.method().clone();
     let request_headers = request.headers().clone();
     let cid = correlation_id(&request_headers);
+    // gallery's correlation id middleware only runs for its api routes.
+    let path = request.uri().path();
+    let api = path == "/api" || path.starts_with("/api/");
 
     let mut response = next.run(request).await;
 
@@ -99,7 +105,14 @@ pub async fn conventions(State(state): State<AppState>, request: Request, next: 
             headers.insert(name.clone(), value.clone());
         }
     }
-    headers.insert(CORRELATION_ID, cid);
+    if api {
+        let cid = if response.extensions().get::<BodyParserError>().is_some() {
+            HeaderValue::from_static("undefined")
+        } else {
+            cid
+        };
+        response.headers_mut().insert(CORRELATION_ID, cid);
+    }
 
     response
 }

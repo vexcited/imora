@@ -1,17 +1,21 @@
 mod activities;
+mod admin_users;
 mod albums;
 mod api_keys;
 pub(crate) mod assets;
 mod auth;
 mod download;
 mod faces;
+mod memories;
 mod oauth;
 mod people;
+mod root;
 mod search;
 mod server;
 mod sessions;
 mod shared_links;
 mod stacks;
+mod system_config;
 mod timeline;
 mod trash;
 mod users;
@@ -20,6 +24,8 @@ use axum::{Router, http::Method, middleware::from_fn};
 
 pub use assets::find_originals;
 pub use oauth::encode_url;
+pub use root::router as root;
+pub use server::COMPAT_VERSION;
 
 use crate::{http::middleware, state::AppState};
 
@@ -42,6 +48,9 @@ pub fn api() -> Router<AppState> {
         .nest("/people", people::router())
         .nest("/faces", faces::router())
         .nest("/search", search::router())
+        .nest("/memories", memories::router())
+        .nest("/admin/users", admin_users::router())
+        .nest("/system-config", system_config::router())
         // a panic in a handler is an unexpected error, answered like gallery's `Failed to <handler>`.
         .route_layer(tower_http::catch_panic::CatchPanicLayer::custom(|_| {
             axum::response::IntoResponse::into_response(crate::error::ApiError::internal("handler panicked"))
@@ -55,6 +64,8 @@ pub fn api() -> Router<AppState> {
 pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
     let path = path.strip_prefix("/api").unwrap_or(path).trim_end_matches('/');
     let name = match (method.as_str(), path) {
+        ("GET", "/.well-known/immich") => "getImmichWellKnown",
+        ("GET", "/custom.css") => "getCustomCss",
         ("POST", "/auth/login") => "login",
         ("POST", "/auth/admin-sign-up") => "signUpAdmin",
         ("POST", "/auth/validateToken") => "validateAccessToken",
@@ -179,6 +190,36 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("DELETE", "/shared-links/{id}") => "removeSharedLink",
         ("PUT", "/shared-links/{id}/assets") => "addSharedLinkAssets",
         ("DELETE", "/shared-links/{id}/assets") => "removeSharedLinkAssets",
+        ("PUT", "/users/me") => "updateMyUser",
+        ("PATCH", "/users/me") => "updateMyUserV3",
+        ("GET", "/users/me/preferences") => "getMyPreferences",
+        ("PUT", "/users/me/preferences") => "updateMyPreferences",
+        ("PATCH", "/users/me/preferences") => "updateMyPreferencesV3",
+        ("GET", "/assets/statistics") => "getAssetStatistics",
+        ("GET", "/admin/users") => "searchUsersAdmin",
+        ("POST", "/admin/users") => "createUserAdmin",
+        ("GET", "/admin/users/{id}") => "getUserAdmin",
+        ("PUT", "/admin/users/{id}") => "updateUserAdmin",
+        ("PATCH", "/admin/users/{id}") => "updateUserAdminV3",
+        ("DELETE", "/admin/users/{id}") => "deleteUserAdmin",
+        ("GET", "/admin/users/{id}/sessions") => "getUserSessionsAdmin",
+        ("GET", "/admin/users/{id}/statistics") => "getUserStatisticsAdmin",
+        ("GET", "/admin/users/{id}/preferences") => "getUserPreferencesAdmin",
+        ("PUT", "/admin/users/{id}/preferences") => "updateUserPreferencesAdmin",
+        ("PATCH", "/admin/users/{id}/preferences") => "updateUserPreferencesAdminV3",
+        ("POST", "/admin/users/{id}/restore") => "restoreUserAdmin",
+        ("GET", "/system-config") => "getConfig",
+        ("GET", "/system-config/defaults") => "getConfigDefaults",
+        ("PUT", "/system-config") => "updateConfig",
+        ("GET", "/memories") => "searchMemories",
+        ("POST", "/memories") => "createMemory",
+        ("GET", "/memories/statistics") => "memoriesStatistics",
+        ("GET", "/memories/{id}") => "getMemory",
+        ("PUT", "/memories/{id}") => "updateMemory",
+        ("PATCH", "/memories/{id}") => "updateMemoryV3",
+        ("DELETE", "/memories/{id}") => "deleteMemory",
+        ("PUT", "/memories/{id}/assets") => "addMemoryAssets",
+        ("DELETE", "/memories/{id}/assets") => "removeMemoryAssets",
         ("POST", "/download/info") => "getDownloadInfo",
         ("POST", "/download/archive") => "downloadArchive",
         _ => return None,

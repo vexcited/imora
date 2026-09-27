@@ -22,6 +22,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", put(update_all).patch(update_all).delete(delete_all))
+        .route("/statistics", get(statistics))
         .route("/{id}", get(get_one).put(update).patch(update))
         .route("/{id}/ocr", get(ocr))
         .route("/{id}/original", get(original))
@@ -137,6 +138,12 @@ fn quality(accept: &str, media_type: &str) -> f32 {
 
 /// express `res.redirect`: a 302 whose body depends on what the client accepts.
 fn redirect(headers: &HeaderMap, method: &Method, location: &str) -> Response {
+    express_redirect(StatusCode::FOUND, headers, method, location)
+}
+
+/// express `res.redirect(status, location)`, with the body negotiated on `Accept`.
+pub(super) fn express_redirect(status: StatusCode, headers: &HeaderMap, method: &Method, location: &str) -> Response {
+    let reason = status.canonical_reason().unwrap_or_default();
     let location = crate::routes::encode_url(location);
     let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
     let (text, html) = match accept {
@@ -145,7 +152,7 @@ fn redirect(headers: &HeaderMap, method: &Method, location: &str) -> Response {
     };
 
     let (content_type, body) = if text > 0.0 && text >= html {
-        (Some("text/plain; charset=utf-8"), format!("Found. Redirecting to {location}"))
+        (Some("text/plain; charset=utf-8"), format!("{reason}. Redirecting to {location}"))
     } else if html > 0.0 {
         let escaped = location
             .replace('&', "&amp;")
@@ -153,13 +160,12 @@ fn redirect(headers: &HeaderMap, method: &Method, location: &str) -> Response {
             .replace('>', "&gt;")
             .replace('"', "&quot;")
             .replace('\'', "&#39;");
-        (Some("text/html; charset=utf-8"), format!("<p>Found. Redirecting to {escaped}</p>"))
+        (Some("text/html; charset=utf-8"), format!("<p>{reason}. Redirecting to {escaped}</p>"))
     } else {
         (None, String::new())
     };
 
-    let mut response =
-        (StatusCode::FOUND, [(header::LOCATION, location), (header::VARY, "Accept".into())]).into_response();
+    let mut response = (status, [(header::LOCATION, location), (header::VARY, "Accept".into())]).into_response();
     if let Some(content_type) = content_type {
         response.headers_mut().insert(header::CONTENT_TYPE, content_type.parse().unwrap());
     }
@@ -358,4 +364,12 @@ mod tests {
         );
         assert_eq!(quality("image/*", "text/plain"), 0.0);
     }
+}
+
+async fn statistics(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetStatistics>,
+    Query(query): Query<crate::admin_users::AssetStats>,
+) -> ApiResult<Json<serde_json::Value>> {
+    Ok(Json(crate::admin_users::own_statistics(&mut state.db(), &auth, query).await?))
 }

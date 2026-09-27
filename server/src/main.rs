@@ -1,5 +1,6 @@
 mod access;
 mod activities;
+mod admin_users;
 mod albums;
 mod asset_response;
 mod assets;
@@ -10,13 +11,17 @@ mod download;
 mod dto;
 mod error;
 mod http;
+mod lodash;
 mod media;
+mod memories;
 mod notifications;
 mod people;
+mod preferences;
 mod profile_image;
 mod routes;
 mod search;
 mod shared_links;
+mod socket;
 mod state;
 mod system_config;
 mod timeline;
@@ -46,13 +51,15 @@ async fn main() -> anyhow::Result<()> {
     let db = db::connect(&config.database_url).await?;
     let state = AppState::new(db, config.clone());
 
-    let mut app = Router::new().nest("/api", routes::api());
+    let mut app = Router::new().nest("/api", routes::api()).merge(routes::root());
     if let Some(root) = &config.web_root {
         tracing::info!("serving web app from {}", root.display());
         app = app.merge(web::router(root));
     }
     let app = app
         .layer(axum::middleware::from_fn_with_state(state.clone(), http::middleware::conventions))
+        .layer(axum::middleware::from_fn(http::compression::compress))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), socket::intercept))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

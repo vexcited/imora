@@ -1,6 +1,7 @@
 //! request and response plumbing that mirrors gallery's nestjs and express stack.
 
 pub mod body;
+pub mod compression;
 pub mod json_error;
 pub mod middleware;
 pub mod validate;

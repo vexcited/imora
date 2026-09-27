@@ -1,9 +1,8 @@
 use axum::{
     Json, Router,
     extract::{OriginalUri, State},
-    http::StatusCode,
-    http::header,
-    response::{IntoResponse, Response},
+    http::{HeaderMap, Method, StatusCode},
+    response::Response,
     routing::{get, post},
 };
 use axum_extra::extract::CookieJar;
@@ -21,7 +20,7 @@ use crate::{
     dto::{LoginResponse, UserAdminResponse},
     error::{ApiError, ApiResult, ok},
     http::{Body, Dto, Validator},
-    profile_image,
+    profile_image, socket,
     state::AppState,
     system_config::{OAuthConfig, SystemConfig},
     users::{self, NewSession, NewUser},
@@ -71,17 +70,10 @@ pub fn encode_url(url: &str) -> String {
 }
 
 /// `url.split('?', 2)[1]`: only the text between the first and second `?` is kept.
-async fn mobile_redirect(OriginalUri(uri): OriginalUri) -> Response {
+async fn mobile_redirect(OriginalUri(uri): OriginalUri, method: Method, headers: HeaderMap) -> Response {
     let query = uri.to_string().split('?').nth(1).unwrap_or_default().to_string();
-    let location = encode_url(&format!("{MOBILE_REDIRECT}?{query}"));
-    let body = format!("Temporary Redirect. Redirecting to {location}");
-
-    (
-        axum::http::StatusCode::TEMPORARY_REDIRECT,
-        [(header::LOCATION, location), (header::CONTENT_TYPE, "text/plain; charset=utf-8".into())],
-        body,
-    )
-        .into_response()
+    let location = format!("{MOBILE_REDIRECT}?{query}");
+    super::assets::express_redirect(axum::http::StatusCode::TEMPORARY_REDIRECT, &headers, &method, &location)
 }
 
 /// discovery failures are http errors in gallery, everything else is unexpected.
@@ -306,6 +298,9 @@ async fn callback(
                     password: None,
                     is_admin: is_admin.unwrap_or(false),
                     oauth_id: sub,
+                    avatar_color: None,
+                    pin_code: None,
+                    should_change_password: None,
                 },
             )
             .await?
@@ -436,9 +431,14 @@ async fn backchannel_logout(
         },
     };
 
+    let mut deleted = Vec::new();
     for session in sessions {
         tracing::info!("backchannel logout deleted session {}", session.id);
+        deleted.push(session.id);
         session.delete().exec(&mut db).await?;
+    }
+    for id in deleted {
+        socket::events::session_delete(&state, id);
     }
 
     Ok(StatusCode::OK)
