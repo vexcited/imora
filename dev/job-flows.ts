@@ -1365,7 +1365,161 @@ const jobFlows: JobFlow[] = [
     },
     cleanup: restoreConfig,
   },
+  {
+    // the three integrity checks over the real media folders: files planted, removed and changed.
+    name: "integrity-check",
+    queues: ["integrityCheck"],
+    prepare: async () => {
+      integrityCase = await plantIntegrity();
+      const { roles } = integrityCase;
+      rmSync(roles.missingPath);
+      rmSync(roles.thumbPath);
+      writeFileSync(roles.changedPath, Buffer.concat([readFileSync(roles.changedPath), Buffer.from("changed")]));
+      // stale reports each check clears: a tracked path, a file back on disk, a checksum that matches.
+      await sql`insert into integrity_report (type, path) values ('untracked_file', ${roles.trackedPath})`;
+      await sql`insert into integrity_report (type, path, "assetId") values ('missing_file', ${roles.trackedPath}, ${roles.present})`;
+      await sql`insert into integrity_report (type, path, "assetId") values ('checksum_mismatch', ${roles.trackedPath}, ${roles.present})`;
+    },
+    jobs: () => [
+      { name: "IntegrityUntrackedFilesQueueAll", data: {} },
+      { name: "IntegrityMissingFilesQueueAll", data: {} },
+      { name: "IntegrityChecksumFiles", data: {} },
+    ],
+    capture: async () => ({ rows: await integrityRows(), files: [] }),
+  },
+  {
+    // the refresh jobs drop reports that no longer hold, the others stay.
+    name: "integrity-refresh",
+    queues: ["integrityCheck"],
+    prepare: async () => {
+      integrityCase = await plantIntegrity();
+      await seedIntegrityReports();
+    },
+    jobs: () => [
+      { name: "IntegrityUntrackedFilesQueueAll", data: { refreshOnly: true } },
+      { name: "IntegrityMissingFilesQueueAll", data: { refreshOnly: true } },
+      { name: "IntegrityChecksumFiles", data: { refreshOnly: true } },
+    ],
+    capture: async () => ({ rows: await integrityRows(), files: [] }),
+  },
+  {
+    // deleting every report: assets to the trash, asset files forgotten, untracked files removed.
+    name: "integrity-delete",
+    queues: ["integrityCheck"],
+    prepare: async () => {
+      integrityCase = await plantIntegrity();
+      await seedIntegrityReports();
+    },
+    jobs: () => [{ name: "IntegrityDeleteReportType", data: {} }],
+    capture: async () => ({ rows: await integrityRows(), files: [] }),
+  },
+  {
+    // users deleted long enough ago, or with force, lose their folders, albums and row.
+    name: "user-purge",
+    queues: ["backgroundTask"],
+    prepare: async () => {
+      const make = async (role: string, deleted: string, status: string, label: string | null) => {
+        const [group] = await sql`insert into cluster_group default values returning id`;
+        const [row] = await sql`insert into "user" (email, name, "storageLabel", "deletedAt", status, "clusterGroupId")
+          values (${`${role}@purge.local`}, ${role}, ${label}, now() - ${deleted}::interval, ${status}, ${group.id}) returning id`;
+        const [album] = await sql`insert into album ("albumName") values (${`${role} album`}) returning id`;
+        await sql`insert into album_user ("albumId", "userId", role) values (${album.id}, ${row.id}, 'owner')`;
+        const folders = [`library/${label ?? row.id}`, `upload/${row.id}`, `profile/${row.id}`, `thumbs/${row.id}`, `encoded-video/${row.id}`];
+        for (const folder of folders) {
+          mkdirSync(join(media, folder, "nested"), { recursive: true });
+          writeFileSync(join(media, folder, "nested", "file.jpg"), role);
+        }
+        Bun.spawnSync(["chown", "-R", "immich:immich", ...folders.map((f) => join(media, f))]);
+        return { id: row.id as string, folders };
+      };
+      purgeCase = {
+        old: await make("old", "10 days", "deleted", "purge-label"),
+        recent: await make("recent", "2 days", "deleted", null),
+        forced: await make("forced", "1 hour", "removing", null),
+        active: await make("active", "0 days", "active", null),
+      };
+      await sql`update "user" set "deletedAt" = null where id = ${purgeCase.active.id}`;
+      await withConfig((config) => (config.user = { deleteDelay: 7 }));
+    },
+    jobs: () => [
+      { name: "UserDeleteCheck", data: {} },
+      { name: "UserDelete", data: { id: purgeCase.forced.id, force: true } },
+      { name: "UserDelete", data: { id: purgeCase.recent.id } },
+    ],
+    capture: async () => {
+      const rows: Record<string, unknown> = {};
+      for (const [role, { id, folders }] of Object.entries(purgeCase) as [string, { id: string; folders: string[] }][]) {
+        const [user] = await sql`select count(*)::int as n from "user" where id = ${id}`;
+        const [albums] = await sql`select count(*)::int as n from album where "albumName" = ${`${role} album`}`;
+        rows[role] = { user: user.n, albums: albums.n, folders: folders.map((f) => existsSync(join(media, f))) };
+      }
+      return { rows: { users: [rows] }, files: [], keys: Object.entries(purgeCase).map(([role, { id }]: [string, any]) => [id, `<${role}>`]) };
+    },
+    cleanup: async () => {
+      for (const { folders } of Object.values(purgeCase) as { folders: string[] }[]) {
+        for (const folder of folders) rmSync(join(media, folder), { recursive: true, force: true });
+      }
+      await restoreConfig();
+    },
+  },
 ];
+
+// what the integrity flows planted, read back by their captures.
+let integrityCase: any = {};
+let purgeCase: any = {};
+const strays = join(media, "upload", "integrity-jobs");
+
+/** files the untracked scan should and should not find, and the samples the other checks use. */
+async function plantIntegrity() {
+  rmSync(strays, { recursive: true, force: true });
+  mkdirSync(join(strays, ".hidden"), { recursive: true });
+  mkdirSync(join(media, "thumbs", "integrity-jobs"), { recursive: true });
+  for (const name of ["stray.jpg", "STRAY.MOV", ".dot.jpg", "notes.txt", ".hidden/inside.jpg"]) writeFileSync(join(strays, name), name);
+  writeFileSync(join(media, "thumbs", "integrity-jobs", "orphan.webp"), "orphan");
+  Bun.spawnSync(["chown", "-R", "immich:immich", strays, join(media, "thumbs", "integrity-jobs")]);
+  const assets = await sql`select id, "originalPath" as path from asset where id in ${sql(sampleIds)} and "deletedAt" is null order by id limit 4`;
+  const [thumb] = await sql`select id, path from asset_file where "assetId" = ${assets[1].id} and type = 'thumbnail' limit 1`;
+  const roles = {
+    missing: assets[0].id, missingPath: assets[0].path,
+    thumb: thumb.id, thumbPath: thumb.path,
+    changed: assets[2].id, changedPath: assets[2].path,
+    present: assets[3].id, trackedPath: assets[3].path,
+  };
+  return { roles };
+}
+
+/** reports for the refresh and delete flows: some still true, some stale. */
+async function seedIntegrityReports() {
+  const { roles } = integrityCase;
+  const reports: [string, string, string | null, string | null][] = [
+    ["untracked_file", join(strays, "stray.jpg"), null, null],
+    ["untracked_file", join(strays, "gone.jpg"), null, null],
+    ["untracked_file", roles.trackedPath, null, null],
+    ["missing_file", roles.missingPath, roles.missing, null],
+    ["missing_file", join(strays, "nowhere.jpg"), null, roles.thumb],
+    ["checksum_mismatch", roles.changedPath, roles.changed, null],
+  ];
+  for (const [type, path, assetId, fileAssetId] of reports) {
+    await sql`insert into integrity_report (type, path, "assetId", "fileAssetId") values (${type}, ${path}, ${assetId}, ${fileAssetId})`;
+  }
+}
+
+async function integrityRows() {
+  const { roles } = integrityCase;
+  const name = (value: string | null) => Object.entries(roles).find(([, v]) => v === value)?.[0] ?? value;
+  const reports = await sql`select type, path, "assetId", "fileAssetId" from integrity_report`;
+  const planted = [join(strays, "stray.jpg"), join(strays, "STRAY.MOV"), join(media, "thumbs", "integrity-jobs", "orphan.webp")];
+  const assets = await sql`select id, status from asset where id in ${sql([roles.missing, roles.changed, roles.present])}`;
+  const [file] = await sql`select count(*)::int as n from asset_file where id = ${roles.thumb}`;
+  const [checkpoint] = await sql`select value from system_metadata where key = 'integrity-checksum-checkpoint'`;
+  return {
+    reports: reports
+      .map((r: any) => ({ type: r.type, path: r.path.replace(media, "<media>"), asset: name(r.assetId), file: name(r.fileAssetId) }))
+      .sort((a: any, b: any) => `${a.type}${a.path}`.localeCompare(`${b.type}${b.path}`)),
+    assets: assets.map((a: any) => ({ role: name(a.id), status: a.status })).sort((a: any, b: any) => a.role.localeCompare(b.role)),
+    other: [{ thumbRow: file.n, planted: planted.map((p) => existsSync(p)), checkpoint: checkpoint?.value ?? null }],
+  };
+}
 
 const urls: Record<Who, string> = { gallery, imora: "http://127.0.0.1:2286" };
 async function ready(who: Who) {

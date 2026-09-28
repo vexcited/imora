@@ -5,7 +5,7 @@
 // usage (on the container): bun flows.ts [name filter]
 
 import { RedisClient, SQL } from "bun";
-import { readFileSync, statSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
 import { checkResponse } from "./contract";
 import { seedAssets } from "./fixtures";
@@ -95,7 +95,8 @@ class Normalizer {
       })
       // uploads are nested under two hex folders taken from their random name.
       .replace(/\/[0-9a-f]{2}\/[0-9a-f]{2}\/(?=<id)/g, "/xx/xx/")
-      .replace(random, "<random>");
+      .replace(random, "<random>")
+      .replace(/(?<![\d<])1[6-9]\d{11}(?!\d)/g, "<ms>");
   }
 
   value(value: unknown): unknown {
@@ -104,7 +105,10 @@ class Normalizer {
     if (Array.isArray(value)) return value.map((item) => this.value(item));
     if (value instanceof Uint8Array) return `<bytes ${value.length}>`;
     if (value && typeof value === "object") {
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.value(item)]));
+      // a jwt's issue and expiry times are only the second each run happened.
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [key, (key === "iat" || key === "exp") && typeof item === "number" ? "<seconds>" : this.value(item)]),
+      );
     }
     return value;
   }
@@ -255,7 +259,7 @@ class Client {
             etag: response.headers.get("etag")!.startsWith("W/")
               ? // express' file etags are the size and the modification time of the file.
                 response.headers.get("etag")!.replace(/-[0-9a-f]+"$/, '-<mtime>"')
-              : new Normalizer().text(text) === text && !/\d{4}-\d{2}-\d{2}T/.test(text)
+              : new Normalizer().text(text) === text && !/\d{4}-\d{2}-\d{2}T|"iat":/.test(text)
                 ? response.headers.get("etag")
                 : "<etag>",
           }
@@ -3759,6 +3763,144 @@ async function runFlow(flow: Flow, self: Who, other: Who) {
   }
   return run;
 }
+
+// integrity reports and a user by id. the reports point at an asset, an asset file, and at files in
+// a folder of their own, so deleting one trashes, forgets or removes the right thing.
+flow("integrity reports and users by id", async ({ login, client, ids, db, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+
+  await admin.get(`/users/${ids.user}`);
+  await user.get(`/users/${ids.admin}`);
+  await other.get("/users/00000000-0000-4000-8000-000000000000");
+  await other.get("/users/nope");
+  const { data: limited } = await admin.post("/api-keys", { name: "limited", permissions: ["asset.read"] });
+  await client("other").apiKey(limited.secret).get(`/users/${ids.admin}`);
+  await client().apiKey(limited.secret).get("/admin/integrity/summary");
+
+  const dir = "/opt/imora-parity/upload/upload/integrity-api";
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(`${dir}/stray.jpg`, "stray bytes");
+  writeFileSync(`${dir}/kept.jpg`, "kept bytes");
+  const uid = Number(Bun.spawnSync(["id", "-u", "immich"]).stdout.toString());
+  for (const path of [dir, `${dir}/stray.jpg`, `${dir}/kept.jpg`]) chownSync(path, uid, uid);
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "deletedAt" is null and visibility = 'timeline' order by id limit 3`);
+  const [file] = await sql`select id, path from asset_file where "assetId" = ${mine[2]} order by id limit 1`;
+  const [original] = await sql`select "originalPath" as path from asset where id = ${mine[0]}`;
+  const report = async (type: string, path: string, assetId: string | null = null, fileAssetId: string | null = null) =>
+    (await sql`insert into integrity_report (type, path, "assetId", "fileAssetId") values (${type}, ${path}, ${assetId}, ${fileAssetId}) returning id`)[0].id as string;
+  const stray = await report("untracked_file", `${dir}/stray.jpg`);
+  const gone = await report("untracked_file", `${dir}/gone.jpg`);
+  const kept = await report("untracked_file", `${dir}/kept.jpg`);
+  const missingAsset = await report("missing_file", original.path, mine[0]);
+  const missingFile = await report("missing_file", file.path, null, file.id);
+  const mismatch = await report("checksum_mismatch", `${dir}/kept.jpg`, mine[1]);
+
+  await admin.get("/admin/integrity/summary");
+  await user.get("/admin/integrity/summary");
+  for (const type of ["untracked_file", "missing_file", "checksum_mismatch"]) {
+    await other.get(`/admin/integrity/report?type=${type}`);
+    await admin.get(`/admin/integrity/report/${type}/csv`);
+  }
+  await admin.get("/admin/integrity/report?type=nope&cursor=x");
+  await admin.get("/admin/integrity/report");
+  await admin.get("/admin/integrity/report?type=untracked_file&limit=1");
+  await other.get(`/admin/integrity/report?type=untracked_file&cursor=${gone}`);
+  await other.get("/admin/integrity/report?type=untracked_file&cursor=nope");
+  await admin.get("/admin/integrity/report/nope/csv");
+
+  await admin.get(`/admin/integrity/report/${stray}/file`);
+  await other.get(`/admin/integrity/report/${kept}/file`);
+  await admin.get("/admin/integrity/report/0195f0a1-2b3c-7d4e-8f90-123456789abc/file");
+  await admin.get(`/admin/integrity/report/${ids.admin}/file`);
+  await user.get(`/admin/integrity/report/${stray}/file`);
+
+  await admin.delete(`/admin/integrity/report/${stray}`);
+  run.record("stray on disk", existsSync(`${dir}/stray.jpg`));
+  await other.delete(`/admin/integrity/report/${gone}`);
+  await admin.delete(`/admin/integrity/report/${missingAsset}`);
+  await other.delete(`/admin/integrity/report/${missingFile}`);
+  await admin.delete(`/admin/integrity/report/${mismatch}`);
+  await admin.delete("/admin/integrity/report/0195f0a1-2b3c-7d4e-8f90-123456789abc");
+  await admin.delete(`/admin/integrity/report/${ids.admin}`);
+  run.record("kept on disk", existsSync(`${dir}/kept.jpg`));
+  await db("reports", sql`select type, replace(path, ${dir}, '<dir>') as path, "assetId", "fileAssetId" from integrity_report order by type, path`);
+  await db("assets", sql`select id, status, "deletedAt" is not null as trashed from asset where id in ${sql(mine)} order by id`);
+  await db("file", sql`select count(*)::int as n from asset_file where id = ${file.id}`);
+
+  await sql`update "user" set "deletedAt" = now() where id = ${ids.user}`;
+  await admin.get(`/users/${ids.user}`);
+});
+
+// the server's mode, from each of the two servers, once both answer again.
+async function waitForMode(maintenance: boolean) {
+  for (let i = 0; i < 240; i++) {
+    const modes = await Promise.all(
+      Object.values(servers).map((url) =>
+        fetch(`${url}/api/server/config`)
+          .then((r) => (r.ok ? r.json() : undefined))
+          .then((config) => config && !!config.maintenanceMode)
+          .catch(() => undefined),
+      ),
+    );
+    if (modes.every((mode) => mode === maintenance)) return;
+    await Bun.sleep(500);
+  }
+  throw new Error(`the servers did not come back ${maintenance ? "in" : "out of"} maintenance mode`);
+}
+
+// maintenance mode: the routes of a running server, then the maintenance server both restart into,
+// its token taken from the cookie of one server and used on the other.
+flow("maintenance mode", async ({ login, client, run, db }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const anon = client();
+  await anon.get("/admin/maintenance/status");
+  await anon.swap().post("/admin/maintenance/login", {});
+  await anon.post("/admin/maintenance/login", { token: 5 });
+  await admin.get("/admin/maintenance/detect-install");
+  await user.get("/admin/maintenance/detect-install");
+  await admin.post("/admin/maintenance", {});
+  await admin.swap().post("/admin/maintenance", { action: "restore_database" });
+  await admin.post("/admin/maintenance", { action: "x", restoreBackupFilename: 5 });
+  await user.post("/admin/maintenance", { action: "start" });
+  await admin.post("/admin/maintenance", { action: "end" });
+
+  try {
+    await admin.post("/admin/maintenance", { action: "start" });
+    await waitForMode(true);
+    await db("mode", sql`select value - 'secret' as value, length(value->>'secret') as secret from system_metadata where key = 'maintenance-mode'`);
+    const token = admin.cookies.get("immich_maintenance_token")!;
+    const visitor = client();
+    for (const path of ["/server/config", "/server/ping", "/server/version", "/server/features", "/users/me", "/admin/maintenance/status"]) {
+      await visitor.get(path);
+    }
+    await visitor.swap().get("/admin/maintenance/detect-install");
+    await visitor.post("/admin/maintenance", { action: "end" });
+    await visitor.post("/admin/maintenance/login", {});
+    await visitor.post("/admin/maintenance/login", { token: "nope" });
+    await visitor.swap().post("/admin/maintenance/login", { token });
+    await visitor.get("/admin/maintenance/status");
+    await visitor.post("/admin/maintenance", { action: "nope" });
+    await visitor.post("/admin/maintenance", { action: "restore_database" });
+    await visitor.swap().post("/admin/maintenance", { action: "start" });
+    await Bun.sleep(500);
+    await visitor.get("/admin/maintenance/status");
+    const cookie = client();
+    cookie.cookies.set("immich_maintenance_token", token);
+    await cookie.post("/admin/maintenance/login", {});
+    await cookie.swap().post("/admin/maintenance", { action: "end" });
+  } finally {
+    await waitForMode(false).catch(async () => {
+      await sql`update system_metadata set value = '{"isMaintenanceMode":false}' where key = 'maintenance-mode'`;
+      for (const who of ["gallery", "imora"]) Bun.spawnSync(["systemctl", "restart", `imora-parity-${who}`]);
+      await waitForMode(false);
+    });
+  }
+  await db("ended", sql`select value from system_metadata where key = 'maintenance-mode'`);
+  await client().get("/admin/maintenance/status");
+});
 
 // paths where two normalized values differ, with key order reported on its own.
 function compare(gallery: unknown, imora: unknown, path = "", out: string[] = []) {
