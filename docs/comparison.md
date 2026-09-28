@@ -22,7 +22,7 @@ so the web lists below hold the remaining 1,737 features.
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 229 | | 34 |
+| Server API operations | 238 | | 25 |
 | Route map | 10 | 14 | 11 |
 | App shell | 47 | 44 | 75 |
 | Auth | 9 | 5 | 15 |
@@ -38,8 +38,8 @@ so the web lists below hold the remaining 1,737 features.
 | Command palette | 5 | 25 | 71 |
 | Utilities | 32 | 7 | 6 |
 | Fork concepts | 4 | 14 | 18 |
-| Administration | 175 | 200 | 107 |
-| **Web total** | **500** | **584** | **653** |
+| Administration | 176 | 200 | 106 |
+| **Web total** | **501** | **584** | **652** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -61,7 +61,7 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-229 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
+238 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
 status, body, key order, headers, cookies, validation messages and database writes. That is checked by 73 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
@@ -83,6 +83,10 @@ Gallery's OpenAPI schemas.
   ExifTool).
 - [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
 - [x] The admin face cleanup routes, including the scan job, answer like Gallery; Nest's `ParseUUIDPipe` errors included.
+- [x] A config save runs Gallery's worker listeners before answering: classification categories removed or made
+  stricter lose their tags, a new clip model drops or resizes the embeddings, a new pet recognition model purges
+  and reprocesses, and turning suggestions or the version check on queues their jobs. The same listeners run at
+  startup, and Imora runs Gallery's hourly release check.
 
 ### Outside the OpenAPI spec
 
@@ -209,29 +213,29 @@ Gallery's OpenAPI schemas.
 - [x] `GET /oauth/mobile-redirect` redirectOAuthToMobile
 - [x] `POST /oauth/unlink` unlinkOAuthAccount
 
-#### Authentication (admin) (0 of 1)
+#### Authentication (admin) (1 of 1)
 
-- [ ] `POST /admin/auth/unlink-all` unlinkAllOAuthAccountsAdmin
+- [x] `POST /admin/auth/unlink-all` unlinkAllOAuthAccountsAdmin
 
-#### Classification (0 of 1)
+#### Classification (1 of 1)
 
-- [ ] `POST /classification/scan` scanClassification
+- [x] `POST /classification/scan` scanClassification
 
-#### Config (admin) (0 of 3)
+#### Config (admin) (3 of 3)
 
-- [ ] `GET /admin/config` getAdminConfig
-- [ ] `PUT /admin/config` updateAdminConfig
-- [ ] `GET /admin/config/defaults` getAdminConfigDefaults
+- [x] `GET /admin/config` getAdminConfig
+- [x] `PUT /admin/config` updateAdminConfig
+- [x] `GET /admin/config/defaults` getAdminConfigDefaults
 
-#### Config (public) (0 of 2)
+#### Config (public) (2 of 2)
 
-- [ ] `GET /public/config` getPublicConfig
-- [ ] `GET /public/config/defaults` getPublicConfigDefaults
+- [x] `GET /public/config` getPublicConfig
+- [x] `GET /public/config/defaults` getPublicConfigDefaults
 
-#### Config (user) (0 of 2)
+#### Config (user) (2 of 2)
 
-- [ ] `GET /config` getUserConfig
-- [ ] `GET /config/defaults` getUserConfigDefaults
+- [x] `GET /config` getUserConfig
+- [x] `GET /config/defaults` getUserConfigDefaults
 
 #### Download (2 of 2)
 
@@ -2317,7 +2321,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 #### Settings: Authentication
 - [~] OAuth sub-accordion with a docs link. Imora: a Single sign-on group, no docs link
 - [x] Toggle "Login with OAuth"
-- [ ] Button "Unlink all OAuth accounts", with a danger confirmation. Imora: no /admin/auth/unlink-all route
+- [x] Button "Unlink all OAuth accounts", with a danger confirmation
 - [~] Text: Issuer URL, required. Imora: the field exists, not marked required
 - [~] Text: Client ID, required. Imora: the field exists, not marked required
 - [x] Text: Client secret
