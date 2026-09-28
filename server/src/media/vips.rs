@@ -59,6 +59,10 @@ struct Api {
     copy: unsafe extern "C" fn(*mut VImage, Out, ...) -> c_int,
     rot: unsafe extern "C" fn(*mut VImage, Out, c_int, ...) -> c_int,
     flip: unsafe extern "C" fn(*mut VImage, Out, c_int, ...) -> c_int,
+    affine: unsafe extern "C" fn(*mut VImage, Out, c_double, c_double, c_double, c_double, ...) -> c_int,
+    interpolate_new: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    array_double_new: unsafe extern "C" fn(*const c_double, c_int) -> *mut c_void,
+    area_unref: unsafe extern "C" fn(*mut c_void),
     cast: unsafe extern "C" fn(*mut VImage, Out, c_int, ...) -> c_int,
     colourspace: unsafe extern "C" fn(*mut VImage, Out, c_int, ...) -> c_int,
     icc_transform: unsafe extern "C" fn(*mut VImage, Out, *const c_char, ...) -> c_int,
@@ -138,6 +142,10 @@ fn bind(lib: Library) -> Result<Api, libloading::Error> {
         type_from_name: sym!("g_type_from_name"),
         copy: sym!("vips_copy"),
         rot: sym!("vips_rot"),
+        affine: sym!("vips_affine"),
+        interpolate_new: sym!("vips_interpolate_new"),
+        array_double_new: sym!("vips_array_double_new"),
+        area_unref: sym!("vips_area_unref"),
         flip: sym!("vips_flip"),
         cast: sym!("vips_cast"),
         colourspace: sym!("vips_colourspace"),
@@ -287,6 +295,57 @@ impl Image {
         let mut out = ptr::null_mut();
         let status = unsafe { (api.rot)(self.ptr, &mut out, angle, END) };
         output(api, status, out, "rot")
+    }
+
+    /// sharp's `affine(matrix)`: bilinear, the background black and opaque when there is alpha.
+    pub fn affine(&self, matrix: [f64; 4]) -> anyhow::Result<Self> {
+        let api = api()?;
+        let mut out = ptr::null_mut();
+        let interpolate = unsafe { (api.interpolate_new)(c"bilinear".as_ptr()) };
+        let status = if self.has_alpha() {
+            // `ApplyAlpha` scales the opaque alpha up for 16-bit images.
+            let opaque = if matches!(self.interpretation(), INTERPRETATION_RGB16 | INTERPRETATION_GREY16) {
+                255.0 * 256.0
+            } else {
+                255.0
+            };
+            let background: Vec<f64> =
+                (0..self.bands()).map(|i| if i + 1 == self.bands() { opaque } else { 0.0 }).collect();
+            let array = unsafe { (api.array_double_new)(background.as_ptr(), background.len() as c_int) };
+            let status = unsafe {
+                (api.affine)(
+                    self.ptr,
+                    &mut out,
+                    matrix[0],
+                    matrix[1],
+                    matrix[2],
+                    matrix[3],
+                    c"interpolate".as_ptr(),
+                    interpolate,
+                    c"background".as_ptr(),
+                    array,
+                    END,
+                )
+            };
+            unsafe { (api.area_unref)(array) };
+            status
+        } else {
+            unsafe {
+                (api.affine)(
+                    self.ptr,
+                    &mut out,
+                    matrix[0],
+                    matrix[1],
+                    matrix[2],
+                    matrix[3],
+                    c"interpolate".as_ptr(),
+                    interpolate,
+                    END,
+                )
+            }
+        };
+        unsafe { (api.unref)(interpolate) };
+        output(api, status, out, "affine")
     }
 
     pub fn flip(&self, direction: c_int) -> anyhow::Result<Self> {

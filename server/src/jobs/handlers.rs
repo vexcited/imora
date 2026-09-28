@@ -12,6 +12,7 @@ pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(||
     let mut handlers: HashMap<&'static str, Handler> = HashMap::new();
     handlers.insert("AssetGenerateThumbnailsQueueAll", |state, data| Box::pin(thumbnails::queue_all(state, data)));
     handlers.insert("AssetGenerateThumbnails", |state, data| Box::pin(thumbnails::generate(state, data)));
+    handlers.insert("AssetEditThumbnailGeneration", |state, data| Box::pin(thumbnails::edit(state, data)));
     handlers.insert("PersonGenerateThumbnail", |state, data| Box::pin(thumbnails::person(state, data)));
     handlers.insert("AssetExtractMetadataQueueAll", |state, data| Box::pin(metadata::queue_all(state, data)));
     handlers.insert("AssetExtractMetadata", |state, data| Box::pin(metadata::extract(state, data)));
@@ -61,6 +62,8 @@ pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(||
     handlers.insert("AssetEncodeVideoQueueAll", |state, data| Box::pin(transcode::queue_all(state, data)));
     handlers.insert("AssetEncodeVideo", |state, data| Box::pin(transcode::encode(state, data)));
     handlers.insert("FileDelete", |state, data| Box::pin(files::delete(state, data)));
+    handlers.insert("FaceRepairScan", |state, data| Box::pin(crate::face_repair::scan_job(state, data)));
+    handlers.insert("HlsSessionCleanup", |state, data| Box::pin(crate::hls::cleanup_job(state, data)));
     handlers.insert("AssetEmptyTrash", |state, data| Box::pin(trash::empty(state, data)));
     handlers.insert("AssetDeleteCheck", |state, data| Box::pin(trash::check(state, data)));
     handlers.insert("AssetDelete", |state, data| Box::pin(trash::delete(state, data)));

@@ -3,18 +3,21 @@ use axum::{
     extract::{OriginalUri, RawQuery, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
     access::{self, Permission},
+    asset_metadata::{
+        self, AssetCopy, AssetJobs, MetadataBulkDelete, MetadataBulkUpsert, MetadataParams, MetadataUpsert,
+    },
     assets::{self, BulkDelete, BulkUpdate, UpdateAsset},
     auth::{Auth, Shared, perm},
     db::raw::Sql,
     error::{ApiError, ApiResult},
-    http::{Body, Dto, Id, Query, Validator},
+    http::{Body, Dto, Id, Params, Query, Validator},
     media::{self, PRIVATE_WITH_CACHE, SendFile, send_file},
     state::AppState,
 };
@@ -24,10 +27,21 @@ pub fn router() -> Router<AppState> {
         .route("/", post(upload).put(update_all).patch(update_all).delete(delete_all))
         .route("/bulk-upload-check", post(bulk_upload_check))
         .route("/statistics", get(statistics))
+        // gallery's `:id` routes answer the other methods of these paths, with a uuid error.
+        .route("/jobs", post(run_jobs).get(get_one).put(update).patch(update))
+        .route("/copy", put(copy).get(get_one).patch(update))
+        .route("/metadata", put(upsert_bulk).delete(delete_bulk).get(get_one).patch(update))
         .route("/{id}", get(get_one).put(update).patch(update))
+        .route("/{id}/metadata", get(metadata).put(upsert_metadata))
+        .route("/{id}/edits", get(edits_get).put(edits_create).delete(edits_remove))
+        .route("/{id}/metadata/{key}", get(metadata_key).delete(delete_metadata_key))
         .route("/{id}/ocr", get(ocr))
         .route("/{id}/original", get(original))
         .route("/{id}/thumbnail", get(thumbnail))
+        .route("/{id}/video/stream/main.m3u8", get(hls_main).delete(hls_end_main))
+        .route("/{id}/video/stream/{sessionId}", delete(hls_end))
+        .route("/{id}/video/stream/{sessionId}/{variantIndex}/playlist.m3u8", get(hls_media))
+        .route("/{id}/video/stream/{sessionId}/{variantIndex}/{filename}", get(hls_segment))
         .route("/{id}/video/playback", get(playback))
 }
 
@@ -441,4 +455,251 @@ async fn bulk_upload_check(
     Body(dto): Body<crate::upload::BulkUploadCheck>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(crate::upload::bulk_upload_check(&state, &auth, dto).await?))
+}
+
+async fn run_jobs(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetJobCreate>,
+    Body(dto): Body<AssetJobs>,
+) -> ApiResult<StatusCode> {
+    asset_metadata::run_jobs(&state, &auth, dto).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn copy(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetCopy>,
+    Body(dto): Body<AssetCopy>,
+) -> ApiResult<StatusCode> {
+    asset_metadata::copy(&state, &auth, dto).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn upsert_bulk(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetUpdate>,
+    Body(dto): Body<MetadataBulkUpsert>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(asset_metadata::upsert_bulk(&mut state.db(), &auth, dto).await?))
+}
+
+async fn delete_bulk(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetUpdate>,
+    Body(dto): Body<MetadataBulkDelete>,
+) -> ApiResult<StatusCode> {
+    asset_metadata::delete_bulk(&mut state.db(), &auth, dto).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn metadata(State(state): State<AppState>, auth: Auth<perm::AssetRead>, Id(id): Id) -> ApiResult<Json<Value>> {
+    Ok(Json(asset_metadata::get(&mut state.db(), &auth, id).await?))
+}
+
+async fn upsert_metadata(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetUpdate>,
+    Id(id): Id,
+    Body(dto): Body<MetadataUpsert>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(asset_metadata::upsert_one(&mut state.db(), &auth, id, dto).await?))
+}
+
+async fn metadata_key(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetRead>,
+    Params(params): Params<MetadataParams>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(asset_metadata::get_key(&mut state.db(), &auth, params).await?))
+}
+
+async fn delete_metadata_key(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetUpdate>,
+    Params(params): Params<MetadataParams>,
+) -> ApiResult<StatusCode> {
+    asset_metadata::delete_key(&mut state.db(), &auth, params).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn edits_get(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditGet>,
+    Id(id): Id,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::edits::get(&mut state.db(), &auth, id).await?))
+}
+
+async fn edits_create(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditCreate>,
+    Id(id): Id,
+    Body(dto): Body<crate::edits::EditsCreate>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::edits::create(&state, &auth, id, dto).await?))
+}
+
+async fn edits_remove(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditDelete>,
+    Id(id): Id,
+) -> ApiResult<StatusCode> {
+    crate::edits::remove(&state, &auth, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `HlsSessionParamDto`.
+struct HlsSession {
+    id: Uuid,
+    session: Uuid,
+}
+
+impl Dto for HlsSession {
+    fn validate(v: &mut Validator) -> Self {
+        Self { id: v.uuid("id"), session: v.uuid("sessionId") }
+    }
+}
+
+/// `HlsVariantParamDto`, and `HlsSegmentParamDto` with a file name.
+struct HlsVariant {
+    id: Uuid,
+    session: Uuid,
+    variant: i64,
+    filename: Option<String>,
+}
+
+fn hls_variant(v: &mut Validator, with_file: bool) -> HlsVariant {
+    let id = v.uuid("id");
+    let session = v.uuid("sessionId");
+    let variant = v.coerced_int("variantIndex", 0);
+    let filename =
+        with_file.then(|| v.regex_string("filename", r"^(init\.mp4|seg_\d+\.m4s)$", "Invalid HLS segment filename"));
+    HlsVariant { id, session, variant: variant.unwrap_or(0), filename: filename.flatten() }
+}
+
+struct HlsMediaParams(HlsVariant);
+struct HlsSegmentParams(HlsVariant);
+
+impl Dto for HlsMediaParams {
+    fn validate(v: &mut Validator) -> Self {
+        Self(hls_variant(v, false))
+    }
+}
+
+impl Dto for HlsSegmentParams {
+    fn validate(v: &mut Validator) -> Self {
+        Self(hls_variant(v, true))
+    }
+}
+
+/// `HlsPlaylistHeaderDto` and `HlsSegmentHeaderDto`.
+struct HlsPosition(Option<f64>);
+struct HlsInitSegment(Option<i64>);
+
+impl Dto for HlsPosition {
+    fn validate(v: &mut Validator) -> Self {
+        Self(v.coerced_number("x-immich-hls-pos", 0.0, f64::MAX, true))
+    }
+}
+
+impl Dto for HlsInitSegment {
+    fn validate(v: &mut Validator) -> Self {
+        Self(v.optional_coerced_int("x-immich-hls-msn", 0, i64::MAX))
+    }
+}
+
+/// the request headers as the object nest hands a `@Headers()` dto.
+fn header_dto<T: Dto>(headers: &HeaderMap) -> ApiResult<T> {
+    let map = headers
+        .iter()
+        .filter_map(|(name, value)| Some((name.as_str().to_string(), Value::String(value.to_str().ok()?.to_string()))))
+        .collect();
+    crate::http::validate::parse_query(&map)
+}
+
+/// express `res.send` of a playlist: the charset, a strong etag and 304 when it still matches.
+fn playlist(headers: &HeaderMap, text: String) -> Response {
+    let tag = crate::http::middleware::etag(text.as_bytes());
+    let cache = [(header::CACHE_CONTROL, "no-cache")];
+    if crate::http::middleware::is_fresh(headers, &tag) {
+        return (StatusCode::NOT_MODIFIED, cache, [(header::ETAG, tag)]).into_response();
+    }
+    let content_type = format!("{}; charset=utf-8", crate::hls::PLAYLIST_CONTENT_TYPE);
+    (cache, [(header::CONTENT_TYPE, content_type), (header::ETAG, tag)], text).into_response()
+}
+
+/// nest sets a route's `@Header` once the guards pass, so errors past authentication carry it too.
+fn no_cache(result: ApiResult<Response>) -> Response {
+    let mut response = result.unwrap_or_else(IntoResponse::into_response);
+    response.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache"));
+    response
+}
+
+async fn hls_main(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetView>>,
+    id: Result<Id, ApiError>,
+    headers: HeaderMap,
+) -> Response {
+    no_cache(async { Ok(playlist(&headers, crate::hls::main_playlist(&state, &auth, id?.0).await?)) }.await)
+}
+
+async fn hls_media(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetView>>,
+    params: Result<Params<HlsMediaParams>, ApiError>,
+    headers: HeaderMap,
+) -> Response {
+    no_cache(
+        async {
+            let Params(HlsMediaParams(params)) = params?;
+            let HlsPosition(position) = header_dto(&headers)?;
+            let text =
+                crate::hls::media_playlist(&state, &auth, params.id, params.session, params.variant, position).await?;
+            Ok(playlist(&headers, text))
+        }
+        .await,
+    )
+}
+
+async fn hls_segment(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetView>>,
+    Params(HlsSegmentParams(params)): Params<HlsSegmentParams>,
+    request: Request,
+) -> ApiResult<Response> {
+    let HlsInitSegment(init) = header_dto(request.headers())?;
+    let filename = params.filename.unwrap_or_default();
+    let path = crate::hls::segment(&state, &auth, params.id, params.session, params.variant, &filename, init)
+        .await
+        .map_err(ApiError::in_send_file)?;
+    let options = SendFile {
+        content_type: Some("video/mp4"),
+        cache_control: PRIVATE_WITH_CACHE,
+        file_name: None,
+        disposition: "inline",
+    };
+    send_file(&path, request, options).await
+}
+
+async fn hls_end(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetView>>,
+    Params(params): Params<HlsSession>,
+) -> ApiResult<StatusCode> {
+    crate::hls::end_session(&state, &auth, params.id, params.session).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE :id/video/stream/:sessionId` with `main.m3u8` as the session.
+async fn hls_end_main(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetView>>,
+    axum::extract::Path(params): axum::extract::Path<std::collections::HashMap<String, String>>,
+) -> ApiResult<StatusCode> {
+    let mut map: serde_json::Map<String, Value> = params.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+    map.insert("sessionId".into(), Value::String("main.m3u8".into()));
+    let params: HlsSession = crate::http::validate::parse_query(&map)?;
+    crate::hls::end_session(&state, &auth, params.id, params.session).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

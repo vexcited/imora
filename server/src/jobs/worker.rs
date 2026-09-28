@@ -315,6 +315,7 @@ async fn follow_up(state: &AppState, name: &str, data: &Value, _status: JobStatu
             state.socket.send("on_person_thumbnail", owner, vec![group]);
         }
         "AssetGenerateThumbnails" => super::follow_up::after_thumbnails(state, data).await?,
+        "AssetEditThumbnailGeneration" => super::follow_up::after_edit(state, data).await?,
         "SmartSearch" => {
             if data.get("source").and_then(Value::as_str) == Some("upload") {
                 state.jobs.queue(JobItem::new("AssetDetectDuplicates", data.clone())).await?;

@@ -52,7 +52,7 @@ fn can_be_transparent(name: &str) -> bool {
     TRANSPARENT_CAPABLE.contains(&extension(name).as_str())
 }
 
-fn process_invalid_images() -> bool {
+pub fn process_invalid_images() -> bool {
     std::env::var("IMMICH_PROCESS_INVALID_IMAGES").as_deref() == Ok("true")
 }
 
@@ -272,8 +272,8 @@ async fn extract_image(path: &Path, min_size: i32) -> Option<(Vec<u8>, &'static 
 /// the edits an asset carries, as sharp applies them: a crop, then 90 degree turns and mirrors.
 struct Edits {
     crop: Option<Crop>,
-    /// `(angle, flop)` after the resize.
-    turn: (i32, bool),
+    /// sharp's `affine([[a, b], [c, d]])`, applied after the resize.
+    affine: Option<[f64; 4]>,
 }
 
 /// `createAffineMatrix` of the rotate and mirror edits, read back as a rotation and a flop.
@@ -315,19 +315,8 @@ fn edits(asset: &Value) -> Option<Edits> {
             m[1] * next[2] + m[3] * next[3],
         ];
     }
-    let [a, b, c, d] = m.map(|v| v.round() as i32);
-    use crate::media::vips::{ANGLE_D0, ANGLE_D90, ANGLE_D180, ANGLE_D270};
-    let turn = match (a, b, c, d) {
-        (-1, 0, 0, 1) => (ANGLE_D0, true),
-        (1, 0, 0, -1) => (ANGLE_D180, true),
-        (-1, 0, 0, -1) => (ANGLE_D180, false),
-        (0, -1, 1, 0) => (ANGLE_D90, false),
-        (0, 1, -1, 0) => (ANGLE_D270, false),
-        (0, 1, 1, 0) => (ANGLE_D90, true),
-        (0, -1, -1, 0) => (ANGLE_D270, true),
-        _ => (ANGLE_D0, false),
-    };
-    Some(Edits { crop, turn })
+    let affine = list.iter().any(|e| e["action"] == "rotate" || e["action"] == "mirror").then_some(m);
+    Some(Edits { crop, affine })
 }
 
 /// `generateImageThumbnails`.
@@ -365,7 +354,7 @@ async fn image_thumbnails(
         orientation,
         size: (!convert_fullsize).then_some(preview_size),
         crop: None,
-        turn: None,
+        affine: None,
     };
     let is_transparent_input = extracted.is_none() && can_be_transparent(original_path);
     let raw = {
@@ -419,7 +408,7 @@ async fn image_thumbnails(
         orientation: None,
         size: None,
         crop: applied.as_ref().and_then(|e| e.crop),
-        turn: applied.as_ref().map(|e| e.turn),
+        affine: applied.as_ref().and_then(|e| e.affine),
     };
     let quality = |section: &str| image[section]["quality"].as_i64().unwrap_or(80) as i32;
     let size = |section: &str| image[section]["size"].as_i64().map(|s| s as i32);
@@ -830,7 +819,7 @@ pub async fn person(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
             orientation: None,
             size: Some(FACE_THUMBNAIL_SIZE),
             crop: Some(crop),
-            turn: None,
+            affine: None,
         };
         sharp::thumbnail(Input::Raw(&raw), &options, Format::Jpeg, quality, false, &output)
     })
@@ -863,4 +852,217 @@ mod tests {
         assert!(!is_srgb(&json!({ "bitsPerSample": 16 })));
         assert!(is_srgb(&json!({})));
     }
+}
+
+/// the thumbhash of the unedited image, `extractOriginalImage` then `generateThumbhash` without edits.
+async fn original_thumbhash(asset: &Value, config: &Value, original: &Path) -> anyhow::Result<Vec<u8>> {
+    let image = &config["image"];
+    let exif = &asset["exifInfo"];
+    let file_name = asset["originalFileName"].as_str().unwrap_or_default();
+    let preview_size = image["preview"]["size"].as_i64().unwrap_or(1440) as i32;
+    let extract_embedded = image["extractEmbedded"].as_bool() == Some(true) && is_raw(file_name);
+    let extracted = if extract_embedded { extract_image(original, preview_size).await } else { None };
+    let original_path = asset["originalPath"].as_str().unwrap_or_default();
+    let generate_fullsize = (image["fullsize"]["enabled"].as_bool() == Some(true)
+        || exif["projectionType"] == "EQUIRECTANGULAR")
+        && !is_web_supported(original_path);
+    let convert_fullsize =
+        generate_fullsize && extracted.as_ref().is_none_or(|(_, format)| !is_web_supported(&format!(" .{format}")));
+    let colorspace =
+        if is_srgb(exif) { Colorspace::Srgb } else { Colorspace::parse(image["colorspace"].as_str().unwrap_or("p3")) };
+    let orientation = extracted
+        .as_ref()
+        .and_then(|_| exif["orientation"].as_str().and_then(|o| o.parse::<i32>().ok()).filter(|o| *o != 0));
+    let decode = Options {
+        colorspace: Some(colorspace),
+        process_invalid_images: process_invalid_images(),
+        orientation,
+        size: (!convert_fullsize).then_some(preview_size),
+        crop: None,
+        affine: None,
+    };
+    let base = Options {
+        colorspace: Some(colorspace),
+        process_invalid_images: false,
+        orientation: None,
+        size: None,
+        crop: None,
+        affine: None,
+    };
+    let original = original.to_path_buf();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let raw = match &extracted {
+            Some((buffer, _)) => sharp::decode(Input::Buffer(buffer), &decode)?,
+            None => sharp::decode(Input::File(&original), &decode)?,
+        };
+        sharp::thumbhash(Input::Raw(&raw), &base)
+    })
+    .await?
+}
+
+async fn set_thumbhash(state: &AppState, asset: &Value, id: &str, thumbhash: &[u8]) -> anyhow::Result<()> {
+    let hex: String = thumbhash.iter().map(|b| format!("{b:02x}")).collect();
+    if asset["thumbhash"].as_str() != Some(hex.as_str()) {
+        db::execute(
+            state,
+            r#"update "asset" set "id" = $1::uuid, "thumbhash" = decode($2, 'hex') where "id" = $3::uuid"#,
+            vec![id.to_owned(), hex, id.to_owned()],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// `AssetEditThumbnailGeneration`: the edited files of an image, a trimmed video, or the cleanup after
+/// a video's edits were removed.
+pub async fn edit(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
+    let id = data["id"].as_str().unwrap_or_default().to_owned();
+    let config = db::config(&state).await?;
+    let Some(asset) = thumbnail_asset(&state, &id).await? else {
+        tracing::warn!("Thumbnail generation failed for asset {id}: not found in database or missing metadata");
+        return Ok(JobStatus::Failed);
+    };
+    let original = PathBuf::from(asset["originalPath"].as_str().unwrap_or_default());
+    let edits = asset["edits"].as_array().cloned().unwrap_or_default();
+    let edited_files: Vec<Value> = asset["files"]
+        .as_array()
+        .map(|files| files.iter().filter(|f| f["isEdited"] == true).cloned().collect())
+        .unwrap_or_default();
+    let is_video = asset["type"] == "VIDEO";
+
+    if is_video && let Some(trim) = edits.iter().find(|e| e["action"] == "trim") {
+        return video_trim(&state, &asset, &config, trim, &original, &edited_files).await;
+    }
+
+    if is_video && edits.is_empty() {
+        // undoing a trim: the edited files go and the thumbnails come from the original again.
+        sync_files(&state, &id, &edited_files, &[]).await?;
+        let video = db::rows(
+            &state,
+            r#"select "asset_file"."id", "asset_file"."path" from "asset_file" where "asset_file"."assetId" = $1::uuid and "asset_file"."type" = 'encoded_video' and "asset_file"."isEdited" = true"#,
+            vec![id.clone()],
+        )
+        .await?;
+        if let Some(video) = video.first() {
+            db::execute(
+                &state,
+                r#"delete from "asset_file" where "id" = any($1::uuid[])"#,
+                vec![format!("{{{}}}", video["id"].as_str().unwrap_or_default())],
+            )
+            .await?;
+            state.jobs.queue(JobItem::new("FileDelete", json!({ "files": [video["path"]] }))).await?;
+        }
+        state.jobs.queue(JobItem::new("AssetGenerateThumbnails", json!({ "id": id }))).await?;
+        return Ok(JobStatus::Success);
+    }
+
+    let generated = edited_thumbnails(&state, &asset, &config, &original).await?;
+    let new_files = generated.as_ref().map(|g| g.files.as_slice()).unwrap_or_default();
+    sync_files(&state, &id, &edited_files, new_files).await?;
+    let thumbhash = match &generated {
+        Some(generated) => generated.thumbhash.clone(),
+        None => original_thumbhash(&asset, &config, &original).await?,
+    };
+    set_thumbhash(&state, &asset, &id, &thumbhash).await?;
+
+    // the edited full size gives the dimensions, else the exif ones.
+    let (width, height) = match generated.as_ref().and_then(|g| g.files.iter().find(|f| f.kind == "fullsize")) {
+        Some(file) => {
+            let path = file.path.clone();
+            let (w, h, _) = tokio::task::spawn_blocking(move || sharp::metadata(Input::File(&path))).await??;
+            (w as f64, h as f64)
+        }
+        None => dimensions(&asset["exifInfo"]),
+    };
+    db::execute(
+        &state,
+        r#"update "asset" set "id" = $1::uuid, "width" = $2::integer, "height" = $3::integer where "id" = $1::uuid"#,
+        vec![id.clone(), (width as i64).to_string(), (height as i64).to_string()],
+    )
+    .await?;
+    Ok(JobStatus::Success)
+}
+
+/// `handleVideoTrim`: a stream copy of the kept part, its thumbnails from a frame 10% in.
+async fn video_trim(
+    state: &AppState,
+    asset: &Value,
+    config: &Value,
+    trim: &Value,
+    original: &Path,
+    edited_files: &[Value],
+) -> anyhow::Result<JobStatus> {
+    let id = asset["id"].as_str().unwrap_or_default().to_owned();
+    let owner = asset["ownerId"].as_str().unwrap_or_default();
+    let start = trim["parameters"]["startTime"].as_f64().unwrap_or(0.0);
+    let end = trim["parameters"]["endTime"].as_f64().unwrap_or(0.0);
+    let duration = end - start;
+    let number = |n: f64| if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") };
+
+    let output = nested_path(state, "encoded-video", owner, &format!("{id}_edited.mp4"));
+    ensure_folder(&output)?;
+    let temp = PathBuf::from(format!("{}.tmp-{}.mp4", output.display(), uuid::Uuid::new_v4()));
+    let command = crate::media::ffmpeg::Command {
+        input_options: vec!["-ss".into(), number(start)],
+        output_options: vec![
+            "-t".into(),
+            number(duration),
+            "-c".into(),
+            "copy".into(),
+            "-avoid_negative_ts".into(),
+            "make_zero".into(),
+        ],
+        two_pass: false,
+    };
+    if let Err(error) = crate::media::ffmpeg::transcode(original, &temp, &command).await {
+        tracing::error!("FFmpeg trim failed for asset {id}: {error}");
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Ok(JobStatus::Failed);
+    }
+    tokio::fs::rename(&temp, &output).await?;
+
+    let frame = PathBuf::from(format!("{}.frame-{}.jpg", output.display(), uuid::Uuid::new_v4()));
+    let result: anyhow::Result<JobStatus> = async {
+        let probed = crate::media::probe::probe(&output).await?;
+        let new_duration = if probed.format.duration > 0.0 {
+            (probed.format.duration * 1000.0).round() as i64
+        } else {
+            (duration * 1000.0).round() as i64
+        };
+        let extract = crate::media::ffmpeg::Command {
+            input_options: vec!["-ss".into(), number(duration * 0.1)],
+            output_options: vec!["-frames:v".into(), "1".into(), "-q:v".into(), "2".into()],
+            two_pass: false,
+        };
+        crate::media::ffmpeg::transcode(&output, &frame, &extract).await?;
+        let mut from_frame = asset.clone();
+        from_frame["originalPath"] = json!(frame.to_string_lossy());
+        let generated = image_thumbnails(state, &from_frame, config, true, &frame).await?;
+        let _ = tokio::fs::remove_file(&frame).await;
+
+        let mut files = vec![NewFile {
+            kind: "encoded_video",
+            path: output.clone(),
+            is_edited: true,
+            is_progressive: false,
+            is_transparent: false,
+        }];
+        files.extend(generated.files);
+        sync_files(state, &id, edited_files, &files).await?;
+        db::execute(
+            state,
+            r#"update "asset" set "id" = $1::uuid, "duration" = $2::integer where "id" = $1::uuid"#,
+            vec![id.clone(), new_duration.to_string()],
+        )
+        .await?;
+        set_thumbhash(state, asset, &id, &generated.thumbhash).await?;
+        Ok(JobStatus::Success)
+    }
+    .await;
+    if let Err(error) = &result {
+        tracing::error!("Trim post-processing failed for asset {id}: {error}");
+        let _ = tokio::fs::remove_file(&output).await;
+        let _ = tokio::fs::remove_file(&frame).await;
+    }
+    result
 }

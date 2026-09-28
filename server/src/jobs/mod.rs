@@ -5,7 +5,7 @@
 
 pub mod bullmq;
 mod classification;
-mod db;
+pub mod db;
 mod duplicates;
 mod faces;
 mod files;
@@ -18,14 +18,14 @@ pub mod nightly;
 mod ocr;
 mod pets;
 pub mod queues;
-mod recognition;
+pub mod recognition;
 mod sidecar;
 mod smart_search;
-mod storage_core;
+pub mod storage_core;
 mod storage_template;
 mod suggestions;
 mod tags;
-mod thumbnails;
+pub mod thumbnails;
 mod transcode;
 mod trash;
 pub mod worker;

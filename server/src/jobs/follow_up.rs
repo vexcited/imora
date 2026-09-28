@@ -128,3 +128,34 @@ async fn upload_events(state: &AppState, id: &str) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// after `AssetEditThumbnailGeneration`: `AssetEditReadyV2` for the owner, with the asset and its edits.
+pub async fn after_edit(state: &AppState, data: &Value) -> anyhow::Result<()> {
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let iso = crate::people::iso;
+    let rows = super::db::rows(
+        state,
+        &format!(
+            r#"select "id", "ownerId", "originalFileName", encode("thumbhash", 'base64') as "thumbhash", encode("checksum", 'base64') as "checksum", {} as "fileCreatedAt", {} as "fileModifiedAt", {} as "createdAt", {} as "localDateTime", "duration", "type", {} as "deletedAt", "isFavorite", "visibility", "livePhotoVideoId", "stackId", "libraryId", "width", "height", "isEdited" from "asset" where "asset"."id" = $1::uuid limit 1"#,
+            iso(r#""fileCreatedAt""#),
+            iso(r#""fileModifiedAt""#),
+            iso(r#""createdAt""#),
+            iso(r#""localDateTime""#),
+            iso(r#""deletedAt""#)
+        ),
+        vec![id.into()],
+    )
+    .await?;
+    let Some(asset) = rows.into_iter().next() else {
+        return Ok(());
+    };
+    let edits = super::db::rows(
+        state,
+        r#"select "asset_edit"."id", "asset_edit"."assetId", "asset_edit"."sequence", "asset_edit"."action", "asset_edit"."parameters" from "asset_edit" where "assetId" = $1::uuid order by "sequence" asc"#,
+        vec![id.into()],
+    )
+    .await?;
+    let owner = asset["ownerId"].as_str().unwrap_or_default().to_owned();
+    state.socket.send("AssetEditReadyV2", &owner, vec![serde_json::json!({ "asset": asset, "edit": edits })]);
+    Ok(())
+}

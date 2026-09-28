@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{find_or_fail, json_row, json_rows, list, map, person_json, unsupported, uuid_of};
+use super::{find_or_fail, json_row, json_rows, list, map, person_json, uuid_of};
 use crate::{
     access::{self, Permission},
     auth::AuthContext,
@@ -516,16 +516,8 @@ pub async fn asset_faces(db: &mut toasty::Db, auth: &AuthContext, asset: Uuid) -
     let rows = json_rows(sql, db).await?;
 
     // `getForFaces`, which needs the exif row and reads the edits.
-    let mut sql = Sql::default();
-    let id = sql.param(asset);
-    sql.push(&format!(
-        r#"select (select count(*) from "asset_edit" where "asset_edit"."assetId" = "asset"."id")::text
-        from "asset" inner join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where "asset"."id" = {id}::uuid"#
-    ));
-    let edits = sql.text(db).await?.ok_or_else(|| ApiError::internal("no result"))?;
-    if edits != "0" {
-        return Err(unsupported("faces of edited assets"));
-    }
+    let (edits, size) =
+        crate::transform::edits_and_size(db, asset).await?.ok_or_else(|| ApiError::internal("no result"))?;
 
     let mut identities: Vec<(Uuid, Uuid)> = Vec::new();
     let mut faces = Vec::new();
@@ -540,7 +532,16 @@ pub async fn asset_faces(db: &mut toasty::Db, auth: &AuthContext, asset: Uuid) -
         {
             identities.push((group, identity));
         }
-        faces.push(map_face(&row["face"], person));
+        let mut face = map_face(&row["face"], person);
+        if let Some(object) = face.as_object_mut() {
+            let image = if size == (0.0, 0.0) {
+                (row["face"]["imageWidth"].as_f64().unwrap_or(0.0), row["face"]["imageHeight"].as_f64().unwrap_or(0.0))
+            } else {
+                size
+            };
+            crate::transform::face_box(object, &crate::transform::Edits(&edits), image);
+        }
+        faces.push(face);
     }
 
     let mut resolved: Vec<(Uuid, Value)> = Vec::new();
@@ -584,27 +585,48 @@ pub async fn create_face(db: &mut toasty::Db, auth: &AuthContext, dto: FaceCreat
     let mut sql = Sql::default();
     let id = sql.param(dto.asset_id);
     sql.push(&format!(
-        r#"select (select count(*) from "asset_edit" where "asset_edit"."assetId" = "asset"."id")::text from "asset" where "asset"."id" = {id}::uuid"#
+        r#"select json_build_object('width', "asset"."width", 'height', "asset"."height", 'exifWidth', "asset_exif"."exifImageWidth", 'exifHeight', "asset_exif"."exifImageHeight", 'orientation', "asset_exif"."orientation", 'edits', (select coalesce(json_agg(agg), '[]') from (select "asset_edit"."action", "asset_edit"."parameters" from "asset_edit" where "asset_edit"."assetId" = "asset"."id") as agg))::text from "asset" left join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where "asset"."id" = {id}::uuid"#
     ));
-    let edits = sql.text(db).await?;
+    let asset = sql.text(db).await?;
     let person = find_or_fail(db, dto.person_id).await?;
-    let Some(edits) = edits else {
+    let Some(asset) = asset else {
         return Err(ApiError::not_found_message("Asset not found"));
     };
-    if edits != "0" {
-        return Err(unsupported("faces on edited assets"));
+    let asset: Value = serde_json::from_str(&asset).map_err(ApiError::internal)?;
+    let edits = asset["edits"].as_array().cloned().unwrap_or_default();
+    let (mut top_left, mut bottom_right) =
+        ((dto.x as f64, dto.y as f64), ((dto.x + dto.width) as f64, (dto.y + dto.height) as f64));
+    let (mut image_width, mut image_height) = (dto.image_width, dto.image_height);
+    // the box was drawn on the edited preview, gallery moves it back onto the original photo.
+    if !edits.is_empty() {
+        let n = |k: &str| asset[k].as_f64().filter(|v| *v != 0.0);
+        let (Some(width), Some(height), Some(_), Some(_)) = (n("width"), n("height"), n("exifWidth"), n("exifHeight"))
+        else {
+            return Err(ApiError::bad_request("Asset does not have valid dimensions"));
+        };
+        let scale = width / dto.image_width as f64;
+        let points = [(top_left.0 * scale, top_left.1 * scale), (bottom_right.0 * scale, bottom_right.1 * scale)];
+        let (moved, _, _) =
+            crate::transform::transform_points(&points, &crate::transform::Edits(&edits), (width, height), true);
+        let (a, b) = (moved[0], moved[1]);
+        top_left = (a.0.min(b.0), a.1.min(b.1));
+        bottom_right = (a.0.max(b.0), a.1.max(b.1));
+        let (w, h) = crate::transform::dimensions(n("exifWidth"), n("exifHeight"), asset["orientation"].as_str());
+        (image_width, image_height) = (w as i64, h as i64);
     }
+    // `Math.round` rounds halves up.
+    let round = |v: f64| (v + 0.5).floor() as i64;
 
     let mut sql = Sql::default();
     let values = [
         format!("{}::uuid", sql.param(dto.person_id)),
         format!("{}::uuid", sql.param(dto.asset_id)),
-        format!("{}::int", sql.param(dto.image_height)),
-        format!("{}::int", sql.param(dto.image_width)),
-        format!("{}::int", sql.param(dto.x)),
-        format!("{}::int", sql.param(dto.x + dto.width)),
-        format!("{}::int", sql.param(dto.y)),
-        format!("{}::int", sql.param(dto.y + dto.height)),
+        format!("{}::int", sql.param(image_height)),
+        format!("{}::int", sql.param(image_width)),
+        format!("{}::int", sql.param(round(top_left.0))),
+        format!("{}::int", sql.param(round(bottom_right.0))),
+        format!("{}::int", sql.param(round(top_left.1))),
+        format!("{}::int", sql.param(round(bottom_right.1))),
     ];
     sql.push(&format!(
         r#"insert into "asset_face" ("personGroupId", "assetId", "imageHeight", "imageWidth", "boundingBoxX1", "boundingBoxX2",

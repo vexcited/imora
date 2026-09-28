@@ -78,8 +78,8 @@ pub struct Options {
     pub size: Option<i32>,
     /// a crop in pixels of the input, `edits: [{ action: 'crop' }]`.
     pub crop: Option<Crop>,
-    /// the rotate and mirror edits, `(angle, flop)` applied after the resize like sharp's `affine`.
-    pub turn: Option<(i32, bool)>,
+    /// the rotate and mirror edits as sharp's `affine` matrix, applied after the resize like sharp.
+    pub affine: Option<[f64; 4]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -183,8 +183,19 @@ fn process(input: &Input, options: &Options, fit: Fit) -> anyhow::Result<Process
         }
     }
 
-    // an explicit `rotate(angle)` before `resize()` sets sharp's `rotateBefore`: flip, flop, then rotate.
-    if angle != vips::ANGLE_D0 && options.size.is_some() {
+    // `extract()` after auto orientation sets sharp's `orientBefore`: orient, then crop.
+    if options.crop.is_some() {
+        if auto_angle != vips::ANGLE_D0 {
+            image = image.rot(auto_angle)?;
+        }
+        if auto_flop {
+            image = image.flip(vips::DIRECTION_HORIZONTAL)?;
+        }
+        (auto_angle, auto_flop) = (vips::ANGLE_D0, false);
+    }
+
+    // an explicit `rotate(angle)` before `resize()` or `extract()` sets sharp's `rotateBefore`: flip, flop, then rotate.
+    if angle != vips::ANGLE_D0 && (options.size.is_some() || options.crop.is_some()) {
         if flip {
             image = image.flip(vips::DIRECTION_VERTICAL)?;
         }
@@ -244,13 +255,8 @@ fn process(input: &Input, options: &Options, fit: Fit) -> anyhow::Result<Process
     if angle != vips::ANGLE_D0 {
         image = image.rot(angle)?;
     }
-    if let Some((turn, turn_flop)) = options.turn {
-        if turn != vips::ANGLE_D0 {
-            image = image.rot(turn)?;
-        }
-        if turn_flop {
-            image = image.flip(vips::DIRECTION_HORIZONTAL)?;
-        }
+    if let Some(matrix) = options.affine {
+        image = image.affine(matrix)?;
     }
     Ok(Processed { image, processing_profile })
 }
