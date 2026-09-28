@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route("/me", get(me).put(update_me).patch(update_me))
         .route("/me/calendar-heatmap", get(my_calendar_heatmap))
         .route("/me/preferences", get(my_preferences).put(update_my_preferences).patch(update_my_preferences))
+        .route("/me/onboarding", get(my_onboarding).put(set_my_onboarding).delete(delete_my_onboarding))
         .route("/profile-image", axum::routing::post(create_profile_image).delete(delete_profile_image))
         .route("/{id}/profile-image", get(profile_image))
 }
@@ -138,5 +139,46 @@ async fn delete_profile_image(
     auth: Auth<perm::UserProfileImageDelete>,
 ) -> ApiResult<axum::http::StatusCode> {
     profile_image::delete(&state, auth.user.id).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// `getOnboarding`: the flag of the `onboarding` metadata, false without one.
+async fn my_onboarding(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserOnboardingRead>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mut sql = crate::db::raw::Sql::default();
+    let user = sql.param(auth.user.id);
+    sql.push(&format!(
+        r#"select (value -> 'isOnboarded')::text from user_metadata where "userId" = {user}::uuid and key = 'onboarding'"#
+    ));
+    let flag = sql.text(&mut state.db()).await?;
+    Ok(Json(serde_json::json!({ "isOnboarded": flag.as_deref() == Some("true") })))
+}
+
+async fn set_my_onboarding(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserOnboardingUpdate>,
+    Body(dto): Body<crate::routes::system_metadata::Onboarding>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let value = serde_json::json!({ "isOnboarded": dto.is_onboarded });
+    let mut sql = crate::db::raw::Sql::default();
+    let (user, stored) = (sql.param(auth.user.id), sql.param(&value));
+    sql.push(&format!(
+        r#"insert into user_metadata ("userId", key, value) values ({user}::uuid, 'onboarding', {stored}::jsonb)
+          on conflict ("userId", key) do update set key = 'onboarding', value = {stored}::jsonb returning key"#
+    ));
+    sql.text(&mut state.db()).await?;
+    Ok(Json(value))
+}
+
+async fn delete_my_onboarding(
+    State(state): State<AppState>,
+    auth: Auth<perm::UserOnboardingDelete>,
+) -> ApiResult<axum::http::StatusCode> {
+    let mut sql = crate::db::raw::Sql::default();
+    let user = sql.param(auth.user.id);
+    sql.push(&format!(r#"delete from user_metadata where "userId" = {user}::uuid and key = 'onboarding'"#));
+    sql.execute(&mut state.db()).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

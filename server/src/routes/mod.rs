@@ -23,7 +23,9 @@ mod sessions;
 mod shared_links;
 mod stacks;
 mod storage_migration;
+mod sync;
 mod system_config;
+pub(crate) mod system_metadata;
 mod timeline;
 mod trash;
 mod users;
@@ -69,6 +71,8 @@ pub fn api() -> Router<AppState> {
         .nest("/public/config", config::public_config())
         .nest("/admin/auth", config::admin_auth())
         .nest("/classification", config::classification())
+        .nest("/sync", sync::router())
+        .nest("/system-metadata", system_metadata::router())
         .nest("/queues", queues::queues())
         .nest("/storage-migration", storage_migration::router())
         .nest("/jobs", queues::jobs())
@@ -320,6 +324,18 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/public/config/defaults") => "getPublicConfigDefaults",
         ("POST", "/admin/auth/unlink-all") => "unlinkAllOAuthAccountsAdmin",
         ("POST", "/classification/scan") => "scanClassification",
+        ("POST", "/sync/stream") => "getSyncStream",
+        ("GET", "/sync/ack") => "getSyncAck",
+        ("POST", "/sync/ack") => "sendSyncAck",
+        ("DELETE", "/sync/ack") => "deleteSyncAck",
+        ("GET", "/system-metadata/admin-onboarding") => "getAdminOnboarding",
+        ("POST", "/system-metadata/admin-onboarding") => "updateAdminOnboarding",
+        ("GET", "/system-metadata/reverse-geocoding-state") => "getReverseGeocodingState",
+        ("GET", "/system-metadata/version-check-state") => "getVersionCheckState",
+        ("GET", "/system-config/storage-template-options") => "getStorageTemplateOptions",
+        ("GET", "/users/me/onboarding") => "getUserOnboarding",
+        ("PUT", "/users/me/onboarding") => "setUserOnboarding",
+        ("DELETE", "/users/me/onboarding") => "deleteUserOnboarding",
         ("GET", "/notifications") => "getNotifications",
         ("PUT", "/notifications") => "updateNotifications",
         ("DELETE", "/notifications") => "deleteNotifications",

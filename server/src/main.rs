@@ -37,6 +37,7 @@ mod socket;
 mod stacks;
 mod state;
 mod storage_migration;
+mod sync;
 mod system_config;
 mod timeline;
 mod transform;
