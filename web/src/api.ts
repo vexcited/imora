@@ -31,6 +31,7 @@ export type ServerConfig = {
   loginPageMessage: string;
   oauthButtonText: string;
   isInitialized: boolean;
+  isOnboarded: boolean;
   externalDomain: string;
   trashDays: number;
   mapDarkStyleUrl: string;
@@ -79,6 +80,7 @@ export type LoginResponse = {
   name: string;
   isAdmin: boolean;
   shouldChangePassword: boolean;
+  isOnboarded: boolean;
 };
 
 export type Session = {
@@ -98,7 +100,21 @@ export const auth = {
   oauthCallback: (url: string) => api<LoginResponse>("POST", "/oauth/callback", { url }),
   oauthLink: (url: string) => api<User>("POST", "/oauth/link", { url }),
   oauthUnlink: () => api<User>("POST", "/oauth/unlink"),
+  /** the first account of a new server, which becomes its admin. */
+  adminSignUp: (email: string, password: string, name: string) =>
+    api<User>("POST", "/auth/admin-sign-up", { email, password, name }),
 };
+
+export const onboarding = {
+  /** marks the signed in user as onboarded. */
+  finishUser: () => api<{ isOnboarded: boolean }>("PUT", "/users/me/onboarding", { isOnboarded: true }),
+  /** marks the server as set up, admins only. */
+  finishServer: () => api<void>("POST", "/system-metadata/admin-onboarding", { isOnboarded: true }),
+};
+
+/** where a sign in goes next, gallery's `Route.continue`: only paths on this site. */
+export const continueUrl = (value: string | null | undefined, fallback = "/photos") =>
+  value && value.startsWith("/") && !value.startsWith("//") ? value : fallback;
 
 export const sessions = {
   list: () => api<Session[]>("GET", "/sessions"),

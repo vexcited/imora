@@ -23,7 +23,9 @@ import Spinner from "./Spinner";
 
 function RedirectToLogin() {
   const navigate = useNavigate();
-  navigate("/auth/login", { replace: true });
+  // gallery's `continue`, so signing in comes back to the page asked for.
+  const here = window.location.pathname + window.location.search;
+  navigate(here === "/" ? "/auth/login" : `/auth/login?continue=${encodeURIComponent(here)}`, { replace: true });
   return null;
 }
 

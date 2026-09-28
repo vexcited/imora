@@ -8,8 +8,7 @@ import NotFound from "./pages/NotFound";
 export const Router = createRouter({
   routes: [
     { path: "/", component: Index },
-    { path: "/auth/login", component: lazy(() => import("./pages/Login")) },
-    { path: "/auth/pin-prompt", component: lazy(() => import("./pages/PinPrompt")) },
+    { path: "/auth/:page", component: lazy(() => import("./pages/Auth")) },
     { path: ["/share/:key", "/share/:key/photos/:assetId"], component: lazy(() => import("./pages/Share")) },
     { path: ["/s/:slug", "/s/:slug/photos/:assetId"], component: lazy(() => import("./pages/Share")) },
     {

@@ -51,6 +51,7 @@ export const ADMIN_SETTINGS: Child[] = [
   { href: "/admin/settings/authentication", label: "Authentication" },
   { href: "/admin/settings/jobs", label: "Jobs" },
   { href: "/admin/settings/server", label: "Server" },
+  { href: "/admin/settings/storage-template", label: "Storage template" },
   { href: "/admin/settings/email", label: "Email" },
   { href: "/admin/settings/templates", label: "Email templates" },
   { href: "/admin/settings/memories", label: "Memories" },

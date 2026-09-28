@@ -1,11 +1,10 @@
-import { Title } from "@solidjs/meta";
 import { revalidate, useNavigate, useSearchParams } from "@solidjs/router";
-import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Loading, Show } from "solid-js";
 import IconKey from "~icons/tabler/key";
 
-import { ApiError, auth } from "../api";
+import { ApiError, auth, continueUrl, type LoginResponse } from "../api";
 import Alert from "../components/Alert";
-import Logo from "../components/Logo";
+import AuthPage from "../components/AuthPage";
 import Spinner from "../components/Spinner";
 import { getFeatures, getMe, getServerConfig } from "../queries";
 
@@ -16,15 +15,33 @@ function LoginOptions() {
   const [search] = useSearchParams();
   const config = createMemo(() => getServerConfig());
   const features = createMemo(() => getFeatures());
+  const me = createMemo(() => getMe());
 
   const [email, setEmail] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [error, setError] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
 
-  const enterApp = () => {
-    revalidate(getMe.key);
-    navigate("/photos", { replace: true });
+  const next = () => continueUrl(search.continue as string | undefined);
+
+  // an uninitialized server registers its admin first, a signed in visitor goes on.
+  createEffect(
+    () => [config().isInitialized, !!me()] as const,
+    ([initialized, signedIn]) => {
+      if (!initialized) navigate("/auth/register", { replace: true });
+      else if (signedIn) navigate(next(), { replace: true });
+    },
+  );
+
+  // gallery's order: an admin sets up the server, a first login changes its password, then
+  // anyone not onboarded yet goes through onboarding.
+  const enterApp = (user: LoginResponse, viaOAuth = false) => {
+    revalidate([getMe.key, getServerConfig.key]);
+    let target = next();
+    if (!viaOAuth && user.isAdmin && !config().isOnboarded) target = "/auth/onboarding";
+    else if (!viaOAuth && !user.isAdmin && user.shouldChangePassword) target = "/auth/change-password";
+    else if (!user.isOnboarded) target = "/auth/onboarding";
+    navigate(target, { replace: true });
   };
 
   const startOAuth = async () => {
@@ -42,8 +59,7 @@ function LoginOptions() {
   const finishOAuth = async () => {
     setBusy(true);
     try {
-      await auth.oauthCallback(window.location.href);
-      enterApp();
+      enterApp(await auth.oauthCallback(window.location.href), true);
     } catch (error) {
       setError(message(error));
       setBusy(false);
@@ -57,7 +73,12 @@ function LoginOptions() {
     const params = new URLSearchParams(window.location.search);
     if (params.has("code") || params.has("error")) {
       void finishOAuth();
-    } else if (features().oauth && features().oauthAutoLaunch && search.autoLaunch !== "0") {
+    } else if (
+      config().isInitialized &&
+      !me() &&
+      features().oauth &&
+      (search.autoLaunch === "1" || (features().oauthAutoLaunch && search.autoLaunch !== "0"))
+    ) {
       void startOAuth();
     }
   });
@@ -67,8 +88,7 @@ function LoginOptions() {
     setBusy(true);
     setError(undefined);
     try {
-      await auth.login(email(), password());
-      enterApp();
+      enterApp(await auth.login(email(), password()));
     } catch (error) {
       setError(message(error));
       setBusy(false);
@@ -146,21 +166,10 @@ function LoginOptions() {
 
 export default function Login() {
   return (
-    <main class="relative grid min-h-screen place-items-center overflow-hidden px-4 py-12">
-      <Title>Sign in · Imora</Title>
-      <div
-        class="pointer-events-none absolute inset-x-0 top-0 h-[36rem] bg-[radial-gradient(ellipse_at_top,rgba(171,115,242,0.22),transparent_65%)]"
-        aria-hidden="true"
-      />
-      <div class="relative flex w-full max-w-[380px] flex-col items-center">
-        <Logo size={64} />
-        <h1 class="display mt-7 text-center text-[40px] leading-tight">Welcome home</h1>
-        <div class="mt-4 w-full">
-          <Loading fallback={<Spinner />}>
-            <LoginOptions />
-          </Loading>
-        </div>
-      </div>
-    </main>
+    <AuthPage title="Sign in" heading="Welcome home">
+      <Loading fallback={<Spinner />}>
+        <LoginOptions />
+      </Loading>
+    </AuthPage>
   );
 }
