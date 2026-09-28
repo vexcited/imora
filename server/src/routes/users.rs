@@ -29,6 +29,7 @@ pub fn router() -> Router<AppState> {
         .route("/me/preferences", get(my_preferences).put(update_my_preferences).patch(update_my_preferences))
         .route("/me/onboarding", get(my_onboarding).put(set_my_onboarding).delete(delete_my_onboarding))
         .route("/profile-image", axum::routing::post(create_profile_image).delete(delete_profile_image))
+        .route("/{id}", get(get_user))
         .route("/{id}/profile-image", get(profile_image))
 }
 
@@ -72,6 +73,17 @@ async fn me(State(state): State<AppState>, auth: Auth<perm::UserRead>) -> ApiRes
     let mut db = state.db();
     let license = users::license(&mut db, auth.user.id).await?;
     ok(UserAdminResponse::new(&auth.user, license))
+}
+
+/// `getUser`: gallery's `findOrFail` without deleted users.
+async fn get_user(State(state): State<AppState>, _: Auth<perm::UserRead>, Id(id): Id) -> ApiResult<Json<UserResponse>> {
+    let user = User::filter_by_id(id)
+        .first()
+        .exec(&mut state.db())
+        .await?
+        .filter(|user| user.deleted_at.is_none())
+        .ok_or_else(|| ApiError::bad_request("User not found"))?;
+    ok(UserResponse::from(&user))
 }
 
 async fn profile_image(
