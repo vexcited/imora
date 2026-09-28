@@ -79,15 +79,89 @@ pub async fn compress(request: Request, next: Next) -> Response {
     };
 
     let (mut parts, body) = response.into_parts();
+    parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(method));
+    parts.headers.remove(header::CONTENT_LENGTH);
+    if length.is_none() {
+        // a streamed body, like gallery's writes: the headers go out at once and compressed bytes
+        // follow whenever the encoder has some, the rest when the body ends.
+        return Response::from_parts(parts, Body::from_stream(compress_stream(method, body)));
+    }
     let Ok(bytes) = to_bytes(body, usize::MAX).await else {
         return Response::from_parts(parts, Body::empty());
     };
     let compressed = encode(method, &bytes);
-    parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(method));
-    parts.headers.remove(header::CONTENT_LENGTH);
     // a stream keeps the length unknown, so the body goes out chunked like node's.
     let body = Body::from_stream(stream::once(async move { Ok::<_, std::io::Error>(compressed) }));
     Response::from_parts(parts, body)
+}
+
+enum Encoder {
+    Brotli(Box<brotli::CompressorWriter<Vec<u8>>>),
+    Gzip(flate2::write::GzEncoder<Vec<u8>>),
+    Zlib(flate2::write::ZlibEncoder<Vec<u8>>),
+}
+
+impl Encoder {
+    fn new(method: &str) -> Self {
+        match method {
+            "br" => Self::Brotli(Box::new(brotli::CompressorWriter::new(Vec::new(), 4096, 4, 22))),
+            "gzip" => Self::Gzip(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6))),
+            _ => Self::Zlib(flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6))),
+        }
+    }
+
+    /// feeds `chunk` and takes whatever compressed output is ready.
+    fn write(&mut self, chunk: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Brotli(writer) => {
+                writer.write_all(chunk).expect("in memory");
+                std::mem::take(writer.get_mut())
+            }
+            Self::Gzip(encoder) => {
+                encoder.write_all(chunk).expect("in memory");
+                std::mem::take(encoder.get_mut())
+            }
+            Self::Zlib(encoder) => {
+                encoder.write_all(chunk).expect("in memory");
+                std::mem::take(encoder.get_mut())
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<u8> {
+        match self {
+            Self::Brotli(writer) => writer.into_inner(),
+            Self::Gzip(encoder) => encoder.finish().expect("in memory"),
+            Self::Zlib(encoder) => encoder.finish().expect("in memory"),
+        }
+    }
+}
+
+fn compress_stream(
+    method: &'static str,
+    body: Body,
+) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Send {
+    use futures_util::StreamExt;
+
+    let state = (body.into_data_stream(), Some(Encoder::new(method)));
+    stream::unfold(state, |(mut data, mut encoder)| async move {
+        loop {
+            let current = encoder.as_mut()?;
+            match data.next().await {
+                Some(Ok(chunk)) => {
+                    let out = current.write(&chunk);
+                    if !out.is_empty() {
+                        return Some((Ok(out.into()), (data, encoder)));
+                    }
+                }
+                Some(Err(error)) => return Some((Err(error), (data, None))),
+                None => {
+                    let out = encoder.take()?.finish();
+                    return Some((Ok(out.into()), (data, None)));
+                }
+            }
+        }
+    })
 }
 
 fn encode(method: &str, bytes: &[u8]) -> Vec<u8> {

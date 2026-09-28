@@ -3,8 +3,8 @@
 //!
 //! every query builds a row's `data` object in sql with the key order gallery's destructuring
 //! leaves, and the values in the form its driver gives them: dates as javascript iso strings,
-//! checksums and thumbhashes as base64. imora cannot create shared spaces or libraries, so those
-//! streams only carry the deletions left behind and refuse once such rows exist.
+//! checksums and thumbhashes as base64. queries that gallery builds as a union run its union as a
+//! subquery, so the rows it keeps and their order stay the same.
 
 use std::collections::HashMap;
 
@@ -488,7 +488,6 @@ struct Ctx<'a> {
     session: Uuid,
     checkpoints: &'a Checkpoints,
     fork_aware: bool,
-    spaces_checked: bool,
 }
 
 impl Ctx<'_> {
@@ -525,6 +524,23 @@ fn start_id<'a>(create_id: &str, checkpoint: Option<&'a Ack>) -> Option<&'a str>
 
 /// `columns.syncAsset` run through `mapSyncAssetV2`: checksum and thumbhash move to the end.
 fn asset_v2(favorite: &str, partner_order: bool) -> String {
+    asset_object(favorite, partner_order, plain(r#""asset"."duration""#))
+}
+
+/// `mapSyncAssetV1`: `asset_v2` with the duration written as `formatSecondsToDuration` does.
+fn asset_v1(favorite: &str) -> String {
+    asset_object(favorite, false, duration(r#""asset"."duration""#))
+}
+
+/// `formatSecondsToDuration` of milliseconds, `HH:MM:SS.ffffff` with at least two hour digits.
+fn duration(column: &str) -> String {
+    let hours = format!("({column} / 3600000)::text");
+    format!(
+        r#"lpad({hours}, greatest(2, length({hours})), '0') || ':' || lpad((({column} % 3600000) / 60000)::text, 2, '0') || ':' || lpad((({column} % 60000) / 1000)::text, 2, '0') || '.' || lpad(({column} % 1000)::text, 3, '0') || '000'"#
+    )
+}
+
+fn asset_object(favorite: &str, partner_order: bool, duration: String) -> String {
     let mut fields = vec![
         ("id", plain(r#""asset"."id""#)),
         ("ownerId", plain(r#""asset"."ownerId""#)),
@@ -545,9 +561,9 @@ fn asset_v2(favorite: &str, partner_order: bool) -> String {
     if favorite_first {
         fields.push(("isFavorite", plain(r#""asset"."isFavorite""#)));
     }
+    fields.push(("visibility", plain(r#""asset"."visibility""#)));
+    fields.push(("duration", duration));
     for (key, expr) in [
-        ("visibility", r#""asset"."visibility""#),
-        ("duration", r#""asset"."duration""#),
         ("livePhotoVideoId", r#""asset"."livePhotoVideoId""#),
         ("stackId", r#""asset"."stackId""#),
         ("libraryId", r#""asset"."libraryId""#),
@@ -571,36 +587,74 @@ fn album_favorite(sql: &mut Sql, user: Uuid) -> String {
     format!(r#"case when "asset"."ownerId" = {user}::uuid then "asset"."isFavorite" else false end"#)
 }
 
+/// `columns.syncSharedSpaceAsset`, `syncLibraryAsset` and `syncAlbumAsset`, which are the same.
+const SHARED_ASSET_COLUMNS: [&str; 19] = [
+    "id",
+    "ownerId",
+    "originalFileName",
+    "thumbhash",
+    "checksum",
+    "fileCreatedAt",
+    "fileModifiedAt",
+    "createdAt",
+    "localDateTime",
+    "type",
+    "deletedAt",
+    "visibility",
+    "duration",
+    "livePhotoVideoId",
+    "stackId",
+    "libraryId",
+    "width",
+    "height",
+    "isEdited",
+];
+
 /// `columns.syncAssetExif`.
+const EXIF_COLUMNS: [&str; 25] = [
+    "assetId",
+    "description",
+    "exifImageWidth",
+    "exifImageHeight",
+    "fileSizeInByte",
+    "orientation",
+    "dateTimeOriginal",
+    "modifyDate",
+    "timeZone",
+    "latitude",
+    "longitude",
+    "projectionType",
+    "city",
+    "state",
+    "country",
+    "make",
+    "model",
+    "lensModel",
+    "fNumber",
+    "focalLength",
+    "iso",
+    "exposureTime",
+    "profileDescription",
+    "rating",
+    "fps",
+];
+
+/// the raw columns a union arm selects, qualified by `table`.
+fn columns(table: &str, names: &[&str]) -> String {
+    names.iter().map(|name| format!(r#""{table}"."{name}""#)).collect::<Vec<_>>().join(", ")
+}
+
+/// `columns.syncAssetExif` as a data object.
 fn exif() -> String {
-    let t = |c: &str| format!(r#""asset_exif"."{c}""#);
-    object(&[
-        ("assetId", t("assetId")),
-        ("description", t("description")),
-        ("exifImageWidth", t("exifImageWidth")),
-        ("exifImageHeight", t("exifImageHeight")),
-        ("fileSizeInByte", t("fileSizeInByte")),
-        ("orientation", t("orientation")),
-        ("dateTimeOriginal", ts(&t("dateTimeOriginal"))),
-        ("modifyDate", ts(&t("modifyDate"))),
-        ("timeZone", t("timeZone")),
-        ("latitude", t("latitude")),
-        ("longitude", t("longitude")),
-        ("projectionType", t("projectionType")),
-        ("city", t("city")),
-        ("state", t("state")),
-        ("country", t("country")),
-        ("make", t("make")),
-        ("model", t("model")),
-        ("lensModel", t("lensModel")),
-        ("fNumber", t("fNumber")),
-        ("focalLength", t("focalLength")),
-        ("iso", t("iso")),
-        ("exposureTime", t("exposureTime")),
-        ("profileDescription", t("profileDescription")),
-        ("rating", t("rating")),
-        ("fps", t("fps")),
-    ])
+    let fields: Vec<(&str, String)> = EXIF_COLUMNS
+        .iter()
+        .map(|name| {
+            let column = format!(r#""asset_exif"."{name}""#);
+            let expr = if matches!(*name, "dateTimeOriginal" | "modifyDate") { ts(&column) } else { column };
+            (*name, expr)
+        })
+        .collect();
+    object(&fields)
 }
 
 /// `columns.syncStack`.
@@ -693,9 +747,22 @@ async fn created_after(
     owner: &str,
     after: Option<&str>,
 ) -> ApiResult<Vec<(String, String)>> {
+    created_after_where(ctx, from, id, owner, after, &|_| "true".into()).await
+}
+
+/// `created_after` with an extra filter on the entities.
+async fn created_after_where(
+    ctx: &Ctx<'_>,
+    from: &str,
+    id: &str,
+    owner: &str,
+    after: Option<&str>,
+    extra: &FilterSql<'_>,
+) -> ApiResult<Vec<(String, String)>> {
     let mut sql = Sql::default();
     let user = sql.param(ctx.user);
-    let mut filter = format!(r#"{owner} = {user}::uuid"#);
+    let extra = extra(&mut sql);
+    let mut filter = format!(r#"{owner} = {user}::uuid and {extra}"#);
     if let Some(after) = after {
         let after = sql.param(after);
         filter.push_str(&format!(r#" and "createId" >= {after}::uuid"#));
@@ -869,23 +936,23 @@ async fn partner_stacks(ctx: &Ctx<'_>) -> Flow {
 }
 
 /// the album asset and album asset exif streams share one shape: backfill per album, updates of
-/// rows the client already has, then new album rows behind a first `SyncAckV1` for the updates.
+/// rows the client already has up to `gate`, then new rows behind a first `SyncAckV1` for the updates.
 async fn album_asset_like(
     ctx: &Ctx<'_>,
     kinds: (&str, &str, &str),
+    entities: Vec<(String, String)>,
+    gate: Option<&str>,
     backfill: &BackfillSql<'_>,
     updates: &UpdatesSql<'_>,
     creates: &CreatesSql<'_>,
 ) -> Flow {
     let (backfill_kind, update_kind, create_kind) = kinds;
-    let albums = album_entities(ctx, backfill_kind).await?;
-    backfills(ctx, backfill_kind, create_kind, albums, backfill).await?;
+    backfills(ctx, backfill_kind, create_kind, entities, backfill).await?;
 
-    let create = ctx.checkpoints.get(create_kind);
-    if let Some(create) = create {
+    if let Some(gate) = gate {
         let q = ctx.query(update_kind);
         let mut sql = Sql::default();
-        let text = updates(&mut sql, &q, &create.update_id);
+        let text = updates(&mut sql, &q, gate);
         sql.push(&text);
         let rows = rows(ctx.state, sql, false).await?;
         ctx.send_rows(update_kind, rows).await?;
@@ -907,11 +974,19 @@ async fn album_asset_like(
     Ok(())
 }
 
+/// the updates of the album streams follow the create checkpoint.
+fn create_gate<'a>(ctx: &'a Ctx<'_>, create_kind: &str) -> Option<&'a str> {
+    ctx.checkpoints.get(create_kind).map(|c| c.update_id.as_str())
+}
+
 async fn album_assets(ctx: &Ctx<'_>) -> Flow {
     let (now, user) = (ctx.now.clone(), ctx.user);
+    let albums = album_entities(ctx, "AlbumAssetBackfillV2").await?;
     album_asset_like(
         ctx,
         ("AlbumAssetBackfillV2", "AlbumAssetUpdateV2", "AlbumAssetCreateV2"),
+        albums,
+        create_gate(ctx, "AlbumAssetCreateV2"),
         &|sql, before, after, album| {
             let favorite = album_favorite(sql, user);
             let window = backfill_window(sql, r#""album_asset"."updateId""#, &now, before, after);
@@ -945,9 +1020,12 @@ async fn album_assets(ctx: &Ctx<'_>) -> Flow {
 
 async fn album_asset_exifs(ctx: &Ctx<'_>) -> Flow {
     let (now, user) = (ctx.now.clone(), ctx.user);
+    let albums = album_entities(ctx, "AlbumAssetExifBackfillV1").await?;
     album_asset_like(
         ctx,
         ("AlbumAssetExifBackfillV1", "AlbumAssetExifUpdateV1", "AlbumAssetExifCreateV1"),
+        albums,
+        create_gate(ctx, "AlbumAssetExifCreateV1"),
         &|sql, before, after, album| {
             let window = backfill_window(sql, r#""album_asset"."updateId""#, &now, before, after);
             let album = sql.param(album);
@@ -1368,63 +1446,734 @@ async fn memory_assets(ctx: &Ctx<'_>) -> Flow {
     .await
 }
 
-/// shared spaces and libraries: imora cannot create them, so with none around only the audit
-/// rows keyed on the user can carry anything. once any exist, the stream refuses.
-async fn spaces_guard(ctx: &mut Ctx<'_>) -> Flow {
-    if ctx.spaces_checked {
-        return Ok(());
-    }
-    let mut sql = Sql::default();
-    sql.push(
-        r#"select (exists (select 1 from "shared_space") or exists (select 1 from "shared_space_member")
-          or exists (select 1 from "shared_space_asset") or exists (select 1 from "shared_space_library")
-          or exists (select 1 from "shared_space_album") or exists (select 1 from "shared_space_album_user")
-          or exists (select 1 from "shared_space_album_folder") or exists (select 1 from "shared_space_album_hidden")
-          or exists (select 1 from "library") or exists (select 1 from "library_user"))::text"#,
-    );
-    if sql.text(&mut ctx.state.db()).await?.as_deref() == Some("true") {
-        return Err(Stop::Error(ApiError::internal("syncing shared spaces and libraries is not supported yet")));
-    }
-    ctx.spaces_checked = true;
-    Ok(())
+// shared spaces and libraries.
+
+/// `accessibleSpaces`: spaces the user created or is a member of.
+fn accessible_spaces(sql: &mut Sql, user: Uuid) -> String {
+    let (a, b) = (sql.param(user), sql.param(user));
+    format!(
+        r#"(select "shared_space"."id" from "shared_space" where "shared_space"."createdById" = {a}::uuid union select "shared_space_member"."spaceId" as "id" from "shared_space_member" where "shared_space_member"."userId" = {b}::uuid)"#
+    )
 }
 
-async fn space_user_deletes(ctx: &Ctx<'_>, kind: &str, table: &str, fields: &[(&str, &str)]) -> Flow {
+/// `accessibleLibraries`: owned libraries that are not deleted, and those linked to the user's spaces.
+fn accessible_libraries(sql: &mut Sql, user: Uuid) -> String {
+    let owner = sql.param(user);
+    let spaces = accessible_spaces(sql, user);
+    format!(
+        r#"(select "library"."id" from "library" where "library"."ownerId" = {owner}::uuid and "library"."deletedAt" is null union select "shared_space_library"."libraryId" as "id" from "shared_space_library" where "shared_space_library"."spaceId" in {spaces})"#
+    )
+}
+
+/// `accessibleSpaceAlbums`: albums linked to the user's spaces that are not deleted.
+fn accessible_space_albums(sql: &mut Sql, user: Uuid) -> String {
+    let spaces = accessible_spaces(sql, user);
+    format!(
+        r#"(select "shared_space_album"."albumId" as "id" from "shared_space_album" inner join "album" on "album"."id" = "shared_space_album"."albumId" where "album"."deletedAt" is null and "shared_space_album"."spaceId" in {spaces})"#
+    )
+}
+
+/// `spaceVisibilityGate`: hidden and locked assets never reach a space.
+const SPACE_VISIBLE: &str = r#""asset"."visibility" in ('archive', 'timeline')"#;
+
+/// `contributionVisibleToMember`: a contribution only reaches members of the space it came through.
+fn contribution_visible(sql: &mut Sql, user: Uuid) -> String {
+    let user = sql.param(user);
+    format!(
+        r#"exists (select 1 as "one" from "shared_space_album" inner join "shared_space_member" on "shared_space_member"."spaceId" = "shared_space_album"."spaceId" and "shared_space_member"."userId" = {user}::uuid where "shared_space_album"."albumId" = "album_space_asset"."albumId" and "shared_space_album"."spaceId" = "album_space_asset"."spaceId")"#
+    )
+}
+
+/// the album asset tables a space album streams from: the owner's own rows, then contributions.
+const SPACE_ALBUM_LINKS: [&str; 2] = ["album_asset", "album_space_asset"];
+
+/// the contribution gate of a union arm, nothing for the owner's own rows.
+fn contributed(sql: &mut Sql, link: &str, user: Uuid) -> String {
+    if link == "album_space_asset" { format!(" and {}", contribution_visible(sql, user)) } else { String::new() }
+}
+
+/// a filter on the entity a backfill replays, given its id.
+type EntitySql<'a> = dyn Fn(&mut Sql, &str) -> String + Sync + 'a;
+
+async fn space_entities(ctx: &Ctx<'_>, backfill_kind: &str) -> ApiResult<Vec<(String, String)>> {
+    let after = ctx.checkpoints.get(backfill_kind).map(|c| c.update_id.as_str());
+    created_after(
+        ctx,
+        r#""shared_space_member""#,
+        r#""shared_space_member"."spaceId""#,
+        r#""shared_space_member"."userId""#,
+        after,
+    )
+    .await
+}
+
+async fn library_entities(ctx: &Ctx<'_>, backfill_kind: &str) -> ApiResult<Vec<(String, String)>> {
+    let after = ctx.checkpoints.get(backfill_kind).map(|c| c.update_id.as_str());
     let user = ctx.user;
-    deletes(ctx, kind, table, fields, &|sql| format!(r#""userId" = {}::uuid"#, sql.param(user))).await
+    created_after_where(
+        ctx,
+        r#""library_user""#,
+        r#""library_user"."libraryId""#,
+        r#""library_user"."userId""#,
+        after,
+        &|sql| format!(r#""library_user"."libraryId" in {}"#, accessible_libraries(sql, user)),
+    )
+    .await
 }
 
-async fn space_stream(ctx: &mut Ctx<'_>, kind: &str) -> Flow {
-    spaces_guard(ctx).await?;
-    match kind {
-        "SharedSpacesV1" => {
-            space_user_deletes(ctx, "SharedSpaceDeleteV1", "shared_space_audit", &[("spaceId", r#""spaceId""#)]).await
-        }
-        "LibrariesV1" => {
-            space_user_deletes(ctx, "LibraryDeleteV1", "library_audit", &[("libraryId", r#""libraryId""#)]).await
-        }
-        "SharedSpaceAlbumsV1" => {
-            space_user_deletes(
-                ctx,
-                "SharedSpaceAlbumDeleteV1",
-                "shared_space_album_user_audit",
-                &[("albumId", r#""albumId""#)],
+async fn space_album_entities(ctx: &Ctx<'_>, backfill_kind: &str) -> ApiResult<Vec<(String, String)>> {
+    let after = ctx.checkpoints.get(backfill_kind).map(|c| c.update_id.as_str());
+    let user = ctx.user;
+    created_after_where(ctx, r#""shared_space_album_user""#, r#""albumId""#, r#""userId""#, after, &|sql| {
+        format!(r#""albumId" in {}"#, accessible_space_albums(sql, user))
+    })
+    .await
+}
+
+/// a stream of rows kept per space: a backfill for each space the user joined, then the upserts.
+async fn space_rows(
+    ctx: &Ctx<'_>,
+    kinds: (&str, &str),
+    from: &str,
+    column: &str,
+    data: &str,
+    backfill_filter: &EntitySql<'_>,
+    filter: &FilterSql<'_>,
+) -> Flow {
+    let (backfill_kind, upsert_kind) = kinds;
+    let spaces = space_entities(ctx, backfill_kind).await?;
+    let now = ctx.now.clone();
+    backfills(ctx, backfill_kind, upsert_kind, spaces, &|sql, before, after, space| {
+        let window = backfill_window(sql, column, &now, before, after);
+        let filter = backfill_filter(sql, space);
+        format!(r#"select {column}::text, {data} from {from} where {window} and {filter} order by {column} asc"#)
+    })
+    .await?;
+    upserts(ctx, upsert_kind, from, column, data, filter).await
+}
+
+fn in_spaces(column: &'static str, user: Uuid) -> impl Fn(&mut Sql) -> String + Sync {
+    move |sql| format!(r#"{column} in {}"#, accessible_spaces(sql, user))
+}
+
+async fn shared_spaces(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(ctx, "SharedSpaceDeleteV1", "shared_space_audit", &[("spaceId", r#""spaceId""#)], &|sql| {
+        format!(r#""userId" = {}::uuid"#, sql.param(user))
+    })
+    .await?;
+    let t = |c: &str| format!(r#""shared_space"."{c}""#);
+    let data = object(&[
+        ("id", t("id")),
+        ("name", t("name")),
+        ("description", t("description")),
+        ("color", t("color")),
+        ("createdById", t("createdById")),
+        ("thumbnailAssetId", t("thumbnailAssetId")),
+        ("thumbnailCropY", t("thumbnailCropY")),
+        ("faceRecognitionEnabled", t("faceRecognitionEnabled")),
+        ("petsEnabled", t("petsEnabled")),
+        ("lastActivityAt", ts(&t("lastActivityAt"))),
+        ("createdAt", ts(&t("createdAt"))),
+        ("updatedAt", ts(&t("updatedAt"))),
+    ]);
+    upserts(
+        ctx,
+        "SharedSpaceV1",
+        r#""shared_space" as "shared_space""#,
+        r#""shared_space"."updateId""#,
+        &data,
+        &in_spaces(r#""shared_space"."id""#, user),
+    )
+    .await
+}
+
+async fn shared_space_members(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(
+        ctx,
+        "SharedSpaceMemberDeleteV1",
+        "shared_space_member_audit",
+        &[("spaceId", r#""spaceId""#), ("userId", r#""userId""#)],
+        &in_spaces(r#""spaceId""#, user),
+    )
+    .await?;
+    let t = |c: &str| format!(r#""shared_space_member"."{c}""#);
+    let data = object(&[
+        ("spaceId", t("spaceId")),
+        ("userId", t("userId")),
+        ("role", t("role")),
+        ("joinedAt", ts(&t("joinedAt"))),
+        ("showInTimeline", t("showInTimeline")),
+    ]);
+    space_rows(
+        ctx,
+        ("SharedSpaceMemberBackfillV1", "SharedSpaceMemberV1"),
+        r#""shared_space_member" as "shared_space_member""#,
+        r#""shared_space_member"."updateId""#,
+        &data,
+        &|sql, space| format!(r#""shared_space_member"."spaceId" = {}::uuid"#, sql.param(space)),
+        &in_spaces(r#""shared_space_member"."spaceId""#, user),
+    )
+    .await
+}
+
+async fn shared_space_assets(ctx: &Ctx<'_>) -> Flow {
+    let (now, user) = (ctx.now.clone(), ctx.user);
+    let spaces = space_entities(ctx, "SharedSpaceAssetBackfillV1").await?;
+    album_asset_like(
+        ctx,
+        ("SharedSpaceAssetBackfillV1", "SharedSpaceAssetUpdateV1", "SharedSpaceAssetCreateV1"),
+        spaces,
+        create_gate(ctx, "SharedSpaceAssetCreateV1"),
+        &|sql, before, after, space| {
+            let favorite = album_favorite(sql, user);
+            let window = backfill_window(sql, r#""shared_space_asset"."updateId""#, &now, before, after);
+            let space = sql.param(space);
+            format!(
+                r#"select "shared_space_asset"."updateId"::text, {} from "shared_space_asset" as "shared_space_asset" inner join "asset" on "asset"."id" = "shared_space_asset"."assetId" where {window} and "shared_space_asset"."spaceId" = {space}::uuid and {SPACE_VISIBLE} and "asset"."deletedAt" is null order by "shared_space_asset"."updateId" asc"#,
+                asset_v1(&favorite)
             )
-            .await
-        }
-        "SharedSpaceAlbumHiddensV1" => {
-            space_user_deletes(
-                ctx,
-                "SharedSpaceAlbumHiddenDeleteV1",
-                "shared_space_album_hidden_audit",
-                &[("spaceId", r#""spaceId""#), ("albumId", r#""albumId""#), ("userId", r#""userId""#)],
+        },
+        &|sql, q, gate| {
+            let favorite = album_favorite(sql, user);
+            let window = window(sql, r#""asset"."updateId""#, q);
+            let gate = sql.param(gate);
+            let spaces = accessible_spaces(sql, user);
+            format!(
+                r#"select "asset"."updateId"::text, {} from "asset" as "asset" inner join "shared_space_asset" on "shared_space_asset"."assetId" = "asset"."id" where {window} and "shared_space_asset"."updateId" <= {gate}::uuid and "shared_space_asset"."spaceId" in {spaces} and {SPACE_VISIBLE} order by "asset"."updateId" asc"#,
+                asset_v1(&favorite)
             )
-            .await
-        }
-        // every other space and library stream is scoped to spaces or libraries the user can
-        // reach, and there are none.
-        _ => Ok(()),
-    }
+        },
+        &|sql, q| {
+            let favorite = album_favorite(sql, user);
+            let window = window(sql, r#""shared_space_asset"."updateId""#, q);
+            let spaces = accessible_spaces(sql, user);
+            format!(
+                r#"select "shared_space_asset"."updateId"::text, {} from "shared_space_asset" as "shared_space_asset" inner join "asset" on "asset"."id" = "shared_space_asset"."assetId" where {window} and "shared_space_asset"."spaceId" in {spaces} and {SPACE_VISIBLE} and "asset"."deletedAt" is null order by "shared_space_asset"."updateId" asc"#,
+                asset_v1(&favorite)
+            )
+        },
+    )
+    .await
+}
+
+async fn shared_space_to_assets(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(
+        ctx,
+        "SharedSpaceToAssetDeleteV1",
+        "shared_space_asset_audit",
+        &[("assetId", r#""assetId""#), ("spaceId", r#""spaceId""#)],
+        &in_spaces(r#""spaceId""#, user),
+    )
+    .await?;
+    let data = object(&[
+        ("assetId", plain(r#""shared_space_asset"."assetId""#)),
+        ("spaceId", plain(r#""shared_space_asset"."spaceId""#)),
+    ]);
+    space_rows(
+        ctx,
+        ("SharedSpaceToAssetBackfillV1", "SharedSpaceToAssetV1"),
+        r#""shared_space_asset" as "shared_space_asset" inner join "asset" on "asset"."id" = "shared_space_asset"."assetId""#,
+        r#""shared_space_asset"."updateId""#,
+        &data,
+        &|sql, space| {
+            format!(
+                r#""shared_space_asset"."spaceId" = {}::uuid and {SPACE_VISIBLE} and "asset"."deletedAt" is null"#,
+                sql.param(space)
+            )
+        },
+        &|sql| format!(r#""shared_space_asset"."spaceId" in {} and {SPACE_VISIBLE}"#, accessible_spaces(sql, user)),
+    )
+    .await
+}
+
+async fn shared_space_asset_exifs(ctx: &Ctx<'_>) -> Flow {
+    let (now, user) = (ctx.now.clone(), ctx.user);
+    let spaces = space_entities(ctx, "SharedSpaceAssetExifBackfillV1").await?;
+    album_asset_like(
+        ctx,
+        ("SharedSpaceAssetExifBackfillV1", "SharedSpaceAssetExifUpdateV1", "SharedSpaceAssetExifCreateV1"),
+        spaces,
+        create_gate(ctx, "SharedSpaceAssetExifCreateV1"),
+        &|sql, before, after, space| {
+            let window = backfill_window(sql, r#""shared_space_asset"."updateId""#, &now, before, after);
+            let space = sql.param(space);
+            format!(
+                r#"select "shared_space_asset"."updateId"::text, {} from "shared_space_asset" as "shared_space_asset" inner join "asset_exif" on "asset_exif"."assetId" = "shared_space_asset"."assetId" inner join "asset" on "asset"."id" = "shared_space_asset"."assetId" where {window} and "shared_space_asset"."spaceId" = {space}::uuid and {SPACE_VISIBLE} and "asset"."deletedAt" is null order by "shared_space_asset"."updateId" asc"#,
+                exif()
+            )
+        },
+        &|sql, q, gate| {
+            let window = window(sql, r#""asset_exif"."updateId""#, q);
+            let gate = sql.param(gate);
+            let spaces = accessible_spaces(sql, user);
+            format!(
+                r#"select "asset_exif"."updateId"::text, {} from "asset_exif" as "asset_exif" inner join "shared_space_asset" on "shared_space_asset"."assetId" = "asset_exif"."assetId" inner join "asset" on "asset"."id" = "asset_exif"."assetId" where {window} and "shared_space_asset"."updateId" <= {gate}::uuid and "shared_space_asset"."spaceId" in {spaces} and {SPACE_VISIBLE} order by "asset_exif"."updateId" asc"#,
+                exif()
+            )
+        },
+        &|sql, q| {
+            let window = window(sql, r#""shared_space_asset"."updateId""#, q);
+            let spaces = accessible_spaces(sql, user);
+            format!(
+                r#"select "shared_space_asset"."updateId"::text, {} from "shared_space_asset" as "shared_space_asset" inner join "asset_exif" on "asset_exif"."assetId" = "shared_space_asset"."assetId" inner join "asset" on "asset"."id" = "shared_space_asset"."assetId" where {window} and "shared_space_asset"."spaceId" in {spaces} and {SPACE_VISIBLE} and "asset"."deletedAt" is null order by "shared_space_asset"."updateId" asc"#,
+                exif()
+            )
+        },
+    )
+    .await
+}
+
+async fn libraries(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(ctx, "LibraryDeleteV1", "library_audit", &[("libraryId", r#""libraryId""#)], &|sql| {
+        format!(r#""userId" = {}::uuid"#, sql.param(user))
+    })
+    .await?;
+    let t = |c: &str| format!(r#""library"."{c}""#);
+    let data = object(&[
+        ("id", t("id")),
+        ("name", t("name")),
+        ("ownerId", t("ownerId")),
+        ("createdAt", ts(&t("createdAt"))),
+        ("updatedAt", ts(&t("updatedAt"))),
+    ]);
+    upserts(ctx, "LibraryV1", r#""library" as "library""#, r#""library"."updateId""#, &data, &|sql| {
+        format!(r#""library"."id" in {}"#, accessible_libraries(sql, user))
+    })
+    .await
+}
+
+/// the library asset gate: the owner sees all of theirs, others what a space may show.
+fn library_owner_or(sql: &mut Sql, user: Uuid, others: &str) -> String {
+    format!(r#"("asset"."ownerId" = {}::uuid or {others})"#, sql.param(user))
+}
+
+async fn library_assets(ctx: &Ctx<'_>) -> Flow {
+    let (now, user) = (ctx.now.clone(), ctx.user);
+    let q = ctx.query("LibraryAssetDeleteV1");
+    let mut sql = Sql::default();
+    let direct = window(&mut sql, r#""library_asset_audit"."id""#, &q);
+    let libraries = accessible_libraries(&mut sql, user);
+    let purged = window(&mut sql, r#""shared_space_library_asset_audit"."id""#, &q);
+    let purged_libraries = accessible_libraries(&mut sql, user);
+    let (owner, partner) = (sql.param(user), sql.param(user));
+    sql.push(&format!(
+        r#"select "rows"."id"::text, json_build_object('assetId', "rows"."assetId")::text from (select "library_asset_audit"."id" as "id", "library_asset_audit"."assetId" as "assetId" from "library_asset_audit" where {direct} and "library_asset_audit"."libraryId" in {libraries} union select "shared_space_library_asset_audit"."id" as "id", "shared_space_library_asset_audit"."assetId" as "assetId" from "shared_space_library_asset_audit" inner join "asset" on "asset"."id" = "shared_space_library_asset_audit"."assetId" where {purged} and "shared_space_library_asset_audit"."libraryId" in {purged_libraries} and "asset"."ownerId" != {owner}::uuid and not exists (select 1 as "exists" from "partner" where "partner"."sharedById" = "asset"."ownerId" and "partner"."sharedWithId" = {partner}::uuid) order by "id" asc) as "rows""#
+    ));
+    let deleted = rows(ctx.state, sql, false).await?;
+    ctx.send_rows("LibraryAssetDeleteV1", deleted).await?;
+
+    let libraries = library_entities(ctx, "LibraryAssetBackfillV1").await?;
+    backfills(ctx, "LibraryAssetBackfillV1", "LibraryAssetCreateV1", libraries, &|sql, before, after, library| {
+        let favorite = album_favorite(sql, user);
+        let window = backfill_window(sql, r#""asset"."updateId""#, &now, before, after);
+        let library = sql.param(library);
+        let gate = library_owner_or(sql, user, &format!(r#"({SPACE_VISIBLE} and "asset"."deletedAt" is null)"#));
+        format!(
+            r#"select "asset"."updateId"::text, {} from "asset" as "asset" where {window} and "asset"."libraryId" = {library}::uuid and {gate} order by "asset"."updateId" asc"#,
+            asset_v1(&favorite)
+        )
+    })
+    .await?;
+    let q = ctx.query("LibraryAssetCreateV1");
+    let mut sql = Sql::default();
+    let favorite = album_favorite(&mut sql, user);
+    let window = window(&mut sql, r#""asset"."updateId""#, &q);
+    let libraries = accessible_libraries(&mut sql, user);
+    let gate = library_owner_or(&mut sql, user, SPACE_VISIBLE);
+    sql.push(&format!(
+        r#"select "asset"."updateId"::text, {} from "asset" as "asset" where {window} and "asset"."libraryId" is not null and "asset"."libraryId" in {libraries} and {gate} order by "asset"."updateId" asc"#,
+        asset_v1(&favorite)
+    ));
+    let rows = rows(ctx.state, sql, false).await?;
+    ctx.send_rows("LibraryAssetCreateV1", rows).await
+}
+
+async fn library_asset_exifs(ctx: &Ctx<'_>) -> Flow {
+    let (now, user) = (ctx.now.clone(), ctx.user);
+    let libraries = library_entities(ctx, "LibraryAssetExifBackfillV1").await?;
+    backfills(ctx, "LibraryAssetExifBackfillV1", "LibraryAssetExifCreateV1", libraries, &|sql, before, after, library| {
+        let window = backfill_window(sql, r#""asset"."updateId""#, &now, before, after);
+        let library = sql.param(library);
+        let gate = library_owner_or(sql, user, &format!(r#"({SPACE_VISIBLE} and "asset"."deletedAt" is null)"#));
+        format!(
+            r#"select "asset"."updateId"::text, {} from "asset" as "asset" inner join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where {window} and "asset"."libraryId" = {library}::uuid and {gate} order by "asset"."updateId" asc"#,
+            exif()
+        )
+    })
+    .await?;
+    upserts(
+        ctx,
+        "LibraryAssetExifCreateV1",
+        r#""asset_exif" as "asset_exif" inner join "asset" on "asset"."id" = "asset_exif"."assetId""#,
+        r#""asset_exif"."updateId""#,
+        &exif(),
+        &|sql| {
+            let libraries = accessible_libraries(sql, user);
+            let gate = library_owner_or(sql, user, SPACE_VISIBLE);
+            format!(r#""asset"."libraryId" is not null and "asset"."libraryId" in {libraries} and {gate}"#)
+        },
+    )
+    .await
+}
+
+async fn shared_space_libraries(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(
+        ctx,
+        "SharedSpaceLibraryDeleteV1",
+        "shared_space_library_audit",
+        &[("spaceId", r#""spaceId""#), ("libraryId", r#""libraryId""#)],
+        &in_spaces(r#""spaceId""#, user),
+    )
+    .await?;
+    let t = |c: &str| format!(r#""shared_space_library"."{c}""#);
+    let data = object(&[
+        ("spaceId", t("spaceId")),
+        ("libraryId", t("libraryId")),
+        ("addedById", t("addedById")),
+        ("createdAt", ts(&t("createdAt"))),
+        ("updatedAt", ts(&t("updatedAt"))),
+    ]);
+    space_rows(
+        ctx,
+        ("SharedSpaceLibraryBackfillV1", "SharedSpaceLibraryV1"),
+        r#""shared_space_library" as "shared_space_library""#,
+        r#""shared_space_library"."updateId""#,
+        &data,
+        &|sql, space| format!(r#""shared_space_library"."spaceId" = {}::uuid"#, sql.param(space)),
+        &in_spaces(r#""shared_space_library"."spaceId""#, user),
+    )
+    .await
+}
+
+async fn shared_space_albums(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(ctx, "SharedSpaceAlbumDeleteV1", "shared_space_album_user_audit", &[("albumId", r#""albumId""#)], &|sql| {
+        format!(r#""userId" = {}::uuid"#, sql.param(user))
+    })
+    .await?;
+    let q = ctx.query("SharedSpaceAlbumV1");
+    let mut sql = Sql::default();
+    let window = window(&mut sql, r#""album"."updateId""#, &q);
+    let albums = accessible_space_albums(&mut sql, user);
+    sql.push(&format!(
+        r#"select distinct on ("album"."id", "album"."updateId") "album"."updateId"::text, {} from "album" as "album" where {window} and "album"."id" in {albums} order by "album"."updateId" asc"#,
+        object(&album_v2())
+    ));
+    let rows = rows(ctx.state, sql, false).await?;
+    ctx.send_rows("SharedSpaceAlbumV1", rows).await
+}
+
+async fn shared_space_album_folders(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    // the audit row also carries the space, only the folder goes out.
+    deletes(
+        ctx,
+        "SharedSpaceAlbumFolderDeleteV1",
+        "shared_space_album_folder_audit",
+        &[("folderId", r#""folderId""#)],
+        &in_spaces(r#""spaceId""#, user),
+    )
+    .await?;
+    let t = |c: &str| format!(r#""shared_space_album_folder"."{c}""#);
+    let data = object(&[
+        ("id", t("id")),
+        ("spaceId", t("spaceId")),
+        ("parentId", t("parentId")),
+        ("name", t("name")),
+        ("createdAt", ts(&t("createdAt"))),
+        ("updatedAt", ts(&t("updatedAt"))),
+    ]);
+    space_rows(
+        ctx,
+        ("SharedSpaceAlbumFolderBackfillV1", "SharedSpaceAlbumFolderV1"),
+        r#""shared_space_album_folder" as "shared_space_album_folder""#,
+        r#""shared_space_album_folder"."updateId""#,
+        &data,
+        &|sql, space| format!(r#""shared_space_album_folder"."spaceId" = {}::uuid"#, sql.param(space)),
+        &in_spaces(r#""shared_space_album_folder"."spaceId""#, user),
+    )
+    .await
+}
+
+async fn shared_space_album_links(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(
+        ctx,
+        "SharedSpaceAlbumLinkDeleteV1",
+        "shared_space_album_audit",
+        &[("spaceId", r#""spaceId""#), ("albumId", r#""albumId""#)],
+        &in_spaces(r#""spaceId""#, user),
+    )
+    .await?;
+    let t = |c: &str| format!(r#""shared_space_album"."{c}""#);
+    let data = object(&[
+        ("spaceId", t("spaceId")),
+        ("albumId", t("albumId")),
+        ("showInTimeline", t("showInTimeline")),
+        ("folderId", t("folderId")),
+        ("addedById", t("addedById")),
+        ("createdAt", ts(&t("createdAt"))),
+        ("updatedAt", ts(&t("updatedAt"))),
+    ]);
+    space_rows(
+        ctx,
+        ("SharedSpaceAlbumLinkBackfillV1", "SharedSpaceAlbumLinkV1"),
+        r#""shared_space_album" as "shared_space_album" inner join "album" on "album"."id" = "shared_space_album"."albumId""#,
+        r#""shared_space_album"."updateId""#,
+        &data,
+        &|sql, space| {
+            format!(r#""shared_space_album"."spaceId" = {}::uuid and "album"."deletedAt" is null"#, sql.param(space))
+        },
+        &|sql| {
+            format!(r#""shared_space_album"."spaceId" in {} and "album"."deletedAt" is null"#, accessible_spaces(sql, user))
+        },
+    )
+    .await
+}
+
+async fn shared_space_album_hiddens(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(
+        ctx,
+        "SharedSpaceAlbumHiddenDeleteV1",
+        "shared_space_album_hidden_audit",
+        &[("spaceId", r#""spaceId""#), ("albumId", r#""albumId""#), ("userId", r#""userId""#)],
+        &|sql| format!(r#""userId" = {}::uuid"#, sql.param(user)),
+    )
+    .await?;
+    let t = |c: &str| format!(r#""shared_space_album_hidden"."{c}""#);
+    let data = object(&[("spaceId", t("spaceId")), ("albumId", t("albumId")), ("userId", t("userId"))]);
+    space_rows(
+        ctx,
+        ("SharedSpaceAlbumHiddenBackfillV1", "SharedSpaceAlbumHiddenV1"),
+        r#""shared_space_album_hidden" as "shared_space_album_hidden" inner join "album" on "album"."id" = "shared_space_album_hidden"."albumId""#,
+        r#""shared_space_album_hidden"."updateId""#,
+        &data,
+        &|sql, space| {
+            let (space, user) = (sql.param(space), sql.param(user));
+            format!(
+                r#""shared_space_album_hidden"."spaceId" = {space}::uuid and "shared_space_album_hidden"."userId" = {user}::uuid and "album"."deletedAt" is null"#
+            )
+        },
+        &|sql| {
+            format!(
+                r#""shared_space_album_hidden"."userId" = {}::uuid and "album"."deletedAt" is null"#,
+                sql.param(user)
+            )
+        },
+    )
+    .await
+}
+
+async fn shared_space_album_to_assets(ctx: &Ctx<'_>) -> Flow {
+    let (now, user) = (ctx.now.clone(), ctx.user);
+    let q = ctx.query("SharedSpaceAlbumToAssetDeleteV1");
+    let mut sql = Sql::default();
+    let own = window(&mut sql, r#""album_asset_audit"."id""#, &q);
+    let own_albums = accessible_space_albums(&mut sql, user);
+    let purged = window(&mut sql, r#""shared_space_album_asset_audit"."id""#, &q);
+    let purged_albums = accessible_space_albums(&mut sql, user);
+    let owner = sql.param(user);
+    let removed = window(&mut sql, r#""album_space_asset_audit"."id""#, &q);
+    let removed_albums = accessible_space_albums(&mut sql, user);
+    sql.push(&format!(
+        r#"select "rows"."id"::text, json_build_object('assetId', "rows"."assetId", 'albumId', "rows"."albumId")::text from (select "id", "assetId", "albumId" from "album_asset_audit" where {own} and "albumId" in {own_albums} union select "shared_space_album_asset_audit"."id" as "id", "shared_space_album_asset_audit"."assetId" as "assetId", "shared_space_album_asset_audit"."albumId" as "albumId" from "shared_space_album_asset_audit" inner join "asset" on "asset"."id" = "shared_space_album_asset_audit"."assetId" where {purged} and "shared_space_album_asset_audit"."albumId" in {purged_albums} and "asset"."ownerId" != {owner}::uuid union select "id", "assetId", "albumId" from "album_space_asset_audit" where {removed} and "albumId" in {removed_albums} order by "id" asc) as "rows""#
+    ));
+    let deleted = rows(ctx.state, sql, false).await?;
+    ctx.send_rows("SharedSpaceAlbumToAssetDeleteV1", deleted).await?;
+
+    let data = r#"json_build_object('assetId', "rows"."assetId", 'albumId', "rows"."albumId")::text"#;
+    let link_columns = |link: &str| {
+        format!(r#""{link}"."assetId" as "assetId", "{link}"."albumId" as "albumId", "{link}"."updateId""#)
+    };
+    let albums = space_album_entities(ctx, "SharedSpaceAlbumToAssetBackfillV1").await?;
+    backfills(ctx, "SharedSpaceAlbumToAssetBackfillV1", "SharedSpaceAlbumToAssetV1", albums, &|sql, before, after, album| {
+        let arms: Vec<String> = SPACE_ALBUM_LINKS
+            .iter()
+            .map(|link| {
+                let album = sql.param(album);
+                let window = backfill_window(sql, &format!(r#""{link}"."updateId""#), &now, before, after);
+                let contributed = contributed(sql, link, user);
+                format!(
+                    r#"select {} from "{link}" inner join "asset" on "asset"."id" = "{link}"."assetId" where "{link}"."albumId" = {album}::uuid and {window} and {SPACE_VISIBLE}{contributed} and "asset"."deletedAt" is null"#,
+                    link_columns(link)
+                )
+            })
+            .collect();
+        format!(r#"select "rows"."updateId"::text, {data} from ({} order by "updateId" asc) as "rows""#, arms.join(" union "))
+    })
+    .await?;
+
+    let q = ctx.query("SharedSpaceAlbumToAssetV1");
+    let mut sql = Sql::default();
+    let arms: Vec<String> = SPACE_ALBUM_LINKS
+        .iter()
+        .map(|link| {
+            let grantee = sql.param(user);
+            let albums = accessible_space_albums(&mut sql, user);
+            let window = window(&mut sql, &format!(r#""{link}"."updateId""#), &q);
+            let contributed = contributed(&mut sql, link, user);
+            format!(
+                r#"select {} from "{link}" inner join "asset" on "asset"."id" = "{link}"."assetId" inner join "shared_space_album_user" on "shared_space_album_user"."albumId" = "{link}"."albumId" where "shared_space_album_user"."userId" = {grantee}::uuid and "{link}"."albumId" in {albums} and {window} and {SPACE_VISIBLE}{contributed}"#,
+                link_columns(link)
+            )
+        })
+        .collect();
+    sql.push(&format!(
+        r#"select "rows"."updateId"::text, {data} from ({} order by "updateId" asc) as "rows""#,
+        arms.join(" union ")
+    ));
+    let rows = rows(ctx.state, sql, false).await?;
+    ctx.send_rows("SharedSpaceAlbumToAssetV1", rows).await
+}
+
+/// the updates of the space album streams wait for both the create and the album to asset checkpoints.
+fn space_album_gate<'a>(ctx: &'a Ctx<'_>, create_kind: &str) -> Option<&'a str> {
+    ctx.checkpoints.get(create_kind)?;
+    ctx.checkpoints.get("SharedSpaceAlbumToAssetV1").map(|c| c.update_id.as_str())
+}
+
+async fn shared_space_album_assets(ctx: &Ctx<'_>) -> Flow {
+    let (now, user) = (ctx.now.clone(), ctx.user);
+    // the arms select the raw columns, the union compares those, the outer query shapes them.
+    let select = |sql: &mut Sql, key: &str| {
+        let favorite = album_favorite(sql, user);
+        format!(r#"{}, {favorite} as "isFavorite", {key}"#, columns("asset", &SHARED_ASSET_COLUMNS))
+    };
+    let wrap = |arms: Vec<String>| {
+        format!(
+            r#"select "asset"."updateId"::text, {} from ({} order by "updateId" asc) as "asset""#,
+            asset_v2(r#""asset"."isFavorite""#, false),
+            arms.join(" union ")
+        )
+    };
+    let albums = space_album_entities(ctx, "SharedSpaceAlbumAssetBackfillV1").await?;
+    album_asset_like(
+        ctx,
+        ("SharedSpaceAlbumAssetBackfillV1", "SharedSpaceAlbumAssetUpdateV1", "SharedSpaceAlbumAssetCreateV1"),
+        albums,
+        space_album_gate(ctx, "SharedSpaceAlbumAssetCreateV1"),
+        &|sql, before, after, album| {
+            let arms = SPACE_ALBUM_LINKS
+                .iter()
+                .map(|link| {
+                    let select = select(sql, &format!(r#""{link}"."updateId""#));
+                    let album = sql.param(album);
+                    let window = backfill_window(sql, &format!(r#""{link}"."updateId""#), &now, before, after);
+                    let contributed = contributed(sql, link, user);
+                    format!(
+                        r#"select {select} from "{link}" inner join "asset" on "asset"."id" = "{link}"."assetId" inner join "album" on "album"."id" = "{link}"."albumId" where "{link}"."albumId" = {album}::uuid and "album"."deletedAt" is null and {window} and {SPACE_VISIBLE}{contributed} and "asset"."deletedAt" is null"#
+                    )
+                })
+                .collect();
+            wrap(arms)
+        },
+        &|sql, q, gate| {
+            let arms = SPACE_ALBUM_LINKS
+                .iter()
+                .map(|link| {
+                    let select = select(sql, r#""asset"."updateId""#);
+                    let window = window(sql, r#""asset"."updateId""#, q);
+                    let (gate, grantee) = (sql.param(gate), sql.param(user));
+                    let albums = accessible_space_albums(sql, user);
+                    let contributed = contributed(sql, link, user);
+                    format!(
+                        r#"select {select} from "asset" inner join "{link}" on "{link}"."assetId" = "asset"."id" inner join "shared_space_album_user" on "shared_space_album_user"."albumId" = "{link}"."albumId" where {window} and "{link}"."updateId" <= {gate}::uuid and "shared_space_album_user"."userId" = {grantee}::uuid and "{link}"."albumId" in {albums} and {SPACE_VISIBLE}{contributed}"#
+                    )
+                })
+                .collect();
+            wrap(arms)
+        },
+        &|sql, q| {
+            let arms = SPACE_ALBUM_LINKS
+                .iter()
+                .map(|link| {
+                    let select = select(sql, &format!(r#""{link}"."updateId""#));
+                    let grantee = sql.param(user);
+                    let albums = accessible_space_albums(sql, user);
+                    let window = window(sql, &format!(r#""{link}"."updateId""#), q);
+                    let contributed = contributed(sql, link, user);
+                    format!(
+                        r#"select {select} from "{link}" inner join "asset" on "asset"."id" = "{link}"."assetId" inner join "shared_space_album_user" on "shared_space_album_user"."albumId" = "{link}"."albumId" where "shared_space_album_user"."userId" = {grantee}::uuid and "{link}"."albumId" in {albums} and {window} and {SPACE_VISIBLE}{contributed} and "asset"."deletedAt" is null"#
+                    )
+                })
+                .collect();
+            wrap(arms)
+        },
+    )
+    .await
+}
+
+async fn shared_space_album_asset_exifs(ctx: &Ctx<'_>) -> Flow {
+    let (now, user) = (ctx.now.clone(), ctx.user);
+    let select = |key: &str| format!("{}, {key}", columns("asset_exif", &EXIF_COLUMNS));
+    let wrap = |arms: Vec<String>| {
+        format!(
+            r#"select "asset_exif"."updateId"::text, {} from ({} order by "updateId" asc) as "asset_exif""#,
+            exif(),
+            arms.join(" union ")
+        )
+    };
+    let albums = space_album_entities(ctx, "SharedSpaceAlbumAssetExifBackfillV1").await?;
+    album_asset_like(
+        ctx,
+        ("SharedSpaceAlbumAssetExifBackfillV1", "SharedSpaceAlbumAssetExifUpdateV1", "SharedSpaceAlbumAssetExifCreateV1"),
+        albums,
+        space_album_gate(ctx, "SharedSpaceAlbumAssetExifCreateV1"),
+        &|sql, before, after, album| {
+            let arms = SPACE_ALBUM_LINKS
+                .iter()
+                .map(|link| {
+                    let album = sql.param(album);
+                    let window = backfill_window(sql, &format!(r#""{link}"."updateId""#), &now, before, after);
+                    let contributed = contributed(sql, link, user);
+                    format!(
+                        r#"select {} from "{link}" inner join "asset_exif" on "asset_exif"."assetId" = "{link}"."assetId" inner join "album" on "album"."id" = "{link}"."albumId" inner join "asset" on "asset"."id" = "{link}"."assetId" where "{link}"."albumId" = {album}::uuid and "album"."deletedAt" is null and {window} and {SPACE_VISIBLE}{contributed} and "asset"."deletedAt" is null"#,
+                        select(&format!(r#""{link}"."updateId""#))
+                    )
+                })
+                .collect();
+            wrap(arms)
+        },
+        &|sql, q, gate| {
+            let arms = SPACE_ALBUM_LINKS
+                .iter()
+                .map(|link| {
+                    let window = window(sql, r#""asset_exif"."updateId""#, q);
+                    let (gate, grantee) = (sql.param(gate), sql.param(user));
+                    let albums = accessible_space_albums(sql, user);
+                    let contributed = contributed(sql, link, user);
+                    format!(
+                        r#"select {} from "asset_exif" inner join "{link}" on "{link}"."assetId" = "asset_exif"."assetId" inner join "asset" on "asset"."id" = "asset_exif"."assetId" inner join "shared_space_album_user" on "shared_space_album_user"."albumId" = "{link}"."albumId" where {window} and "{link}"."updateId" <= {gate}::uuid and "shared_space_album_user"."userId" = {grantee}::uuid and "{link}"."albumId" in {albums} and {SPACE_VISIBLE}{contributed}"#,
+                        select(r#""asset_exif"."updateId""#)
+                    )
+                })
+                .collect();
+            wrap(arms)
+        },
+        &|sql, q| {
+            let arms = SPACE_ALBUM_LINKS
+                .iter()
+                .map(|link| {
+                    let grantee = sql.param(user);
+                    let albums = accessible_space_albums(sql, user);
+                    let window = window(sql, &format!(r#""{link}"."updateId""#), q);
+                    let contributed = contributed(sql, link, user);
+                    format!(
+                        r#"select {} from "{link}" inner join "asset_exif" on "asset_exif"."assetId" = "{link}"."assetId" inner join "asset" on "asset"."id" = "{link}"."assetId" inner join "shared_space_album_user" on "shared_space_album_user"."albumId" = "{link}"."albumId" where "shared_space_album_user"."userId" = {grantee}::uuid and "{link}"."albumId" in {albums} and {window} and {SPACE_VISIBLE}{contributed} and "asset"."deletedAt" is null"#,
+                        select(&format!(r#""{link}"."updateId""#))
+                    )
+                })
+                .collect();
+            wrap(arms)
+        },
+    )
+    .await
 }
 
 fn deprecated(kind: &str, replacement: &str) -> Stop {
@@ -1433,7 +2182,7 @@ fn deprecated(kind: &str, replacement: &str) -> Stop {
     )))
 }
 
-async fn run_types(ctx: &mut Ctx<'_>, types: &[String]) -> Flow {
+async fn run_types(ctx: &Ctx<'_>, types: &[String]) -> Flow {
     for kind in ORDER {
         if !types.iter().any(|t| t == kind) {
             continue;
@@ -1466,7 +2215,23 @@ async fn run_types(ctx: &mut Ctx<'_>, types: &[String]) -> Flow {
             "AssetEditsV1" => asset_edits(ctx).await?,
             "MemoriesV1" => memories(ctx).await?,
             "MemoryToAssetsV1" => memory_assets(ctx).await?,
-            other => space_stream(ctx, other).await?,
+            "SharedSpacesV1" => shared_spaces(ctx).await?,
+            "SharedSpaceMembersV1" => shared_space_members(ctx).await?,
+            "SharedSpaceAssetsV1" => shared_space_assets(ctx).await?,
+            "SharedSpaceToAssetsV1" => shared_space_to_assets(ctx).await?,
+            "SharedSpaceAssetExifsV1" => shared_space_asset_exifs(ctx).await?,
+            "LibrariesV1" => libraries(ctx).await?,
+            "SharedSpaceLibrariesV1" => shared_space_libraries(ctx).await?,
+            "LibraryAssetsV1" => library_assets(ctx).await?,
+            "LibraryAssetExifsV1" => library_asset_exifs(ctx).await?,
+            "SharedSpaceAlbumsV1" => shared_space_albums(ctx).await?,
+            "SharedSpaceAlbumFoldersV1" => shared_space_album_folders(ctx).await?,
+            "SharedSpaceAlbumLinksV1" => shared_space_album_links(ctx).await?,
+            "SharedSpaceAlbumHiddensV1" => shared_space_album_hiddens(ctx).await?,
+            "SharedSpaceAlbumToAssetsV1" => shared_space_album_to_assets(ctx).await?,
+            "SharedSpaceAlbumAssetsV1" => shared_space_album_assets(ctx).await?,
+            "SharedSpaceAlbumAssetExifsV1" => shared_space_album_asset_exifs(ctx).await?,
+            _ => {}
         }
     }
     Ok(())
@@ -1524,7 +2289,7 @@ async fn run(state: AppState, out: Out, user: Uuid, session: Uuid, types: Vec<St
     let now = sql.text(&mut db).await?.unwrap_or_default();
     drop(db);
 
-    let mut ctx = Ctx {
+    let ctx = Ctx {
         state: &state,
         out: &out,
         now: now.clone(),
@@ -1532,15 +2297,14 @@ async fn run(state: AppState, out: Out, user: Uuid, session: Uuid, types: Vec<St
         session,
         checkpoints: &checkpoints,
         fork_aware: types.iter().any(|t| t == "SharedSpacesV1"),
-        spaces_checked: false,
     };
-    run_types(&mut ctx, &types).await?;
+    run_types(&ctx, &types).await?;
     out.line("SyncCompleteV1", "{}", None, (&now, None)).await?;
     Ok(())
 }
 
-/// `getSyncStream`: the first line decides whether an error can still be answered as json, like
-/// express once the headers went out.
+/// `getSyncStream`: an error before the first line is answered as json, one after it leaves the
+/// response open, like express once the headers went out.
 pub async fn stream(
     state: AppState,
     auth: &AuthContext,
@@ -1573,11 +2337,12 @@ pub async fn stream(
     let rest = futures_util::stream::unfold(rx, |mut rx| async move {
         match rx.recv().await {
             Some(Event::Line(bytes)) => Some((Ok::<Bytes, std::io::Error>(bytes), rx)),
-            // gallery cannot answer once lines went out, it leaves the response open. ending it
-            // with an error is the closest a client can see.
+            // once lines went out gallery's error handler cannot answer, so the response stays
+            // open without another byte until the client gives up.
             Some(Event::Fail(error)) => {
-                tracing::warn!("sync stream failed after it started: {}", error.message);
-                Some((Err(std::io::Error::other(error.message)), rx))
+                tracing::error!("{}", error.message);
+                std::future::pending::<()>().await;
+                None
             }
             None => None,
         }
