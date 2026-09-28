@@ -15,16 +15,16 @@ Each one was checked against Imora's web and server code by reading it, so a few
 
 Some of Gallery's features will not come to Imora: external libraries, database backups, shared spaces, workflows,
 Google Takeout and iCloud imports, licensing and payments, folders, tags, partners and user groups. Their
-108 API operations and 490 web items are listed under "Not planned" at the end and left out of the counts,
-so the web lists below hold the remaining 1,738 features.
+107 API operations and 491 web items are listed under "Not planned" at the end and left out of the counts,
+so the web lists below hold the remaining 1,737 features.
 
 ## Summary
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 250 | | 13 |
-| Route map | 14 | 13 | 8 |
-| App shell | 50 | 43 | 73 |
+| Server API operations | 260 | | 4 |
+| Route map | 16 | 13 | 6 |
+| App shell | 53 | 41 | 72 |
 | Auth | 25 | 3 | 2 |
 | User settings | 14 | 23 | 23 |
 | Timeline and timeline pages | 64 | 62 | 97 |
@@ -38,18 +38,18 @@ so the web lists below hold the remaining 1,738 features.
 | Command palette | 5 | 25 | 71 |
 | Utilities | 32 | 7 | 6 |
 | Fork concepts | 4 | 14 | 18 |
-| Administration | 186 | 198 | 98 |
-| **Web total** | **535** | **578** | **625** |
+| Administration | 207 | 199 | 75 |
+| **Web total** | **561** | **577** | **599** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
 - **Background jobs are ported.** Imora works Gallery's queues with the thumbnail, metadata, sidecar, smart
   search, duplicate, face, people identity, OCR, pet, classification, transcoding, storage template and file
   migration jobs, each compared against Gallery on real samples, and runs them in production in place of Gallery.
-  The notification jobs send Gallery's emails, and the nightly scheduler queues Gallery's nightly jobs. Integrity
-  checks and memory generation are not ported yet, and the web app has admin pages for users, queues, server stats
-  and storage migration, but none yet for machine learning, video transcoding, images, the storage template or
-  maintenance.
+  The notification jobs send Gallery's emails, the nightly scheduler queues Gallery's nightly jobs, the integrity
+  checks run on their configured schedules, and deleted users are purged. Memory generation is not ported yet. The
+  web app has admin pages for users, queues, server stats, storage migration and maintenance, but none yet for
+  machine learning, video transcoding or images.
 - **Upload is done.** The file picker, drag and drop, paste, the upload panel, album and shared link uploads and
   profile pictures work like Gallery's.
 - **Shared spaces are not planned.** Imora's queries still follow Gallery's rules for spaces where they meet them,
@@ -61,7 +61,7 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-250 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
+260 of the 264 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
 status, body, key order, headers, cookies, validation messages and database writes. That is checked by 73 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
@@ -121,8 +121,8 @@ Gallery's OpenAPI schemas.
 - [x] Imora's workers emit the events Gallery's jobs do: `on_upload_success`, `AssetUploadReadyV2`,
   `on_asset_update`, `on_asset_hidden` and `on_person_thumbnail`.
 - [x] Imora's jobs also emit `on_asset_delete` after a permanent delete and `AssetEditReadyV2` once edits are rendered.
-- [ ] Imora never emits `on_user_delete`, sent by Gallery's user purge job that Imora does not handle yet, or
-  `AppRestartV1`, sent by maintenance mode.
+- [x] Imora emits `on_user_delete` from its user purge job, and `AppRestartV1` when it enters or leaves maintenance mode,
+  then restarts itself the way Gallery's workers do.
 
 ### Operations
 
@@ -287,16 +287,17 @@ Gallery's OpenAPI schemas.
 - [x] `POST /jobs` createJob
 - [x] `PUT /jobs/{name}` runQueueCommandLegacy, deprecated
 
-#### Maintenance (admin) (0 of 8)
+#### Maintenance (admin) (9 of 9)
 
-- [ ] `GET /admin/integrity/report` getIntegrityReport
-- [ ] `DELETE /admin/integrity/report/{id}` deleteIntegrityReport
-- [ ] `GET /admin/integrity/report/{id}/file` getIntegrityReportFile
-- [ ] `GET /admin/integrity/report/{type}/csv` getIntegrityReportCsv
-- [ ] `GET /admin/integrity/summary` getIntegrityReportSummary
-- [ ] `POST /admin/maintenance` setMaintenanceMode
-- [ ] `POST /admin/maintenance/login` maintenanceLogin
-- [ ] `GET /admin/maintenance/status` getMaintenanceStatus
+- [x] `GET /admin/integrity/report` getIntegrityReport
+- [x] `DELETE /admin/integrity/report/{id}` deleteIntegrityReport
+- [x] `GET /admin/integrity/report/{id}/file` getIntegrityReportFile
+- [x] `GET /admin/integrity/report/{type}/csv` getIntegrityReportCsv
+- [x] `GET /admin/integrity/summary` getIntegrityReportSummary
+- [x] `POST /admin/maintenance` setMaintenanceMode
+- [x] `POST /admin/maintenance/login` maintenanceLogin
+- [x] `GET /admin/maintenance/detect-install` detectPriorInstall
+- [x] `GET /admin/maintenance/status` getMaintenanceStatus
 
 #### Map (2 of 2)
 
@@ -466,7 +467,7 @@ Gallery's OpenAPI schemas.
 - [x] `POST /trash/restore` restoreTrash
 - [x] `POST /trash/restore/assets` restoreAssets
 
-#### Users (12 of 13)
+#### Users (13 of 13)
 
 - [x] `GET /users` searchUsers
 - [x] `GET /users/me` getMyUser
@@ -479,7 +480,7 @@ Gallery's OpenAPI schemas.
 - [x] `PUT /users/me/preferences` updateMyPreferences, deprecated
 - [x] `DELETE /users/profile-image` deleteProfileImage
 - [x] `POST /users/profile-image` createProfileImage
-- [ ] `GET /users/{id}` getUser
+- [x] `GET /users/{id}` getUser
 - [x] `GET /users/{id}/profile-image` getProfileImage
 
 #### Users (admin) (11 of 12)
@@ -506,14 +507,14 @@ The sections follow the order of the Gallery inventory.
 Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset viewer over the page.
 
 ### Public and auth
-- [~] `/` welcome page on an uninitialized server; redirects to /photos when logged in, /auth/login when initialized, /maintenance in maintenance mode. Imora: no maintenance mode
+- [x] `/` welcome page on an uninitialized server; redirects to /photos when logged in, /auth/login when initialized, /maintenance in maintenance mode
 - [x] `/auth/login` with `?continue=` and `?autoLaunch=0|1`
 - [x] `/auth/register` admin registration, only on an uninitialized server
 - [x] `/auth/change-password` forced first-login password change
 - [ ] `/auth/logout` with `?continue=`. Imora: signing out is an action in the account menu, there is no route
 - [x] `/auth/onboarding` with `?step=`
 - [x] `/auth/pin-prompt` with `?continue=`
-- [ ] `/maintenance` maintenance mode and restore flow screen
+- [~] `/maintenance` maintenance mode and restore flow screen. Imora: the maintenance screen, the database restore flow is not planned
 - [ ] `/link?target=home|unsubscribe|view_asset|activate_license` deep-link redirector
 - [x] `/share/<key>` and `/s/<slug>` public shared link viewers, each with its own error page
 - [~] Global error page. Imora: only a "Nothing here" not found page for unknown paths
@@ -542,7 +543,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] `/admin/queues` and `/admin/queues/<kebab-queue-name>`. Imora: `/admin/queues/<queueName>` with the camel case queue name
 - [~] `/admin/system-settings` with `?isOpen=`. Imora: `/admin/settings/<section>` with a subset of sections
 - [x] `/admin/server-status`
-- [ ] `/admin/maintenance` and `/admin/maintenance/integrity-report/<type>`
+- [x] `/admin/maintenance` and `/admin/maintenance/integrity-report/<type>`
 - [x] `/admin/storage-migration` [fork]
 - [~] `/admin/face-cleanup`, `/scan`, `/<personId>`, `/people`, `/people/<personId>`, `/resolutions`; `/declined` redirects to /resolutions [fork]. Imora: all but `/scan`, the scan lives on `/admin/face-cleanup` itself, and no `/declined` redirect
 
@@ -556,9 +557,9 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] PWA manifest link plus light and dark `theme-color` meta tags. Imora: theme-color tags only, no manifest
 - [ ] A service worker is registered that installs with skipWaiting, claims clients and handles messages
 - [~] Toasts appear at the top, below the navbar. Imora: toasts appear at the bottom
-- [~] The websocket connects when the user is authenticated, when the server is restarting, or on the maintenance page, and disconnects otherwise. Imora: connected while signed in (and kept through restarts), no maintenance page
+- [x] The websocket connects when the user is authenticated, when the server is restarting, or on the maintenance page, and disconnects otherwise
 - [x] Server restarting modal ("This page will refresh momentarily") shows when the server restarts, and the page reloads automatically once it is back
-- [ ] Redirect into or out of maintenance mode according to the server config
+- [x] Redirect into or out of maintenance mode according to the server config
 - [x] Deleting the current session remotely (websocket `on_session_delete`) forces a logout
 - [x] Notifications refresh live on the websocket `on_notification` event
 - [~] The open mobile sidebar overlay closes on every navigation. Imora: it closes when one of its links is followed, not on other navigation
@@ -608,7 +609,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Welcome, error and link routes
 - [x] The welcome page on an uninitialized server shows "Welcome to Noodle Gallery" with a "Getting Started" button that goes to admin registration. Imora: "Welcome to Imora"
-- [~] The root route redirects to /photos when logged in, to /login when initialized, or to maintenance mode. Imora: no maintenance mode
+- [x] The root route redirects to /photos when logged in, to /login when initialized, or to maintenance mode
 - [ ] The error page shows the message, HTTP code and stack trace. Imora: only a not found page
 - [ ] The error page has a copy-error button that copies message, code and stack to the clipboard
 - [ ] Error page links: Get Help (Discord), Read Changelog (open-noodle/gallery releases) [fork], Check Logs (docs)
@@ -718,7 +719,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Header actions show as ghost buttons from md up and collapse into a "..." context menu on mobile. Imora: action labels hide on small screens and leave icon buttons, no overflow menu
 - [~] Pages can hide the navbar and float a control bar instead. Imora: the album page floats its controls, the navbar always stays
 - [x] Auth page layout: centered card with the giant logo, blurred logo backdrop and title. Imora uses a soft radial glow as the backdrop
-- [~] Admin layout sidebar: Users, External Libraries, Queues, Face cleanup [fork], Settings, Maintenance, Storage Migration [fork], Server stats, plus the bottom info. Imora: Users, Job queues, Server stats, Storage migration, Face cleanup and System settings in an Administration group of the main sidebar
+- [~] Admin layout sidebar: Users, External Libraries, Queues, Face cleanup [fork], Settings, Maintenance, Storage Migration [fork], Server stats, plus the bottom info. Imora: Users, Job queues, Server stats, Storage migration, Face cleanup, Maintenance and System settings in an Administration group of the main sidebar
 
 ### Mobile specific UI
 - [ ] Open-in-app banner on iOS or Android (iPadOS detected too) for signed-in users on a cold entry, deep-linking via `noodle-gallery://` [fork]
@@ -2144,7 +2145,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] Admin sidebar link: Job Queues. Imora: no queues, Imora runs no jobs
 - [x] Admin sidebar link: Face cleanup [fork]
 - [x] Admin sidebar link: Settings
-- [ ] Admin sidebar link: Maintenance
+- [x] Admin sidebar link: Maintenance
 - [ ] Admin sidebar link: Storage Migration, with a hardcoded English label [fork]
 - [ ] Admin sidebar link: Server Stats. Imora: no /server/statistics route
 - [x] Sidebar footer shows the bottom info block
@@ -2260,8 +2261,8 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 
 #### Create job modal
 - [~] Searchable combobox "Jobs" with the placeholder "Search jobs..." and a Create button. Imora: a plain select
-- [~] Options: Person cleanup, Tag cleanup, User cleanup, Memory cleanup, Memory generation, Create Database Dump. Imora: Person cleanup only, the others are jobs it does not run
-- [ ] Options: Check for missing files, Check for untracked files, Check for checksum mismatches [fork?]. Imora: integrity checks are not ported
+- [~] Options: Person cleanup, Tag cleanup, User cleanup, Memory cleanup, Memory generation, Create Database Dump. Imora: Person cleanup and User cleanup, the others are jobs it does not run
+- [x] Options: Check for missing files, Check for untracked files, Check for checksum mismatches [fork?], and their refresh jobs
 - [ ] Options: Refresh missing file reports, Refresh untracked file reports, Refresh checksum mismatch reports [fork?]
 - [x] Options: Face identity backfill, Face suggestion maintenance, Space person metadata backfill [fork]
 - [x] "Job created" toast on success
@@ -2284,31 +2285,30 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [x] Rollback by batch ID: text input and a Rollback button that reverts the database path changes [fork]
 
 #### Maintenance page (/admin/maintenance)
-- [ ] Header action "Switch to maintenance mode". Imora: no maintenance routes
-- [ ] Integrity Report section with "Check All" (starts all 3 check jobs) and "Refresh" (starts all 3 refresh jobs) [fork?]
-- [ ] Integrity card: Untracked Files count, with a tooltip description [fork?]
-- [ ] Integrity card: Missing Files count [fork?]
-- [ ] Integrity card: Checksum Mismatch count [fork?]
-- [ ] Each integrity card has Check, Refresh and View buttons; the buttons are disabled while their job runs [fork?]
-- [ ] Integrity queue polled every 2 seconds; the summary reloads when jobs finish [fork?]
+- [x] Header action "Switch to maintenance mode"
+- [x] Integrity Report section with "Check All" (starts all 3 check jobs) and "Refresh" (starts all 3 refresh jobs) [fork?]
+- [x] Integrity card: Untracked Files count, with a tooltip description [fork?]. Imora: the description is also shown on the card
+- [x] Integrity card: Missing Files count [fork?]
+- [x] Integrity card: Checksum Mismatch count [fork?]
+- [x] Each integrity card has Check, Refresh and View buttons; the buttons are disabled while their job runs [fork?]
+- [x] Integrity queue polled every 2 seconds; the summary reloads when jobs finish [fork?]
 
 #### Integrity report detail (/admin/maintenance/integrity-report/[type]) [fork?]
-- [ ] Breadcrumbs Maintenance > Integrity Report > report type. Imora: no /admin/integrity routes
-- [ ] Filename table of the reported file paths
-- [ ] "Load more" cursor pagination
-- [ ] Auto reload when an integrity job finishes, polled every 2 seconds
-- [ ] Header action "Download CSV" of the report
-- [ ] Header action "Delete All": confirm, then a delete-all job runs for that type
-- [ ] Row menu: Download the file (untracked and checksum mismatch types only)
-- [ ] Row menu: Delete, with a confirmation; the row is disabled while deleting
+- [x] Breadcrumbs Maintenance > Integrity Report > report type
+- [x] Filename table of the reported file paths
+- [x] "Load more" cursor pagination
+- [x] Auto reload when an integrity job finishes, polled every 2 seconds
+- [x] Header action "Download CSV" of the report
+- [x] Header action "Delete All": confirm, then a delete-all job runs for that type
+- [x] Row menu: Download the file (untracked and checksum mismatch types only). Imora: a download button on the row
+- [x] Row menu: Delete, with a confirmation; the row is disabled while deleting. Imora: a delete button on the row
 
 #### Maintenance mode screen (/maintenance)
-- [ ] "Temporarily Unavailable" screen with a docs link, shown to everyone while in maintenance mode. Imora: no maintenance mode
-- [ ] "Currently logged in as {user}" plus an "End maintenance mode" button for an authenticated maintenance user
-- [ ] The token query parameter is removed from the URL after load
-- [ ] Restore error output in a scrollable code block, with an "End maintenance mode" button
-- [ ] Two-stage restore wizard controller
-- [ ] "Server is restarting" modal and automatic reload when the server restarts into or out of maintenance mode
+- [~] "Temporarily Unavailable" screen with a docs link, shown to everyone while in maintenance mode. Imora: no docs link
+- [x] "Currently logged in as {user}" plus an "End maintenance mode" button for an authenticated maintenance user
+- [x] The token query parameter is removed from the URL after load
+- [x] Restore error output in a scrollable code block, with an "End maintenance mode" button
+- [x] "Server is restarting" modal and automatic reload when the server restarts into or out of maintenance mode
 
 #### System settings page: global features
 - [ ] "Search settings" bar filters the accordions by title or subtitle
@@ -2801,9 +2801,6 @@ lists above and are left out of the summary counts. Each group names where its i
 - [~] Text: Cron expression, with a Crontab Guru link. Imora: API only, no UI
 - [~] Number: Amount of previous dumps to keep. Imora: API only, no UI
 
-### Server API > Maintenance (admin)
-- [ ] `GET /admin/maintenance/detect-install` detectPriorInstall
-
 ### Web app > App shell > Welcome, error and link routes
 - [ ] The welcome page has a "Restore From Backup" button that switches the server into maintenance restore mode
 
@@ -2818,6 +2815,7 @@ lists above and are left out of the summary counts. Each group names where its i
 - [ ] Backup menu: Delete, with an "irrevocably deleted" confirmation
 
 ### Web app > Administration > General administration > Maintenance mode screen (/maintenance)
+- [ ] Two-stage restore wizard controller
 - [ ] Restoring Database progress bar with task text: creating a backup, restoring, running migrations, rolling back
 - [ ] Restore flow step 1, "Restore Your Library": each storage folder checked as readable and writable
 - [ ] Restore flow step 1: file presence per folder, with hints (missing important files, regenerate thumbs later, storage template)

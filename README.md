@@ -133,6 +133,14 @@ a running instance.
   sign in with `continue` links, and onboarding steps for the theme (light, dark or the system's, also in
   preferences and on shift+t), and for admins the server privacy, storage template and backup steps. A
   storage template section joins system settings.
+- maintenance: `/admin/maintenance` switches the server into maintenance mode, where it restarts into
+  gallery's maintenance server (server config, ping, version, status, install check, token login and
+  ending it) and back, like gallery's workers restart. `imora enable-maintenance-mode` and
+  `imora disable-maintenance-mode` do the same from the command line. The integrity reports
+  (`/admin/integrity`) list, download, export and resolve what the integrity checks found. The web app has
+  the maintenance screen, the redirect into and out of it, and the admin maintenance and report pages.
+  Restoring a database backup fails like a restore with a bad file, database backups are not planned.
+- `GET /users/{id}`.
 
 - map: `/map/markers`, `/map/reverse-geocode` and the fork's filtered `/gallery/map/markers` (gallery's flat
   search filters, person tokens included). The web app has a map page with clustered markers, the
@@ -180,8 +188,12 @@ a running instance.
   (software, NVENC, QSV, VAAPI and RKMPP), the storage template migration, file migration, and the
   trash (`AssetEmptyTrash`, `AssetDeleteCheck`, `AssetDelete` with its stack, live photo and file
   cleanup). `server/src/jobs/nightly.rs` queues gallery's nightly jobs at the configured start time when
-  no gallery api holds its advisory lock, imora skips the ones it has no handler for.
-  External libraries, backups and integrity checks are not ported. `IMORA_JOBS` picks
+  no gallery api holds its advisory lock, imora skips the ones it has no handler for. The user purge
+  (`UserDeleteCheck`, `UserDelete`) removes deleted users after the configured delay, or right away when
+  deleted with force, and tells clients with `on_user_delete`. The integrity checks (`server/src/integrity.rs`)
+  report untracked, missing and changed files on their configured cron schedules, and the admin maintenance page
+  shows and resolves the reports.
+  External libraries and backups are not ported. `IMORA_JOBS` picks
   how much runs: `off` (the default) queues nothing, `queue` adds jobs for whoever works the queues,
   `on` also starts imora's workers. The queues are gallery's own (`immich_bull` in gallery's redis), so
   imora can take over gallery's pending work or share it with gallery's workers. The admin queue endpoints work
