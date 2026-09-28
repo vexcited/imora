@@ -261,7 +261,8 @@ for (const c of cases) {
   if (expected.status !== actual.status) problems.push(`status ${expected.status} != ${actual.status}`);
   // authorize urls carry a random state and challenge, and each server reports its own version.
   const comparable = (body: string) =>
-    body
+    // each server reports the tools it runs itself.
+    (c.path === "/server/about" ? body.replace(/,"(nodejs|exiftool|ffmpeg|libvips|imagemagick)":"[^"]*"/g, "") : body)
       .replace(/(state|code_challenge)=[A-Za-z0-9_-]{43}/g, "$1=<random>")
       .replace(/\{"major":(5,"minor":7|0,"minor":0),"patch":0,"prerelease":null\}/g, "<server version>")
       .replace(/https?:\/\/[^"\s]+\/releases\/tag\/v(5\.7\.0|0\.0\.0)/g, "<version url>")

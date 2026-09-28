@@ -249,7 +249,32 @@ async fn about(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> Api
         "licensed": licensed,
     });
     about.as_object_mut().expect("object").extend(metadata);
+    about.as_object_mut().expect("object").extend(build_versions().await.clone());
     ok(about)
+}
+
+/// `getBuildVersions`, read once: the tools imora really runs. node.js and imagemagick are not among them.
+async fn build_versions() -> &'static serde_json::Map<String, Value> {
+    static VERSIONS: tokio::sync::OnceCell<serde_json::Map<String, Value>> = tokio::sync::OnceCell::const_new();
+    VERSIONS
+        .get_or_init(|| async {
+            // `maybeFirstLine`: the first line of a command's output, empty when it fails.
+            let first_line = |program: String, arg: &'static str| async move {
+                let output = tokio::process::Command::new(program).arg(arg).output().await.ok();
+                let text = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+                text.trim().split('\n').next().unwrap_or_default().to_string()
+            };
+            let (exiftool, ffmpeg) = tokio::join!(
+                first_line(crate::media::exiftool::exiftool_path(), "-ver"),
+                first_line(crate::media::ffmpeg::ffmpeg_path(), "-version"),
+            );
+            let mut versions = serde_json::Map::new();
+            versions.insert("exiftool".into(), exiftool.into());
+            versions.insert("ffmpeg".into(), ffmpeg.replace("ffmpeg version ", "").into());
+            versions.insert("libvips".into(), crate::media::vips::version().unwrap_or_default().into());
+            versions
+        })
+        .await
 }
 
 /// `getSupportedMediaTypes`.

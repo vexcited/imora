@@ -73,6 +73,7 @@ struct Api {
     bandjoin_const1: unsafe extern "C" fn(*mut VImage, Out, c_double, ...) -> c_int,
     jpegsave: unsafe extern "C" fn(*mut VImage, *const c_char, ...) -> c_int,
     webpsave: unsafe extern "C" fn(*mut VImage, *const c_char, ...) -> c_int,
+    version: unsafe extern "C" fn(c_int) -> c_int,
 }
 
 // libvips is thread safe, and every image pointer here is owned by one [`Image`].
@@ -138,6 +139,7 @@ fn bind(lib: Library) -> Result<Api, libloading::Error> {
         has_alpha: sym!("vips_image_hasalpha"),
         get_typeof: sym!("vips_image_get_typeof"),
         get_int: sym!("vips_image_get_int"),
+        version: sym!("vips_version"),
         remove: sym!("vips_image_remove"),
         type_from_name: sym!("g_type_from_name"),
         copy: sym!("vips_copy"),
@@ -163,6 +165,13 @@ fn bind(lib: Library) -> Result<Api, libloading::Error> {
 
 fn api() -> anyhow::Result<&'static Api> {
     API.get_or_init(load).as_ref().map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+/// the loaded libvips' version, `major.minor.micro` like sharp's `versions.vips`.
+pub fn version() -> Option<String> {
+    let api = api().ok()?;
+    let part = |n| unsafe { (api.version)(n) };
+    Some(format!("{}.{}.{}", part(0), part(1), part(2)))
 }
 
 /// whether libvips could be loaded, for startup checks.
