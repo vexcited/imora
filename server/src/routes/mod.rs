@@ -37,7 +37,7 @@ use axum::{Router, http::Method, middleware::from_fn};
 pub use assets::find_originals;
 pub use oauth::encode_url;
 pub use root::router as root;
-pub use server::COMPAT_VERSION;
+pub use server::VERSION;
 
 use crate::{http::middleware, state::AppState};
 
@@ -134,6 +134,8 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         }
         ("GET", "/server/ping") => "pingServer",
         ("GET", "/server/version") => "getServerVersion",
+        ("GET", "/server/version-history") => "getVersionHistory",
+        ("GET", "/server/version-check") => "getVersionCheck",
         ("GET", "/server/features") => "getServerFeatures",
         ("GET", "/server/config") => "getServerConfig",
         ("GET", "/users/me") => "getMyUser",

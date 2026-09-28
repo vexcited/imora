@@ -140,6 +140,7 @@ pub mod perm {
       AssetUpload => Some("asset.upload");
       ServerAbout => Some("server.about");
       ServerStorage => Some("server.storage");
+      ServerVersionCheck => Some("server.versionCheck");
       ServerStatistics => Some("server.statistics"), admin = true;
       AssetRead => Some("asset.read");
       AssetStatistics => Some("asset.statistics");

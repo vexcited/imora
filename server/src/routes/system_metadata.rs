@@ -83,6 +83,11 @@ async fn version_check_state(
     State(state): State<AppState>,
     _: Auth<perm::SystemMetadataRead>,
 ) -> ApiResult<Json<Value>> {
+    version_check(&state).await
+}
+
+/// `getVersionCheckState`, also behind `GET /server/version-check`.
+pub(super) async fn version_check(state: &AppState) -> ApiResult<Json<Value>> {
     let defaults = json!({ "checkedAt": null, "releaseVersion": null });
-    Ok(Json(with_defaults(defaults, stored(&state, "version-check-state").await?)))
+    Ok(Json(with_defaults(defaults, stored(state, "version-check-state").await?)))
 }

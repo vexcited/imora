@@ -1,5 +1,6 @@
-//! gallery's `VersionService` release check: on startup and hourly at a random minute, the fork's
-//! release endpoint is asked for the latest version, stored, and announced when it is newer.
+//! gallery's `VersionService`: on startup and hourly at a random minute, imora's forgejo repository
+//! is asked for its latest release, stored, and announced when it is newer. startup also records the
+//! version in the server's history.
 
 use std::time::Duration;
 
@@ -10,28 +11,31 @@ use crate::state::AppState;
 
 /// `DatabaseLock.VersionCheck`.
 const LOCK: i64 = 800;
-/// the fork's `versionCheck.url`.
-const URL: &str = "https://version.opennoodle.de/gallery";
+/// `DatabaseLock.VersionHistory`.
+const HISTORY_LOCK: i64 = 500;
+/// imora's releases, forgejo answers like the github api upstream immich reads.
+const RELEASES: &str = "https://code.vexcited.com/api/v1/repos/imora/imora/releases";
+
+fn current_version() -> String {
+    let (major, minor, patch) = crate::routes::VERSION;
+    format!("{major}.{minor}.{patch}")
+}
 
 /// `isProduction`, `IMMICH_ENV` defaults to production.
 fn production() -> bool {
     std::env::var("IMMICH_ENV").map_or(true, |env| env.is_empty() || env == "production")
 }
 
-/// `getLatestRelease`.
+/// `getLatestRelease`: the newest release, prereleases included on the release candidate channel.
+/// none published yet reads as this version, so nothing is announced.
 async fn latest_release(channel: &str) -> anyhow::Result<Value> {
-    let mut url = url::Url::parse(URL)?;
-    match channel {
-        "stable" => {
-            url.query_pairs_mut().append_pair("channel", "stable");
-        }
-        "releaseCandidate" => {
-            url.query_pairs_mut().append_pair("channel", "rc");
-        }
-        _ => {}
-    }
+    let url = if channel == "releaseCandidate" { format!("{RELEASES}?limit=1") } else { format!("{RELEASES}/latest") };
     let response = reqwest::get(url).await.map_err(|e| anyhow::anyhow!("Failed to fetch latest release: {e}"))?;
     let status = response.status();
+    let none = || json!({ "tag_name": format!("v{}", current_version()) });
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(none());
+    }
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
         anyhow::bail!(
@@ -39,7 +43,11 @@ async fn latest_release(channel: &str) -> anyhow::Result<Value> {
             status.as_u16()
         );
     }
-    Ok(response.json().await?)
+    let body: Value = response.json().await?;
+    Ok(match body {
+        Value::Array(releases) => releases.into_iter().next().unwrap_or_else(none),
+        release => release,
+    })
 }
 
 /// `handleVersionCheck`, the `VersionCheck` job.
@@ -76,7 +84,7 @@ async fn run(state: &AppState) -> anyhow::Result<JobStatus> {
     let release = latest_release(channel).await?;
     let metadata = json!({
         "checkedAt": crate::dto::iso(jiff::Timestamp::now()),
-        "releaseVersion": release["version"].as_str().unwrap_or_default(),
+        "releaseVersion": release["tag_name"].as_str().unwrap_or_default(),
     });
     db::execute(
         state,
@@ -104,6 +112,9 @@ pub fn start(state: AppState) {
         return;
     }
     tokio::spawn(async move {
+        if let Err(error) = record_history(&state).await {
+            tracing::warn!("recording the version history: {error}");
+        }
         match try_lock(&state).await {
             Ok(true) => {
                 check(state.clone(), Value::Null).await.ok();
@@ -139,4 +150,40 @@ async fn try_lock(state: &AppState) -> anyhow::Result<bool> {
     let locked = sql.text(&mut tx).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
     tx.commit().await?;
     Ok(locked.as_deref() == Some("true"))
+}
+
+/// `onBootstrap`'s history step: the version is added when it differs from the last one recorded.
+async fn record_history(state: &AppState) -> anyhow::Result<()> {
+    let current = current_version();
+    let mut connection = state.db();
+    let mut tx = connection.transaction().await?;
+    let mut sql = crate::db::raw::Sql::default();
+    sql.push(&format!("select pg_advisory_xact_lock({HISTORY_LOCK})::text"));
+    sql.text(&mut tx).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let mut sql = crate::db::raw::Sql::default();
+    sql.push(r#"select "version" from "version_history" order by "createdAt" desc limit 1"#);
+    let previous = sql.text(&mut tx).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    if previous.as_deref() == Some(current.as_str()) {
+        tx.commit().await?;
+        return Ok(());
+    }
+    if previous.is_some() {
+        tracing::info!("Adding {current} to upgrade history");
+    }
+    let mut sql = crate::db::raw::Sql::default();
+    let version = sql.param(&current);
+    sql.push(&format!(r#"insert into "version_history" ("version") values ({version})"#));
+    sql.try_execute(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
+    tx.commit().await?;
+
+    // servers upgraded from before 1.129.0 generate their memories again.
+    let old = previous
+        .as_deref()
+        .and_then(crate::socket::semver::Version::parse)
+        .zip(crate::socket::semver::Version::parse("1.129.0"))
+        .is_some_and(|(previous, cutoff)| crate::socket::semver::is_newer(&previous, &cutoff, true));
+    if old {
+        state.jobs.queue(JobItem::new("MemoryGenerate", json!({}))).await?;
+    }
+    Ok(())
 }

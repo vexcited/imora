@@ -13,7 +13,10 @@ use crate::{
 
 /// the gallery release whose api imora implements, reported to clients so they
 /// pick compatible behavior.
-pub const COMPAT_VERSION: (u32, u32, u32) = (5, 7, 0);
+/// imora's own version, its own reimplementation rather than gallery's release.
+pub const VERSION: (u32, u32, u32) = (0, 0, 0);
+/// where imora's releases live.
+pub const REPOSITORY_URL: &str = "https://code.vexcited.com/imora/imora";
 
 /// the sync request types gallery accepts, advertised verbatim.
 const SYNC_REQUEST_TYPES: [&str; 43] = [
@@ -66,6 +69,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ping", get(ping))
         .route("/version", get(version))
+        .route("/version-history", get(version_history))
+        .route("/version-check", get(version_check))
         .route("/features", get(features))
         .route("/config", get(config))
         .route("/about", get(about))
@@ -96,8 +101,31 @@ pub(super) struct Version {
 }
 
 pub(super) async fn version() -> Json<Version> {
-    let (major, minor, patch) = COMPAT_VERSION;
+    let (major, minor, patch) = VERSION;
     Json(Version { major, minor, patch, prerelease: None })
+}
+
+/// `getVersionCheck`.
+async fn version_check(State(state): State<AppState>, _: Auth<perm::ServerVersionCheck>) -> ApiResult<Json<Value>> {
+    super::system_metadata::version_check(&state).await
+}
+
+/// `getVersionHistory`: every version this server has run, newest first, the rows as they are.
+async fn version_history(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let mut sql = crate::db::raw::Sql::default();
+    sql.push(
+        r#"select "id"::text, to_char("createdAt" at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), "version"
+        from "version_history" order by "createdAt" desc"#,
+    );
+    let rows = sql.text_rows(&mut state.db()).await?;
+    let history = rows
+        .into_iter()
+        .map(|row| {
+            let column = |index: usize| row.get(index).cloned().flatten().map_or(Value::Null, Value::from);
+            json!({ "id": column(0), "createdAt": column(1), "version": column(2) })
+        })
+        .collect();
+    ok(Value::Array(history))
 }
 
 async fn features(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -199,7 +227,7 @@ async fn ml_health(State(state): State<AppState>, _: Auth<perm::ServerAbout>) ->
 }
 
 async fn about(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> ApiResult<Json<Value>> {
-    let (major, minor, patch) = COMPAT_VERSION;
+    let (major, minor, patch) = VERSION;
     let version = format!("v{major}.{minor}.{patch}");
 
     let metadata: serde_json::Map<String, Value> = BUILD_METADATA
@@ -209,7 +237,7 @@ async fn about(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> Api
     let repository_url = metadata
         .get("repositoryUrl")
         .and_then(Value::as_str)
-        .unwrap_or("https://github.com/immich-app/immich")
+        .unwrap_or(REPOSITORY_URL)
         .to_string();
 
     let mut db = state.db();

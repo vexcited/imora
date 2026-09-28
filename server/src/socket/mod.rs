@@ -7,7 +7,7 @@ mod engine;
 pub mod events;
 mod hub;
 pub mod packet;
-mod semver;
+pub(crate) mod semver;
 
 use std::{
     collections::HashSet,

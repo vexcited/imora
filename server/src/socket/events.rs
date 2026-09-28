@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::semver::{self, Version};
-use crate::{db::raw::Sql, routes::COMPAT_VERSION, state::AppState, system_config};
+use crate::{db::raw::Sql, routes::VERSION, state::AppState, system_config};
 
 fn server_version() -> Version {
-    let (major, minor, patch) = COMPAT_VERSION;
+    let (major, minor, patch) = VERSION;
     Version::parse(&format!("{major}.{minor}.{patch}")).expect("server version")
 }
 
