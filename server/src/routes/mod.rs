@@ -5,6 +5,7 @@ mod api_keys;
 mod asset_files;
 pub(crate) mod assets;
 mod auth;
+mod config;
 mod download;
 mod duplicates;
 mod face_repair;
@@ -63,6 +64,11 @@ pub fn api() -> Router<AppState> {
         .nest("/admin/notifications", notifications::admin_router())
         .nest("/notifications", notifications::router())
         .nest("/system-config", system_config::router())
+        .nest("/admin/config", config::admin_config())
+        .nest("/config", config::user_config())
+        .nest("/public/config", config::public_config())
+        .nest("/admin/auth", config::admin_auth())
+        .nest("/classification", config::classification())
         .nest("/queues", queues::queues())
         .nest("/storage-migration", storage_migration::router())
         .nest("/jobs", queues::jobs())
@@ -305,6 +311,15 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/system-config") => "getConfig",
         ("GET", "/system-config/defaults") => "getConfigDefaults",
         ("PUT", "/system-config") => "updateConfig",
+        ("GET", "/admin/config") => "getAdminConfig",
+        ("GET", "/admin/config/defaults") => "getAdminConfigDefaults",
+        ("PUT", "/admin/config") => "updateAdminConfig",
+        ("GET", "/config") => "getUserConfig",
+        ("GET", "/config/defaults") => "getUserConfigDefaults",
+        ("GET", "/public/config") => "getPublicConfig",
+        ("GET", "/public/config/defaults") => "getPublicConfigDefaults",
+        ("POST", "/admin/auth/unlink-all") => "unlinkAllOAuthAccountsAdmin",
+        ("POST", "/classification/scan") => "scanClassification",
         ("GET", "/notifications") => "getNotifications",
         ("PUT", "/notifications") => "updateNotifications",
         ("DELETE", "/notifications") => "deleteNotifications",

@@ -203,6 +203,10 @@ pub mod perm {
       AdminSessionRead => Some("adminSession.read"), admin = true;
       SystemConfigRead => Some("systemConfig.read"), admin = true;
       SystemConfigUpdate => Some("systemConfig.update"), admin = true;
+      AdminConfigRead => Some("adminConfig.read"), admin = true;
+      AdminConfigUpdate => Some("adminConfig.update"), admin = true;
+      UserConfigRead => Some("userConfig.read");
+      AdminAuthUnlinkAll => Some("adminAuth.unlinkAll"), admin = true;
       JobRead => Some("job.read"), admin = true;
       JobCreate => Some("job.create"), admin = true;
       QueueRead => Some("queue.read"), admin = true;

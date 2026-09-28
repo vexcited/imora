@@ -15,12 +15,39 @@ use crate::{db::SystemMetadata, error::ApiResult, lodash};
 pub const SYSTEM_CONFIG_KEY: &str = "system-config";
 
 /// gallery's admin config schema and defaults, dumped from its compiled dto by
-/// `dev/gallery-config-schema.mjs`.
+/// `dev/gallery-schema.mjs`.
 static GALLERY: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("system_config/gallery.json")).unwrap());
 
 pub fn schema() -> &'static Value {
     &GALLERY["schema"]
+}
+
+/// the config schemas gallery narrows to the properties users and visitors may see, dumped by
+/// `dev/gallery-schema.mjs config UserConfigDto` and `PublicConfigDto`.
+static USER_SCHEMA: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("system_config/gallery-user.json")).unwrap());
+static PUBLIC_SCHEMA: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("system_config/gallery-public.json")).unwrap());
+
+/// `schema.parse(config)`: only the visible properties, in the schema's order.
+fn narrow(schema: &Value, config: &Value) -> ApiResult<Value> {
+    let mut parser = zod::Parser::default();
+    let parsed = parser.parse(schema, Some(config), &[]);
+    match parsed {
+        Some(value) if !parser.has_issues() => Ok(value),
+        _ => Err(crate::error::ApiError::internal(format!("{:?}", parser.into_issues()))),
+    }
+}
+
+/// `mapUserConfig`.
+pub fn user_view(config: &Value) -> ApiResult<Value> {
+    narrow(&USER_SCHEMA, config)
+}
+
+/// `mapPublicConfig`.
+pub fn public_view(config: &Value) -> ApiResult<Value> {
+    narrow(&PUBLIC_SCHEMA, config)
 }
 
 /// gallery's `defaults`, whose machine learning switch and url come from the environment.
