@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack }
 import IconArchive from "~icons/tabler/archive";
 import IconArchiveOff from "~icons/tabler/archive-off";
 import IconArrowLeft from "~icons/tabler/arrow-left";
+import IconAdjustments from "~icons/tabler/adjustments-horizontal";
 import IconChevronLeft from "~icons/tabler/chevron-left";
 import IconChevronRight from "~icons/tabler/chevron-right";
 import IconDots from "~icons/tabler/dots";
@@ -46,6 +47,8 @@ import { assetCount, deletePrompt } from "../trash";
 import { thumbnailUrl } from "../timeline/api";
 import { pickFiles, uploadFiles } from "../upload/uploads";
 import { type Asset, assets, type AssetChanges, mediaUrl, type OcrBox, playbackUrl, stacks } from "./api";
+import VideoPlayer from "./VideoPlayer";
+import Editor from "./Editor";
 import { displayName, faces as faceApi, people, type AssetFace, type Person } from "../people/api";
 import PersonPicker from "../people/PersonPicker";
 import DetailPanel from "./DetailPanel";
@@ -68,8 +71,8 @@ export type ViewerProps = {
   /** whether the open list loses an asset after `change`, trashing from photos does. */
   leaves?: (change: Change) => boolean;
   onRemoved?: (ids: string[]) => void;
-  /** a stack changed, the open list shows other photos for it. */
-  onRestacked?: () => void;
+  /** a stack or an edit changed, the open list shows other photos or thumbnails for it. */
+  onChanged?: () => void;
   /** the open list buckets by date added, like recently added. */
   byAdded?: boolean;
   allowDownload?: boolean;
@@ -82,6 +85,14 @@ export type ViewerProps = {
     onCover?: (assetId: string) => void;
   };
 };
+
+/** a video duration in milliseconds, from gallery's `H:MM:SS.ffffff` or a number of seconds. */
+function durationMs(duration: string | number | null | undefined) {
+  if (typeof duration === "number") return duration * 1000;
+  if (!duration) return 0;
+  const [hours, minutes, seconds] = duration.split(":").map(Number);
+  return ((hours || 0) * 3600 + (minutes || 0) * 60 + (seconds || 0)) * 1000;
+}
 
 const INFO_KEY = "imora.viewer.info";
 
@@ -435,7 +446,7 @@ export default function Viewer(props: ViewerProps) {
       const created = await stacks.create([primary, ...added]);
       showStack(created);
       toast(`Stacked ${assetCount(created.assets.length)}`);
-      props.onRestacked?.();
+      props.onChanged?.();
     } catch (error) {
       toast(`Failed to stack assets: ${(error as Error).message}`);
     }
@@ -448,7 +459,7 @@ export default function Viewer(props: ViewerProps) {
       const count = stack()?.length ?? found.assetCount;
       await stacks.remove([found.id]);
       toast(`Un-stacked ${assetCount(count)}`);
-      props.onRestacked?.();
+      props.onChanged?.();
       close();
     } catch (error) {
       toast(`Failed to un-stack assets: ${(error as Error).message}`);
@@ -465,7 +476,7 @@ export default function Viewer(props: ViewerProps) {
       await stacks.remove([found.id]);
       setKeeping(false);
       toast(`Kept this asset and deleted ${assetCount(others.length)}`);
-      props.onRestacked?.();
+      props.onChanged?.();
       props.onClose(current.id);
     } catch (error) {
       toast(`Failed to keep this asset and delete the other assets: ${(error as Error).message}`);
@@ -478,7 +489,7 @@ export default function Viewer(props: ViewerProps) {
     if (!current || !found) return;
     try {
       showStack(await stacks.setPrimary(found.id, current.id));
-      props.onRestacked?.();
+      props.onChanged?.();
     } catch (error) {
       toast((error as Error).message);
     }
@@ -494,7 +505,7 @@ export default function Viewer(props: ViewerProps) {
       const rest = (stack() ?? []).filter((item) => item.id !== current.id);
       setStack(rest.length > 1 ? rest : undefined);
       setStackPick(found.primaryAssetId === props.id ? undefined : found.primaryAssetId);
-      props.onRestacked?.();
+      props.onChanged?.();
     } catch (error) {
       toast((error as Error).message);
     }
@@ -547,6 +558,26 @@ export default function Viewer(props: ViewerProps) {
 
   const closeMenu = () => document.getElementById("viewer-menu")?.hidePopover();
 
+  // gallery's `canEdit`: own photos and videos of two seconds or more, not live photos or panoramas.
+  const [editing, setEditing] = createSignal(false);
+  const canEdit = () => {
+    const current = asset();
+    if (!current || props.share || !owns() || trashed() || current.livePhotoVideoId) return false;
+    if (current.type === "VIDEO") return durationMs(current.duration) >= 2000;
+    const path = (current.originalPath ?? current.originalFileName ?? "").toLowerCase();
+    return (
+      current.type === "IMAGE" &&
+      current.exifInfo?.projectionType !== "EQUIRECTANGULAR" &&
+      ![".insp", ".gif", ".svg"].some((extension) => path.endsWith(extension))
+    );
+  };
+  const edited = async () => {
+    setEditing(false);
+    const current = asset();
+    if (current) setAsset(await assets.get(current.id, props.share));
+    props.onChanged?.();
+  };
+
   // gallery's `TimelineAssetViewer` follows live changes of the shown asset.
   onSettled(() => {
     const refresh = (changed: Asset) => {
@@ -563,6 +594,7 @@ export default function Viewer(props: ViewerProps) {
 
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (untrack(editing)) return;
       // dialogs and inputs keep their own keys.
       if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
       const target = event.target as HTMLElement;
@@ -692,9 +724,10 @@ export default function Viewer(props: ViewerProps) {
                 }
               >
                 <div class={["absolute inset-x-0 top-16", stack()?.length ? "bottom-24" : "bottom-4"]}>
-                  <video
+                  <VideoPlayer
                     class="size-full object-contain"
-                    src={playbackUrl(current.id, props.share)}
+                    assetId={current.id}
+                    share={props.share}
                     poster={mediaUrl(current.id, "preview", props.share, current.thumbhash)}
                     controls={current === asset()}
                     autoplay
@@ -753,6 +786,11 @@ export default function Viewer(props: ViewerProps) {
                 onClick={() => setTagging((v) => !v)}
               >
                 <IconTag class="size-5.5" />
+              </button>
+            </Show>
+            <Show when={canEdit()}>
+              <button class={barButton} aria-label="Edit" title="Edit" onClick={() => setEditing(true)}>
+                <IconAdjustments class="size-5.5" />
               </button>
             </Show>
             <Show when={owns()}>
@@ -1056,6 +1094,9 @@ export default function Viewer(props: ViewerProps) {
           onClose={() => setLinking(false)}
           onSave={(options) => sharedLinks.createForAssets([shownId()], options)}
         />
+      </Show>
+      <Show when={editing() && asset()}>
+        {(current) => <Editor asset={current()} onClose={() => setEditing(false)} onSaved={() => void edited()} />}
       </Show>
     </Portal>
   );

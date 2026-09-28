@@ -5,6 +5,7 @@ import type { UserSummary } from "../albums/api";
 import type { ShareAuth } from "../sharing/api";
 
 export type Exif = {
+  modifyDate?: string | null;
   make: string | null;
   model: string | null;
   exifImageWidth: number | null;
@@ -47,6 +48,8 @@ export type Asset = {
   originalMimeType?: string;
   thumbhash: string | null;
   fileCreatedAt?: string;
+  fileModifiedAt?: string;
+  originalPath?: string;
   localDateTime: string;
   createdAt?: string;
   isFavorite?: boolean;
@@ -83,6 +86,8 @@ export type AssetChanges = Partial<{
   description: string;
   rating: number | null;
   dateTimeOriginal: string;
+  latitude: number;
+  longitude: number;
 }>;
 
 const query = (share?: ShareAuth, extra: Record<string, string> = {}) => {
@@ -116,13 +121,38 @@ export const stacks = {
   remove: (ids: string[]) => api<void>("DELETE", "/stacks", { ids }),
 };
 
+export type Edit =
+  | { action: "crop"; parameters: { x: number; y: number; width: number; height: number } }
+  | { action: "rotate"; parameters: { angle: 0 | 90 | 180 | 270 } }
+  | { action: "mirror"; parameters: { axis: "horizontal" | "vertical" } }
+  | { action: "trim"; parameters: { startTime: number; endTime: number } };
+
+export const edits = {
+  get: (id: string) => api<{ assetId: string; edits: Edit[] }>("GET", `/assets/${id}/edits`),
+  save: (id: string, list: Edit[]) => api<unknown>("PUT", `/assets/${id}/edits`, { edits: list }),
+  remove: (id: string) => api<void>("DELETE", `/assets/${id}/edits`),
+};
+
+/** the photo as uploaded, what the editor works from. */
+export const originalPreviewUrl = (id: string, cache?: string | null) =>
+  `/api/assets/${id}/thumbnail${query(undefined, { size: "preview", edited: "false", ...(cache ? { c: cache } : {}) })}`;
+
 export const mediaUrl = (
   id: string,
   size: "thumbnail" | "preview" | "fullsize",
   share?: ShareAuth,
   cache?: string | null,
-) => `/api/assets/${id}/thumbnail${query(share, { size, ...(cache ? { c: cache } : {}) })}`;
+) => `/api/assets/${id}/thumbnail${query(share, { size, edited: "true", ...(cache ? { c: cache } : {}) })}`;
 
 export const playbackUrl = (id: string, share?: ShareAuth) => `/api/assets/${id}/video/playback${query(share)}`;
+
+/** gallery's real time transcoding: a playlist that starts a streaming session on the server. */
+export const hlsUrl = (id: string, share?: ShareAuth) => `/api/assets/${id}/video/stream/main.m3u8${query(share)}`;
+
+export const hlsSessionUrl = (id: string, session: string, share?: ShareAuth) =>
+  `/api/assets/${id}/video/stream/${session}${query(share)}`;
+
+/** the share key or slug hls.js adds to every playlist and segment request. */
+export const shareParams = (share?: ShareAuth) => new URLSearchParams({ ...share });
 
 export const personThumbnailUrl = (id: string) => `/api/people/${id}/thumbnail`;
