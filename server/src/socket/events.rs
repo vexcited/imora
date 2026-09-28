@@ -17,8 +17,7 @@ fn server_version() -> Version {
 /// checks are on. a release gallery cannot parse fails the connection like its handler throwing.
 pub async fn websocket_connect(state: &AppState, user_id: Uuid) -> Result<(), String> {
     let user = user_id.to_string();
-    let current = server_version();
-    state.socket.send("on_server_version", &user, vec![current.to_json()]);
+    state.socket.send("on_server_version", &user, vec![server_version().to_json()]);
 
     let mut db = state.db();
     let config = system_config::load_value(&mut db).await.map_err(|e| e.message)?;
@@ -31,6 +30,13 @@ pub async fn websocket_connect(state: &AppState, user_id: Uuid) -> Result<(), St
         return Ok(());
     };
     let metadata: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    state.socket.send("on_new_release", &user, vec![release_notice(&config, &metadata)?]);
+    Ok(())
+}
+
+/// `asNotification`: how the stored release check compares to this server.
+pub fn release_notice(config: &Value, metadata: &Value) -> Result<Value, String> {
+    let current = server_version();
     let release_text = metadata["releaseVersion"].as_str().unwrap_or_default();
     let release = Version::parse(release_text).ok_or_else(|| format!("Invalid Version: {release_text}"))?;
     let include_prerelease = config["newVersionCheck"]["channel"] == "releaseCandidate";
@@ -43,8 +49,7 @@ pub async fn websocket_connect(state: &AppState, user_id: Uuid) -> Result<(), St
     notice.insert("serverVersion".into(), current.to_json());
     notice.insert("releaseVersion".into(), release.to_json());
     notice.insert("type".into(), semver::diff(&current, &release).map_or(Value::Null, Value::from));
-    state.socket.send("on_new_release", &user, vec![Value::Object(notice)]);
-    Ok(())
+    Ok(Value::Object(notice))
 }
 
 /// `onSessionDelete`, half a second after the response.

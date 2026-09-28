@@ -51,6 +51,7 @@ pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(||
     handlers.insert("SharedSpaceFaceMatchFromBackfill", |state, data| {
         Box::pin(suggestions::space_face_match_from_backfill(state, data))
     });
+    handlers.insert("VersionCheck", |state, data| Box::pin(super::version::check(state, data)));
     handlers.insert("OcrQueueAll", |state, data| Box::pin(ocr::queue_all(state, data)));
     handlers.insert("Ocr", |state, data| Box::pin(ocr::ocr(state, data)));
     handlers.insert("PetDetectionQueueAll", |state, data| Box::pin(pets::detect_queue_all(state, data)));

@@ -5,6 +5,7 @@
 
 pub mod bullmq;
 mod classification;
+pub mod config_events;
 pub mod db;
 mod duplicates;
 mod faces;
@@ -28,6 +29,7 @@ mod tags;
 pub mod thumbnails;
 mod transcode;
 mod trash;
+pub mod version;
 pub mod worker;
 
 use std::{collections::HashMap, sync::Arc};

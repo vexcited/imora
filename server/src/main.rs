@@ -75,6 +75,8 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(db, config.clone());
     jobs::worker::start(state.clone(), &jobs::handlers::HANDLERS);
     jobs::nightly::start(state.clone());
+    jobs::config_events::init(state.clone());
+    jobs::version::start(state.clone());
     search::ml::start_checks(state.clone());
     hls::start(state.clone());
 
