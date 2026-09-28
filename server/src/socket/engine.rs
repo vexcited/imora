@@ -453,6 +453,17 @@ impl Connection {
         self.write(&Packet::new(CONNECT, Some(json!({ "sid": sid }))).encode());
         self.sid = Some(sid.clone());
         self.joined = true;
+
+        // `MaintenanceWebsocketRepository.handleConnection`: the maintenance cookie picks the room.
+        if let Some(worker) = &self.state.maintenance {
+            let token = axum_extra::extract::CookieJar::from_headers(&self.handshake.headers)
+                .get(crate::auth::cookies::MAINTENANCE_TOKEN)
+                .map(|cookie| cookie.value().to_string());
+            let room = if worker.is_authenticated(token.as_deref()) { "private" } else { "public" };
+            self.state.socket.hub.join(&sid, room);
+            tracing::info!("Websocket Connect:    {sid} ({room})");
+            return;
+        }
         tracing::info!("Websocket Connect:    {sid}");
 
         let (state, headers, tx) = (self.state.clone(), self.handshake.headers.clone(), self.tx.clone());

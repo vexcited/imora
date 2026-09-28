@@ -19,10 +19,12 @@ pub struct Inner {
     pub machine_learning: MachineLearning,
     pub socket: Socket,
     pub jobs: Jobs,
+    /// set while the server runs in maintenance mode.
+    pub maintenance: Option<Arc<crate::maintenance::Worker>>,
 }
 
 impl AppState {
-    pub fn new(db: toasty::Db, config: Config) -> Self {
+    pub fn new(db: toasty::Db, config: Config, maintenance: Option<Arc<crate::maintenance::Worker>>) -> Self {
         let helmet = helmet_headers(config.helmet.as_ref());
         let socket = Socket::new(config.redis.clone());
         let jobs = Jobs::new(config.jobs, config.redis.clone());
@@ -35,6 +37,7 @@ impl AppState {
             machine_learning: MachineLearning::default(),
             socket,
             jobs,
+            maintenance,
         }))
     }
 

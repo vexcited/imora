@@ -25,6 +25,39 @@ pub fn router(root: &Path) -> Router<AppState> {
         .fallback_service(ServeDir::new(root).fallback(index))
 }
 
+/// `MaintenanceWorkerService.ssr`: files as usual, `/maintenance` pages get the app, every other page
+/// is sent to `/maintenance?continue=<path>`, and what is not a page falls through to the 404.
+pub fn maintenance_router(root: &Path) -> Router<AppState> {
+    let html = std::fs::read_to_string(root.join("index.html")).unwrap_or_default();
+    let page = move |method: axum::http::Method, headers: HeaderMap, uri: Uri| {
+        let html = html.clone();
+        async move {
+            let url = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
+            let excluded = ["/.well-known/immich", "/custom.css", "/favicon.ico"].iter().any(|p| url.starts_with(p));
+            if url.starts_with("/api") || method != axum::http::Method::GET || excluded {
+                return crate::http::middleware::not_found(method, axum::extract::OriginalUri(uri)).await;
+            }
+            if !url.starts_with("/maintenance") {
+                let query =
+                    url::form_urlencoded::Serializer::new(String::new()).append_pair("continue", uri.path()).finish();
+                return crate::routes::assets::express_redirect(
+                    StatusCode::FOUND,
+                    &headers,
+                    &method,
+                    &format!("/maintenance?{query}"),
+                );
+            }
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")],
+                html,
+            )
+                .into_response()
+        }
+    };
+    Router::new().fallback_service(ServeDir::new(root).fallback(axum::routing::any(page)))
+}
+
 /// lodash `escape`.
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")

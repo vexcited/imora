@@ -77,6 +77,11 @@ impl Socket {
         }
     }
 
+    /// closes every local socket, the restart's last step so clients reconnect to the new process.
+    pub fn drop_all(&self) {
+        self.hub.drop_all();
+    }
+
     /// every server event, whichever node sent it.
     pub fn server_events(&self) -> tokio::sync::broadcast::Receiver<(String, Value)> {
         self.events.subscribe()

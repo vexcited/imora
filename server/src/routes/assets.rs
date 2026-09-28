@@ -157,7 +157,7 @@ fn redirect(headers: &HeaderMap, method: &Method, location: &str) -> Response {
 }
 
 /// express `res.redirect(status, location)`, with the body negotiated on `Accept`.
-pub(super) fn express_redirect(status: StatusCode, headers: &HeaderMap, method: &Method, location: &str) -> Response {
+pub(crate) fn express_redirect(status: StatusCode, headers: &HeaderMap, method: &Method, location: &str) -> Response {
     let reason = status.canonical_reason().unwrap_or_default();
     let location = crate::routes::encode_url(location);
     let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());

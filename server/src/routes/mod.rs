@@ -10,6 +10,8 @@ mod download;
 mod duplicates;
 mod face_repair;
 mod faces;
+mod integrity;
+pub(crate) mod maintenance;
 mod map;
 mod memories;
 mod notifications;
@@ -63,6 +65,8 @@ pub fn api() -> Router<AppState> {
         .nest("/search", search::router())
         .nest("/memories", memories::router())
         .nest("/admin/users", admin_users::router())
+        .nest("/admin/integrity", integrity::router())
+        .nest("/admin/maintenance", maintenance::router())
         .nest("/admin/notifications", notifications::admin_router())
         .nest("/notifications", notifications::router())
         .nest("/system-config", system_config::router())
@@ -133,6 +137,16 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/server/features") => "getServerFeatures",
         ("GET", "/server/config") => "getServerConfig",
         ("GET", "/users/me") => "getMyUser",
+        ("GET", "/users/{id}") => "getUser",
+        ("POST", "/admin/maintenance") => "setMaintenanceMode",
+        ("POST", "/admin/maintenance/login") => "maintenanceLogin",
+        ("GET", "/admin/maintenance/status") => "getMaintenanceStatus",
+        ("GET", "/admin/maintenance/detect-install") => "detectPriorInstall",
+        ("GET", "/admin/integrity/summary") => "getIntegrityReportSummary",
+        ("GET", "/admin/integrity/report") => "getIntegrityReport",
+        ("GET", "/admin/integrity/report/{id}/file") => "getIntegrityReportFile",
+        ("DELETE", "/admin/integrity/report/{id}") => "deleteIntegrityReport",
+        ("GET", "/admin/integrity/report/{type}/csv") => "getIntegrityReportCsv",
         ("GET", "/users/{id}/profile-image") => "getProfileImage",
         ("POST", "/users/profile-image") => "createProfileImage",
         ("DELETE", "/users/profile-image") => "deleteProfileImage",

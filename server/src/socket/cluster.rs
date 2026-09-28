@@ -243,7 +243,7 @@ impl Node {
     }
 
     /// the server events gallery's nodes listen to: `AppRestart` is acknowledged with `ok` and the
-    /// node goes away, which for imora means dropping its sockets so clients reconnect.
+    /// node restarts, into or out of maintenance mode as the database now says.
     fn on_server_event(&self, data: &[Value], request_id: Option<Value>) {
         match data.first().and_then(Value::as_str) {
             Some("AppRestart") => {
@@ -255,7 +255,7 @@ impl Node {
                     let response = json!({ "type": request::SERVER_SIDE_EMIT, "requestId": request_id, "data": "ok" });
                     self.respond(response.to_string().into_bytes());
                 }
-                self.hub.drop_all();
+                crate::maintenance::exit_app();
             }
             Some(event) => {
                 tracing::debug!("Server event: {event} (receive)");

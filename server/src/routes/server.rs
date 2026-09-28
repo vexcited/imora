@@ -88,14 +88,14 @@ async fn ping() -> Json<Value> {
 }
 
 #[derive(Serialize)]
-struct Version {
+pub(super) struct Version {
     major: u32,
     minor: u32,
     patch: u32,
     prerelease: Option<String>,
 }
 
-async fn version() -> Json<Version> {
+pub(super) async fn version() -> Json<Version> {
     let (major, minor, patch) = COMPAT_VERSION;
     Json(Version { major, minor, patch, prerelease: None })
 }
