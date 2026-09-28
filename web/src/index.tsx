@@ -1,7 +1,9 @@
 import { render } from "@solidjs/web";
-import { Loading } from "solid-js";
+import { Errored, Loading } from "solid-js";
 import "virtual:uno.css";
 
+import ErrorPage, { describeError } from "./components/ErrorPage";
+import LoadingBar from "./components/LoadingBar";
 import MaintenanceGuard from "./components/MaintenanceGuard";
 import Spinner from "./components/Spinner";
 import Toaster from "./components/Toast";
@@ -15,9 +17,14 @@ render(
     <>
       <Router>
         {(props) => (
-          <Loading fallback={<Spinner fullscreen />}>
-            <MaintenanceGuard>{props.children}</MaintenanceGuard>
-          </Loading>
+          <>
+            <LoadingBar />
+            <Errored fallback={(error, reset) => <ErrorPage error={describeError(error())} onRetry={reset} />}>
+              <Loading fallback={<Spinner fullscreen />}>
+                <MaintenanceGuard>{props.children}</MaintenanceGuard>
+              </Loading>
+            </Errored>
+          </>
         )}
       </Router>
       <Toaster />

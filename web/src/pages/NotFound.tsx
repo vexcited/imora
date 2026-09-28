@@ -1,19 +1,20 @@
-import { Title } from "@solidjs/meta";
+import { useLocation, useNavigate } from "@solidjs/router";
+import { Show, untrack } from "solid-js";
 
-import Logo from "../components/Logo";
+import ErrorPage from "../components/ErrorPage";
+import { legacyRedirect } from "../legacy";
 
+// gallery answers a missing page with its error page, `Not Found (HTTP 404)`. its redirect-only
+// urls, `/link` and friends, land here first and move on.
 export default function NotFound() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const target = untrack(() => legacyRedirect(location.pathname, new URLSearchParams(location.search)));
+  if (target) navigate(target, { replace: true });
+
   return (
-    <main class="grid min-h-screen place-items-center px-4">
-      <Title>Not found · Imora</Title>
-      <div class="flex max-w-sm flex-col items-center text-center">
-        <Logo size={56} />
-        <h1 class="display mt-7 text-4xl">Nothing here</h1>
-        <p class="mt-3 text-[17px] muted">This page does not exist, or it has moved.</p>
-        <a class="btn-primary mt-8" href="/photos">
-          Back to photos
-        </a>
-      </div>
-    </main>
+    <Show when={!target}>
+      <ErrorPage error={{ message: "Not Found", code: 404 }} />
+    </Show>
   );
 }

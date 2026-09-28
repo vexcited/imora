@@ -112,3 +112,15 @@
 .viewer-bar.pointer-events-none > * {
   pointer-events: none;
 }
+
+/* gallery's navigation bar tweens to 90% over a second with a cubic ease out. */
+.navigation-progress {
+  width: 0;
+  animation: navigation-progress 1s cubic-bezier(0.33, 1, 0.68, 1) forwards;
+}
+
+@keyframes navigation-progress {
+  to {
+    width: 90%;
+  }
+}

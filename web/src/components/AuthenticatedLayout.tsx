@@ -7,14 +7,14 @@ import IconSettings from "~icons/tabler/settings";
 import IconShield from "~icons/tabler/shield-lock";
 import IconUpload from "~icons/tabler/upload";
 
-import { auth, type User } from "../api";
+import type { User } from "../api";
 import { getMe } from "../queries";
 import { closeRealtime, openRealtime } from "../realtime";
 import SearchPalette, { SearchTrigger, usePaletteShortcut } from "../search/SearchPalette";
 import NotificationBell from "../notifications/Bell";
 import DropZone from "../upload/DropZone";
 import UploadPanel from "../upload/UploadPanel";
-import { cancelUploads, pickFiles, uploadFiles } from "../upload/uploads";
+import { pickFiles, uploadFiles } from "../upload/uploads";
 import Avatar from "./Avatar";
 import Logo from "./Logo";
 import { RestartOverlay, VersionAnnouncement } from "./Realtime";
@@ -30,21 +30,6 @@ function RedirectToLogin() {
 }
 
 function AccountMenu(props: { user: User }) {
-  const [busy, setBusy] = createSignal(false);
-
-  const logout = async () => {
-    setBusy(true);
-    closeRealtime();
-    cancelUploads();
-    try {
-      const { redirectUri } = await auth.logout();
-      // may point at the identity provider, so leave the app entirely.
-      window.location.href = redirectUri;
-    } catch {
-      setBusy(false);
-    }
-  };
-
   return (
     <>
       <button
@@ -95,14 +80,13 @@ function AccountMenu(props: { user: User }) {
             Administration
           </a>
         </Show>
-        <button
-          class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-danger transition hover:bg-danger/8 disabled:opacity-50 dark:(text-danger-dark hover:bg-danger-dark/10)"
-          onClick={logout}
-          disabled={busy()}
+        <a
+          class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-danger transition hover:bg-danger/8 dark:(text-danger-dark hover:bg-danger-dark/10)"
+          href="/auth/logout"
         >
           <IconLogout class="size-4.5" />
           Sign out
-        </button>
+        </a>
       </div>
     </>
   );
@@ -169,6 +153,17 @@ export default function AuthenticatedLayout(props: ParentProps) {
             <Realtime />
             <VersionAnnouncement user={user()} />
             <RestartOverlay />
+            <a
+              class="fixed left-3 top-3 z-50 -translate-y-20 rounded-full bg-grape px-4 py-2 text-sm font-medium text-white shadow-lg transition focus:translate-y-0"
+              href="#main"
+              onClick={(event) => {
+                // the router would take the fragment as a navigation, focus the page itself.
+                event.preventDefault();
+                document.getElementById("main")?.focus();
+              }}
+            >
+              Skip to content
+            </a>
             <Header user={user()} onMenu={() => setMenu(true)} />
             <Sidebar user={user()} open={menu()} onClose={() => setMenu(false)} />
             <DropZone
@@ -178,7 +173,9 @@ export default function AuthenticatedLayout(props: ParentProps) {
             />
             <UploadPanel />
             <div class="lg:pl-64">
-              <main class="mx-auto max-w-6xl px-4 py-10 sm:px-8">{props.children}</main>
+              <main id="main" tabindex="-1" class="mx-auto max-w-6xl px-4 py-10 outline-none sm:px-8">
+                {props.children}
+              </main>
             </div>
           </>
         )}
