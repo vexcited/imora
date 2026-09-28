@@ -39,20 +39,25 @@ const QUEUES = [
   "search", "sidecar", "library", "backupDatabase", "ocr", "petDetection", "petRecognition", "workflow",
   "integrityCheck", "editor", "storageBackendMigration", "classification",
 ];
-async function pauseQueues() {
+async function pauseQueues(clear = false) {
   // imora's workers run on their own redis database in this environment, flows compare the api alone.
   for (const redis of redises) {
     for (const name of QUEUES) {
       await redis.send("HSET", [`immich_bull:${name}:meta`, "paused", "1"]);
       // what a server queued into a paused queue is dropped, it would never run.
       await redis.send("DEL", [`immich_bull:${name}:paused`]);
+      if (!clear) continue;
+      // before a flow its job hashes go too, a leftover one would swallow a later job with the same fixed id
+      // on one server only.
+      const keys = ((await redis.send("KEYS", [`immich_bull:${name}:*`])) as string[]).filter((key) => !key.endsWith(":meta"));
+      for (let i = 0; i < keys.length; i += 500) await redis.send("DEL", keys.slice(i, i + 500));
     }
   }
 }
 
 // a run only starts once the notification jobs of the previous one are done.
-async function drainQueues(timeout = 60_000) {
-  await pauseQueues();
+async function drainQueues(timeout = 60_000, clear = false) {
+  await pauseQueues(clear);
   const start = Date.now();
   let quiet = 0;
   while (Date.now() - start < timeout) {
@@ -1959,13 +1964,15 @@ flow("people details", async ({ login, client }) => {
   await client().get(`/people/${carol}`);
 });
 
-flow("people edits", async ({ login, ids, db }) => {
+flow("people edits", async ({ login, ids, db, run }) => {
   const admin = await login(users.admin);
   const other = admin.swap();
   const snapshot = async (label: string) => {
     await db(`${label} people`, peopleRows());
     await db(`${label} groups`, groupCount());
     await db(`${label} identities`, identityRows());
+    run.record(`${label} jobs self`, await queuedJobs(run.self));
+    run.record(`${label} jobs other`, await queuedJobs(run.other));
   };
 
   await admin.post("/people", {});
@@ -2027,7 +2034,7 @@ flow("people edits", async ({ login, ids, db }) => {
   await snapshot("deleted");
 });
 
-flow("people merges", async ({ login, ids, db }) => {
+flow("people merges", async ({ login, ids, db, run }) => {
   const admin = await login(users.admin);
   const other = admin.swap();
   const snapshot = async (label: string) => {
@@ -2035,6 +2042,8 @@ flow("people merges", async ({ login, ids, db }) => {
     await db(`${label} groups`, groupCount());
     await db(`${label} identities`, identityRows());
     await db(`${label} verdicts`, verdictRows());
+    run.record(`${label} jobs self`, await queuedJobs(run.self));
+    run.record(`${label} jobs other`, await queuedJobs(run.other));
   };
   const [carol, caroline, dana, alice, bob] = await Promise.all(["Carol", "Caroline", "Dana", "Alice", "Bob"].map(personId));
   const [big, small] = await unnamedPeople(ids.admin);
@@ -2068,7 +2077,7 @@ flow("people merges", async ({ login, ids, db }) => {
   await snapshot("detached");
 });
 
-flow("face suggestions", async ({ login, ids, db, config }) => {
+flow("face suggestions", async ({ login, ids, db, config, run }) => {
   const admin = await login(users.admin);
   const other = admin.swap();
   const carol = await personId("Carol");
@@ -2088,6 +2097,8 @@ flow("face suggestions", async ({ login, ids, db, config }) => {
   await admin.get(`/people/${carol}/face-suggestions`);
   await db("verdicts", verdictRows());
   await db("people", peopleRows());
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
   const user = await login(users.user, "password", "other");
   await user.get(`/people/${carol}/face-suggestions`);
   await config((c) => (c.machineLearning.facialRecognition.suggestions = { enabled: false, maxDistance: 0.7 }));
@@ -2558,6 +2569,186 @@ flow("sync stream", async ({ login, client, db, ids }) => {
   await db("checkpoints after deleting all", checkpointRows());
   await sql`delete from partner where "sharedById" = ${adminUser.id} and "sharedWithId" = ${owner.id}`;
   void ids;
+});
+
+// a gallery session for setup steps nobody compares, gallery alone serves shared spaces. rows one
+// statement creates share a millisecond and get uuid v7 ids in no set order, so every step creates
+// one row per user and waits a little after it.
+async function galleryAs(email: string) {
+  const login = await fetch(`${servers.gallery}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: "password" }),
+  });
+  const { accessToken } = await login.json();
+  return async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${servers.gallery}/api${path}`, {
+      method,
+      headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    await Bun.sleep(5);
+    if (!response.ok) throw new Error(`setup ${method} ${path}: ${response.status} ${text}`);
+    return text ? JSON.parse(text) : undefined;
+  };
+}
+
+const spaceCheckpointRows = () =>
+  sql`select u.email, c.type, c.ack from session_sync_checkpoint c join session s on s.id = c."sessionId" join "user" u on u.id = s."userId"
+      order by u.email, s."createdAt", c.type`;
+
+flow("sync spaces", async ({ login, db, ids, expect }) => {
+  const owner = await galleryAs(users.admin);
+  const member = await galleryAs(users.user);
+  const step = async (query: Promise<unknown>) => {
+    await query;
+    await Bun.sleep(5);
+  };
+  const pick = async (query: Promise<any[]>) => (await query).map((row) => row.id as string);
+  const assets = (ownerId: string, visibility: string, trashed: boolean, limit: number) =>
+    pick(sql`select id from asset where "ownerId" = ${ownerId} and visibility = ${visibility} and ("deletedAt" is not null) = ${trashed}
+      and type = 'IMAGE' order by id limit ${limit}`);
+  const mine = await assets(ids.admin, "timeline", false, 8);
+  const [archived] = await assets(ids.admin, "archive", false, 1);
+  const [hidden] = await assets(ids.admin, "hidden", false, 1);
+  const [locked] = await assets(ids.admin, "locked", false, 1);
+  const [trashed] = await assets(ids.admin, "timeline", true, 1);
+  const theirs = await assets(ids.user, "timeline", false, 3);
+  // videos carry a duration, which the space and library asset streams write as `HH:MM:SS.ffffff`.
+  const videos = await pick(sql`select id from asset where "ownerId" = ${ids.admin} and type = 'VIDEO' and visibility = 'timeline'
+    and "deletedAt" is null order by id limit 2`);
+  await step(sql`update asset set duration = 363723004 where id = ${videos[1]}`);
+  const missing = (lines: any, types: string[]) => types.filter((type) => !lines?.some?.((line: any) => line.type === type));
+  const expectTypes = (label: string, lines: any, types: string[]) => expect(`${label} has every type`, !missing(lines, types).length, missing(lines, types));
+
+  // libraries have no api here, their rows and assets go in directly.
+  const library = async (name: string, ownerId: string, assetIds: string[]) => {
+    const [row] = await sql`insert into library (name, "ownerId", "importPaths", "exclusionPatterns") values (${name}, ${ownerId}, '{}', '{}') returning id`;
+    await Bun.sleep(5);
+    for (const id of assetIds) await step(sql`update asset set "libraryId" = ${row.id} where id = ${id}`);
+    return row.id as string;
+  };
+  const laterLibrary = await library("Later", ids.admin, [mine[7]]);
+  const sharedLibrary = await library("Shared", ids.admin, [mine[6], archived, hidden, locked, trashed, videos[1]]);
+  await library("Own", ids.user, [theirs[2]]);
+  // the library exif backfill replays rows up to the newest exif the user synced.
+  await owner("PUT", `/assets/${mine[6]}`, { description: "in a library" });
+
+  const album = async (name: string, assetIds: string[]) => {
+    const { id } = await owner("POST", "/albums", { albumName: name });
+    for (const assetId of assetIds) await owner("PUT", `/albums/${id}/assets`, { ids: [assetId] });
+    return id as string;
+  };
+  const laterAlbum = await album("Later album", [mine[5]]);
+  const spaceAlbum = await album("Space album", [mine[0], mine[3]]);
+  const doomedAlbum = await album("Doomed", [mine[4]]);
+
+  // a space the user only joins later, older than what the user syncs first so it backfills.
+  const { id: laterSpace } = await owner("POST", "/shared-spaces", { name: "Later" });
+  await owner("POST", `/shared-spaces/${laterSpace}/assets`, { assetIds: [mine[5]] });
+  await owner("PUT", `/shared-spaces/${laterSpace}/libraries`, { libraryId: laterLibrary });
+  await owner("PUT", `/shared-spaces/${laterSpace}/albums/${laterAlbum}`);
+  await owner("POST", `/shared-spaces/${laterSpace}/album-folders`, { name: "Later folder" });
+
+  // the owner's space, the user an editor in it, with direct assets, a library, folders and albums.
+  const { id: space } = await owner("POST", "/shared-spaces", { name: "Sync", description: "spaces" });
+  await owner("POST", `/shared-spaces/${space}/members`, { userId: ids.user, role: "editor" });
+  for (const id of [mine[0], mine[1], mine[2], archived, hidden, videos[0]]) await owner("POST", `/shared-spaces/${space}/assets`, { assetIds: [id] });
+  await owner("PUT", `/shared-spaces/${space}/libraries`, { libraryId: sharedLibrary });
+  const { id: folder } = await owner("POST", `/shared-spaces/${space}/album-folders`, { name: "Trips" });
+  const { id: nested } = await owner("POST", `/shared-spaces/${space}/album-folders`, { name: "Summer", parentId: folder });
+  await owner("PUT", `/shared-spaces/${space}/albums/${spaceAlbum}?folderId=${folder}`);
+  await owner("PUT", `/shared-spaces/${space}/albums/${doomedAlbum}`);
+  await member("PATCH", `/shared-spaces/${space}/albums/${spaceAlbum}/me/timeline`, { showInTimeline: false });
+  await step(sql`insert into album_space_asset ("albumId", "assetId", "spaceId", "addedById") values (${spaceAlbum}, ${theirs[0]}, ${space}, ${ids.user})`);
+
+  // the user's own space, with fresh as a viewer.
+  const { id: theirSpace } = await member("POST", "/shared-spaces", { name: "Theirs" });
+  await member("POST", `/shared-spaces/${theirSpace}/members`, { userId: ids.fresh });
+  await member("POST", `/shared-spaces/${theirSpace}/assets`, { assetIds: [theirs[1]] });
+
+  // first streams: everything is new, entities without upsert checkpoints only store a backfill one.
+  const types = { types: SPACE_SYNC_TYPES };
+  const adminSync = await login(users.admin);
+  const userSync = await login(users.user, "password", "other");
+  const freshSync = await login(users.fresh);
+  const adminFirst = await adminSync.post("/sync/stream", types);
+  const userFirst = await userSync.swap().post("/sync/stream", types);
+  const freshFirst = await freshSync.post("/sync/stream", types);
+  expectTypes("the owner's first stream", adminFirst.data, [
+    "SharedSpaceV1", "SharedSpaceMemberV1", "SharedSpaceAssetCreateV1", "SharedSpaceToAssetV1", "SharedSpaceAssetExifCreateV1",
+    "LibraryV1", "SharedSpaceLibraryV1", "LibraryAssetCreateV1", "LibraryAssetExifCreateV1", "SharedSpaceAlbumV1",
+    "SharedSpaceAlbumFolderV1", "SharedSpaceAlbumLinkV1", "SharedSpaceAlbumToAssetV1", "SharedSpaceAlbumAssetCreateV1",
+    "SharedSpaceAlbumAssetExifCreateV1",
+  ]);
+  expectTypes("the member's first stream", userFirst.data, ["SharedSpaceV1", "SharedSpaceAlbumHiddenV1", "LibraryAssetCreateV1"]);
+  expectTypes("fresh's first stream", freshFirst.data, ["SharedSpaceV1", "SharedSpaceAssetCreateV1"]);
+  const durations = (lines: any) => (lines ?? []).map((line: any) => line.data?.duration).filter(Boolean);
+  expect("videos keep a duration", durations(adminFirst.data).includes("101:02:03.004000"), durations(adminFirst.data));
+  await db("checkpoints after the first streams", spaceCheckpointRows());
+  await adminSync.swap().post("/sync/ack", { acks: lastAcks(adminFirst.data) });
+  await userSync.post("/sync/ack", { acks: lastAcks(userFirst.data) });
+  await freshSync.post("/sync/ack", { acks: lastAcks(freshFirst.data) });
+  const again = await userSync.post("/sync/stream", types);
+  expect("a stream after its acks only completes", again.data?.length === 1, again.data);
+
+  // updates, creates, deletes, purges, and a space the user joins, which backfills.
+  await owner("PATCH", `/shared-spaces/${space}`, { name: "Synced" });
+  await owner("POST", `/shared-spaces/${space}/assets`, { assetIds: [mine[4]] });
+  await owner("PUT", `/assets/${mine[0]}`, { isFavorite: true, description: "in a space" });
+  await owner("DELETE", "/assets", { ids: [mine[1]] });
+  await owner("DELETE", `/shared-spaces/${space}/assets`, { assetIds: [mine[2]] });
+  await owner("PUT", `/assets/${mine[3]}`, { visibility: "hidden" });
+  await owner("PUT", `/assets/${archived}`, { visibility: "hidden" });
+  await owner("PATCH", `/shared-spaces/${space}/members/${ids.user}`, { role: "viewer" });
+  await owner("PATCH", `/shared-spaces/${space}/album-folders/${folder}`, { name: "Travels" });
+  await owner("DELETE", `/shared-spaces/${space}/album-folders/${nested}`);
+  await member("PATCH", `/shared-spaces/${space}/albums/${spaceAlbum}/me/timeline`, { showInTimeline: true });
+  await owner("DELETE", `/albums/${spaceAlbum}/assets`, { ids: [mine[0]] });
+  await step(sql`delete from album_space_asset where "albumId" = ${spaceAlbum} and "assetId" = ${theirs[0]}`);
+  await step(sql`update album set "deletedAt" = now() where id = ${doomedAlbum}`);
+  await owner("DELETE", `/shared-spaces/${space}/libraries/${sharedLibrary}`);
+  await step(sql`delete from asset where id = ${theirs[2]}`);
+  await member("DELETE", `/shared-spaces/${theirSpace}/members/${ids.fresh}`);
+  await owner("POST", `/shared-spaces/${laterSpace}/members`, { userId: ids.user, role: "editor" });
+
+  const adminSecond = await adminSync.post("/sync/stream", types);
+  const userSecond = await userSync.post("/sync/stream", types);
+  const freshSecond = await freshSync.swap().post("/sync/stream", types);
+  expectTypes("the owner's second stream", adminSecond.data, [
+    "SharedSpaceV1", "SharedSpaceAssetUpdateV1", "SharedSpaceAssetCreateV1", "SharedSpaceToAssetDeleteV1", "SharedSpaceAssetExifUpdateV1",
+    "SharedSpaceLibraryDeleteV1", "SharedSpaceAlbumFolderDeleteV1", "SharedSpaceAlbumToAssetDeleteV1",
+  ]);
+  expectTypes("the member's second stream", userSecond.data, [
+    "SharedSpaceMemberBackfillV1", "SharedSpaceAssetBackfillV1", "SharedSpaceToAssetBackfillV1", "SharedSpaceAssetExifBackfillV1",
+    "LibraryDeleteV1", "LibraryAssetBackfillV1", "LibraryAssetExifBackfillV1", "SharedSpaceLibraryBackfillV1", "SharedSpaceAlbumLinkBackfillV1",
+    "SharedSpaceAlbumFolderBackfillV1", "SharedSpaceAlbumHiddenDeleteV1", "SharedSpaceAlbumToAssetBackfillV1",
+    "SharedSpaceAlbumAssetBackfillV1", "SharedSpaceAlbumAssetExifBackfillV1", "SharedSpaceAlbumDeleteV1", "SharedSpaceAssetUpdateV1",
+  ]);
+  expectTypes("fresh's second stream", freshSecond.data, ["SharedSpaceDeleteV1"]);
+
+  // an ack in the middle of each backfill resumes it after that row.
+  const firstBackfills = new Map<string, string>();
+  for (const line of userSecond.data ?? []) {
+    if (/Backfill/.test(line.type) && !firstBackfills.has(line.type)) firstBackfills.set(line.type, line.ack);
+  }
+  await userSync.swap().post("/sync/ack", { acks: [...firstBackfills.values()] });
+  const resumed = await userSync.post("/sync/stream", types);
+  await userSync.post("/sync/ack", { acks: lastAcks(resumed.data) });
+  await adminSync.post("/sync/ack", { acks: lastAcks(adminSecond.data) });
+  await db("checkpoints after the backfills", spaceCheckpointRows());
+  await userSync.swap().post("/sync/stream", types);
+
+  // a deleted space, then a fresh session that syncs everything, and the owner's too. the album goes
+  // first, a cascade revoking both albums at once would order their audit rows at random.
+  await owner("DELETE", `/shared-spaces/${space}/albums/${spaceAlbum}`);
+  await owner("DELETE", `/shared-spaces/${space}`);
+  await userSync.post("/sync/stream", types);
+  await adminSync.swap().post("/sync/stream", types);
+  const newSession = await login(users.user, "password", "other");
+  await newSession.post("/sync/stream", { types: [...ALL_SYNC_TYPES, ...SPACE_SYNC_TYPES] });
+  await (await login(users.admin)).post("/sync/stream", types);
 });
 
 // admin settings, accounts and preferences.
@@ -3694,7 +3885,7 @@ flow("profile images", async ({ login, client, db, run, ids }) => {
 // runner.
 
 async function runFlow(flow: Flow, self: Who, other: Who) {
-  await drainQueues();
+  await drainQueues(60_000, true);
   if (flow.from === "empty") await restore("empty");
   else await restore("base");
   const run = new Run(self, other);
