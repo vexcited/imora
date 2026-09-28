@@ -100,7 +100,7 @@ async fn run(state: &AppState) -> anyhow::Result<JobStatus> {
 /// `onBootstrap` on the worker: a check right away when no other server holds the lock, then the
 /// job queued every hour at a random minute.
 pub fn start(state: AppState) {
-    if !state.jobs.enabled() {
+    if !state.jobs.microservices() {
         return;
     }
     tokio::spawn(async move {

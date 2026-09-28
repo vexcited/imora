@@ -1,14 +1,12 @@
 //! gallery's `NotificationService` and `NotificationAdminService`: the in app notifications, their
 //! album invite and update jobs, and the emails.
 //!
-//! with jobs on, album invites and updates queue gallery's `NotifyAlbumInvite` and
-//! `NotifyAlbumUpdate` like gallery does. with jobs off, imora writes the in app notification itself,
-//! the update one after gallery's five minute quiet period kept in memory, and sends no email.
+//! album invites and updates queue gallery's `NotifyAlbumInvite` and `NotifyAlbumUpdate`, the update
+//! one delayed by its five minute quiet period, like gallery does.
 
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::{
@@ -308,7 +306,8 @@ pub async fn send_test_email(state: &AppState, auth: &AuthContext, dto: SmtpBody
         &Template::Test,
         &[("baseUrl", Some(&base_url(&config))), ("displayName", Some(&user.name))],
         "",
-    );
+    )
+    .map_err(ApiError::internal)?;
     let message_id = smtp::send(
         &smtp["transport"],
         smtp::Mail {
@@ -344,6 +343,7 @@ pub async fn template(db: &mut toasty::Db, name: &str, dto: TemplateBody) -> Api
                 ],
                 &custom("welcomeTemplate"),
             )
+            .map_err(ApiError::internal)?
             .html
         }
         Some(Template::AlbumUpdate) => {
@@ -358,6 +358,7 @@ pub async fn template(db: &mut toasty::Db, name: &str, dto: TemplateBody) -> Api
                 ],
                 &custom("albumInviteTemplate"),
             )
+            .map_err(ApiError::internal)?
             .html
         }
         Some(Template::AlbumInvite) => {
@@ -373,6 +374,7 @@ pub async fn template(db: &mut toasty::Db, name: &str, dto: TemplateBody) -> Api
                 ],
                 &custom("albumInviteTemplate"),
             )
+            .map_err(ApiError::internal)?
             .html
         }
         _ => String::new(),
@@ -484,7 +486,7 @@ pub async fn notify_album_invite(state: AppState, data: Value) -> anyhow::Result
             ("cid", image.as_ref().map(|i| i.cid.as_str())),
         ],
         config["templates"]["email"]["albumInviteTemplate"].as_str().unwrap_or_default(),
-    );
+    )?;
     let job = send_mail(&user.email, format!("You have been added to a shared album - {name}"), email, &image);
     state.jobs.queue(job).await?;
     Ok(JobStatus::Success)
@@ -514,7 +516,7 @@ pub async fn notify_album_update(state: AppState, data: Value) -> anyhow::Result
             ("cid", image.as_ref().map(|i| i.cid.as_str())),
         ],
         config["templates"]["email"]["albumUpdateTemplate"].as_str().unwrap_or_default(),
-    );
+    )?;
     let job = send_mail(&user.email, format!("New media has been added to an album - {name}"), email, &image);
     state.jobs.queue(job).await?;
     Ok(JobStatus::Success)
@@ -535,7 +537,7 @@ pub async fn notify_user_signup(state: AppState, data: Value) -> anyhow::Result<
             ("password", data["password"].as_str()),
         ],
         config["templates"]["email"]["welcomeTemplate"].as_str().unwrap_or_default(),
-    );
+    )?;
     state.jobs.queue(send_mail(&user.email, "Welcome to Noodle Gallery".into(), email, &None)).await?;
     Ok(JobStatus::Success)
 }
@@ -593,69 +595,28 @@ pub async fn cleanup(state: AppState, _data: Value) -> anyhow::Result<JobStatus>
 
 // the events.
 
-#[derive(Default)]
-pub struct Notifier {
-    pending: Mutex<HashMap<String, AbortHandle>>,
+/// `AlbumInvite`.
+pub async fn album_invite(state: &AppState, album_id: Uuid, recipient: Uuid, sender: &str) {
+    let data = json!({ "id": album_id, "recipientId": recipient, "senderName": sender });
+    if let Err(error) = state.jobs.queue(JobItem::new("NotifyAlbumInvite", data)).await {
+        tracing::error!("unable to queue the album invite notification: {error}");
+    }
 }
 
-impl Notifier {
-    /// `AlbumInvite`.
-    pub async fn album_invite(&self, state: &AppState, album_id: Uuid, recipient: Uuid, sender: &str) {
-        let result = if state.jobs.enabled() {
-            let data = json!({ "id": album_id, "recipientId": recipient, "senderName": sender });
-            state.jobs.queue(JobItem::new("NotifyAlbumInvite", data)).await.map_err(|e| e.to_string())
-        } else {
-            match (album(state, &album_id.to_string()).await, self::recipient(state, &recipient.to_string()).await) {
-                (Ok(Some(album)), Some(_)) => {
-                    album_local(state, &album, recipient, true, Some(sender)).await.map_err(|e| e.message)
-                }
-                (Err(error), _) => Err(error.message),
-                _ => Ok(()),
+/// `AlbumUpdate`: one per album and recipient, sent once additions stop for five minutes.
+pub fn album_update(state: &AppState, album_id: Uuid, recipients: &[Uuid]) {
+    let (state, recipients) = (state.clone(), recipients.to_vec());
+    tokio::spawn(async move {
+        for recipient in recipients {
+            // gallery drops the pending job and queues a new one, which restarts the delay.
+            if let Ok(queue) = state.jobs.queue_handle("notifications").await {
+                let _ = queue.remove(&format!("{album_id}/{recipient}")).await;
             }
-        };
-        if let Err(error) = result {
-            tracing::error!("unable to send the album invite notification: {error}");
-        }
-    }
-
-    /// `AlbumUpdate`: one per album and recipient, sent once additions stop for five minutes.
-    pub fn album_update(&self, state: &AppState, album_id: Uuid, recipients: &[Uuid]) {
-        if state.jobs.enabled() {
-            let (state, recipients) = (state.clone(), recipients.to_vec());
-            tokio::spawn(async move {
-                for recipient in recipients {
-                    // gallery drops the pending job and queues a new one, which restarts the delay.
-                    if let Ok(queue) = state.jobs.queue_handle("notifications").await {
-                        let _ = queue.remove(&format!("{album_id}/{recipient}")).await;
-                    }
-                    let data = json!({ "id": album_id, "recipientId": recipient, "delay": ALBUM_UPDATE_DELAY.as_millis() as u64 });
-                    if let Err(error) = state.jobs.queue(JobItem::new("NotifyAlbumUpdate", data)).await {
-                        tracing::error!("unable to queue the album update notification: {error}");
-                    }
-                }
-            });
-            return;
-        }
-        let mut pending = self.pending.lock().unwrap();
-        for &recipient in recipients {
-            let key = format!("{album_id}/{recipient}");
-            if let Some(previous) = pending.remove(&key) {
-                previous.abort();
+            let data =
+                json!({ "id": album_id, "recipientId": recipient, "delay": ALBUM_UPDATE_DELAY.as_millis() as u64 });
+            if let Err(error) = state.jobs.queue(JobItem::new("NotifyAlbumUpdate", data)).await {
+                tracing::error!("unable to queue the album update notification: {error}");
             }
-            let state = state.clone();
-            let task = tokio::spawn(async move {
-                tokio::time::sleep(ALBUM_UPDATE_DELAY).await;
-                let user = self::recipient(&state, &recipient.to_string()).await;
-                let result = match album(&state, &album_id.to_string()).await {
-                    Ok(Some(album)) if user.is_some() => album_local(&state, &album, recipient, false, None).await,
-                    other => other.map(|_| ()),
-                };
-                if let Err(error) = result {
-                    tracing::error!("unable to send the album update notification: {}", error.message);
-                }
-            });
-            pending.insert(key, task.abort_handle());
         }
-        pending.retain(|_, handle| !handle.is_finished());
-    }
+    });
 }

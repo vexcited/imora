@@ -1,5 +1,5 @@
 // checks imora's bullmq client against bullmq itself, on a local imora started with
-// `IMORA_JOBS=queue REDIS_DBINDEX=2` (or `on`): jobs imora queues read back through
+// `IMMICH_WORKERS_EXCLUDE=microservices REDIS_DBINDEX=2` (or with its workers): jobs imora queues read back through
 // bullmq, jobs bullmq queues read back through imora's queue api, and the queue commands of both.
 //
 //   bun dev/bullmq-interop.ts [imora url]

@@ -51,7 +51,7 @@ IMMICH_MACHINE_LEARNING_URL=http://127.0.0.1:9999
 EOF
       sed -e 's/^IMMICH_PORT=.*/IMORA_PORT=2286/' -e 's/^IMMICH_HOST=/IMORA_HOST=/' gallery.env > imora.env
       # imora's workers run beside gallery's on their own redis database, with gallery's exiftool.
-      printf 'IMORA_JOBS=on\nREDIS_DBINDEX=1\nIMORA_EXIFTOOL=/opt/immich/app/node_modules/.pnpm/exiftool-vendored.pl@13.59.0/node_modules/exiftool-vendored.pl/bin/exiftool\n' >> imora.env
+      printf 'REDIS_DBINDEX=1\nIMORA_EXIFTOOL=/opt/immich/app/node_modules/.pnpm/exiftool-vendored.pl@13.59.0/node_modules/exiftool-vendored.pl/bin/exiftool\n' >> imora.env
 
       unit() {
         cat > /etc/systemd/system/imora-parity-\$1.service <<EOF

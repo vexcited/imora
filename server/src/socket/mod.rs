@@ -29,20 +29,17 @@ pub struct Socket {
 }
 
 impl Socket {
-    /// joins gallery's cluster when a redis is configured, serves local sockets only otherwise.
-    pub fn new(redis: Option<redis::ConnectionInfo>) -> Self {
+    /// joins gallery's cluster in its redis.
+    pub fn new(redis: redis::ConnectionInfo) -> Self {
         let hub = Arc::new(hub::Hub::default());
         let (events, _) = tokio::sync::broadcast::channel(1024);
-        let cluster = redis.and_then(|info| match cluster::Cluster::start(info, hub.clone(), events.clone()) {
+        let cluster = match cluster::Cluster::start(redis, hub.clone(), events.clone()) {
             Ok(cluster) => Some(cluster),
             Err(error) => {
-                tracing::warn!("unable to join the socket cluster: {error}");
+                tracing::warn!("unable to join the socket cluster, realtime events stay on this server: {error}");
                 None
             }
-        });
-        if cluster.is_none() {
-            tracing::info!("no redis configured, realtime events stay on this server");
-        }
+        };
         Self { hub, events, cluster, engines: Mutex::default() }
     }
 

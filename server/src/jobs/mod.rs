@@ -1,6 +1,6 @@
 //! gallery's job system: bullmq queues in redis, the same job names, options and follow ups.
-//! `IMORA_JOBS` decides how much of it runs: `off` queues nothing, `queue` adds jobs for whoever
-//! works the queues, `on` also starts imora's own workers. the queues are gallery's own, under its
+//! like gallery's api, imora always queues. its `microservices` worker, on unless
+//! `IMMICH_WORKERS_EXCLUDE` names it, works the queues. they are gallery's own, under its
 //! `immich_bull` prefix, so imora and gallery workers can share them.
 
 pub mod bullmq;
@@ -304,24 +304,6 @@ fn job_options(item: &JobItem) -> Option<Map<String, Value>> {
     options.as_object().cloned()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Off,
-    Queue,
-    On,
-}
-
-impl Mode {
-    pub fn from_env(value: Option<&str>) -> anyhow::Result<Self> {
-        match value.unwrap_or("off") {
-            "off" => Ok(Self::Off),
-            "queue" => Ok(Self::Queue),
-            "on" => Ok(Self::On),
-            other => anyhow::bail!("IMORA_JOBS must be off, queue or on, not {other}"),
-        }
-    }
-}
-
 /// the producer side, shared through the app state.
 #[derive(Clone)]
 pub struct Jobs(Arc<Inner>);
@@ -330,35 +312,28 @@ pub struct Jobs(Arc<Inner>);
 const PREFIX: &str = "immich_bull";
 
 struct Inner {
-    mode: Mode,
-    client: Option<redis::Client>,
+    microservices: bool,
+    client: redis::Client,
     conn: OnceCell<redis::aio::MultiplexedConnection>,
 }
 
 impl Jobs {
-    pub fn new(mode: Mode, redis: Option<redis::ConnectionInfo>) -> Self {
-        // the queues stay readable with jobs off, only queueing and working need them on.
-        let client = redis.and_then(|info| redis::Client::open(info).ok());
-        if mode != Mode::Off && client.is_none() {
-            tracing::warn!("IMORA_JOBS is {mode:?} but no redis is configured, jobs stay off");
-        }
-        Self(Arc::new(Inner { mode, client, conn: OnceCell::new() }))
+    pub fn new(microservices: bool, redis: redis::ConnectionInfo) -> anyhow::Result<Self> {
+        let client = redis::Client::open(redis)?;
+        Ok(Self(Arc::new(Inner { microservices, client, conn: OnceCell::new() })))
     }
 
-    pub fn mode(&self) -> Mode {
-        if self.0.client.is_some() { self.0.mode } else { Mode::Off }
+    /// whether this process runs gallery's `microservices` worker.
+    pub fn microservices(&self) -> bool {
+        self.0.microservices
     }
 
-    pub fn enabled(&self) -> bool {
-        self.mode() != Mode::Off
-    }
-
-    pub fn client(&self) -> Option<&redis::Client> {
-        self.0.client.as_ref()
+    pub fn client(&self) -> &redis::Client {
+        &self.0.client
     }
 
     async fn connection(&self) -> anyhow::Result<redis::aio::MultiplexedConnection> {
-        let client = self.0.client.as_ref().ok_or_else(|| anyhow::anyhow!("jobs are off"))?;
+        let client = &self.0.client;
         let conn = self.0.conn.get_or_try_init(|| client.get_multiplexed_async_connection()).await?;
         Ok(conn.clone())
     }
@@ -367,14 +342,14 @@ impl Jobs {
         Ok(Queue::new(PREFIX, name, self.connection().await?))
     }
 
-    /// `queue(item)`; a no-op while jobs are off.
+    /// `queue(item)`.
     pub async fn queue(&self, item: JobItem) -> anyhow::Result<()> {
         self.queue_all(vec![item]).await
     }
 
     /// `queueAll(items)`: jobs with an id go one by one, the rest in bulk per queue.
     pub async fn queue_all(&self, items: Vec<JobItem>) -> anyhow::Result<()> {
-        if !self.enabled() || items.is_empty() {
+        if items.is_empty() {
             return Ok(());
         }
         let conn = self.connection().await?;

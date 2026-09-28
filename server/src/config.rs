@@ -12,10 +12,49 @@ pub struct Config {
     pub web_root: Option<PathBuf>,
     pub allow_setup: bool,
     pub helmet: Option<serde_json::Value>,
-    /// gallery's redis, for its socket.io cluster. unset keeps realtime events on this server.
-    pub redis: Option<redis::ConnectionInfo>,
-    /// `IMORA_JOBS`: off, queue or on.
-    pub jobs: crate::jobs::Mode,
+    /// gallery's redis: its bullmq queues and its socket.io cluster.
+    pub redis: redis::ConnectionInfo,
+    /// `IMMICH_WORKERS_INCLUDE` and `IMMICH_WORKERS_EXCLUDE`.
+    pub workers: Workers,
+}
+
+/// gallery's two workers: `api` serves http and websockets, `microservices` works the queues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Workers {
+    pub api: bool,
+    pub microservices: bool,
+}
+
+impl Workers {
+    /// `getEnv`: the included workers, `api,microservices` by default, less the excluded ones.
+    fn from_env(include: Option<&str>, exclude: Option<&str>) -> anyhow::Result<Self> {
+        let set = |value: Option<&str>, defaults: &[&str]| -> Vec<String> {
+            let values: Vec<String> = value
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .split(',')
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .collect();
+            if values.is_empty() { defaults.iter().map(|v| v.to_string()).collect() } else { values }
+        };
+        let excluded = set(exclude, &[]);
+        let mut workers: Vec<String> = Vec::new();
+        for worker in set(include, &["api", "microservices"]) {
+            if !excluded.contains(&worker) && !workers.contains(&worker) {
+                workers.push(worker);
+            }
+        }
+        if workers.iter().any(|worker| worker != "api" && worker != "microservices") {
+            anyhow::bail!("Invalid worker(s) found: {}", workers.join(","));
+        }
+        Ok(Self {
+            api: workers.iter().any(|w| w == "api"),
+            microservices: workers.iter().any(|w| w == "microservices"),
+        })
+    }
 }
 
 impl Config {
@@ -31,19 +70,19 @@ impl Config {
             allow_setup: var("IMMICH_ALLOW_SETUP").is_none_or(|v| v != "false"),
             helmet: helmet()?,
             redis: redis_info()?,
-            jobs: crate::jobs::Mode::from_env(var("IMORA_JOBS").as_deref())?,
+            workers: Workers::from_env(
+                var("IMMICH_WORKERS_INCLUDE").as_deref(),
+                var("IMMICH_WORKERS_EXCLUDE").as_deref(),
+            )?,
         })
     }
 }
 
-/// the connection gallery's `REDIS_*` variables describe, or its base64 `ioredis://` options.
-/// gallery always has a redis, imora only joins one when a variable names it.
-fn redis_info() -> anyhow::Result<Option<redis::ConnectionInfo>> {
+/// the connection gallery's `REDIS_*` variables describe, or its base64 `ioredis://` options,
+/// with gallery's defaults.
+fn redis_info() -> anyhow::Result<redis::ConnectionInfo> {
     use redis::{ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo};
 
-    if ["REDIS_HOSTNAME", "REDIS_PORT", "REDIS_SOCKET", "REDIS_URL"].iter().all(|key| var(key).is_none()) {
-        return Ok(None);
-    }
     let mut host = var("REDIS_HOSTNAME").unwrap_or_else(|| "redis".into());
     let mut port: u16 = var("REDIS_PORT").map(|p| p.parse()).transpose()?.unwrap_or(6379);
     let mut db: i64 = var("REDIS_DBINDEX").map(|d| d.parse()).transpose()?.unwrap_or(0);
@@ -75,7 +114,7 @@ fn redis_info() -> anyhow::Result<Option<redis::ConnectionInfo>> {
     if let Some(password) = password {
         redis = redis.set_password(password);
     }
-    Ok(Some(addr.into_connection_info()?.set_redis_settings(redis)))
+    Ok(addr.into_connection_info()?.set_redis_settings(redis))
 }
 
 fn var(key: &str) -> Option<String> {

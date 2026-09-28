@@ -37,9 +37,9 @@ fn lock_duration(queue: &str) -> i64 {
 
 const DRAIN_DELAY_SECONDS: f64 = 5.0;
 
-/// starts a worker for every queue imora handles, when `IMORA_JOBS` is `on`.
+/// starts a worker for every queue imora handles, when this process runs gallery's `microservices` worker.
 pub fn start(state: AppState, handlers: &'static HashMap<&'static str, Handler>) {
-    if state.jobs.mode() != super::Mode::On {
+    if !state.jobs.microservices() {
         return;
     }
     if let Err(error) = crate::media::vips::available() {
@@ -63,7 +63,7 @@ async fn run_queue(
     name: &'static str,
     handlers: &'static HashMap<&'static str, Handler>,
 ) -> anyhow::Result<()> {
-    let client = state.jobs.client().cloned().ok_or_else(|| anyhow::anyhow!("no redis"))?;
+    let client = state.jobs.client().clone();
     let queue = state.jobs.queue_handle(name).await?;
     repair_orphans(&queue).await;
 

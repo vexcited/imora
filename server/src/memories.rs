@@ -1,7 +1,7 @@
 //! memories, gallery's `MemoryService` for the requests its web and apps make.
 //!
-//! gallery generates memories in a nightly job, imora runs no jobs, so it only reads and edits the
-//! rows gallery wrote.
+//! gallery generates memories in a nightly job that imora has no handler for yet, so it reads and
+//! edits the rows gallery wrote.
 
 use std::collections::HashSet;
 

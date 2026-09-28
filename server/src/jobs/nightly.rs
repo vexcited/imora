@@ -76,7 +76,7 @@ async fn run(state: &AppState, config: &Value) -> anyhow::Result<()> {
 /// wakes at every minute and runs the nightly jobs when the clock reaches `startTime`, reading the
 /// config each time so a changed start time applies like gallery's `ConfigUpdate` reschedule.
 pub fn start(state: AppState) {
-    if !state.jobs.enabled() {
+    if !state.jobs.microservices() {
         return;
     }
     tokio::spawn(async move {

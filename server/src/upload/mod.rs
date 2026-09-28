@@ -407,7 +407,7 @@ async fn add_to_shared_link(state: &AppState, auth: &AuthContext, asset: Uuid) -
     sql.push(&format!(r#"select "userId" from "album_user" where "albumId" = {id}::uuid"#));
     let members = sql.uuids_column(&mut db).await?;
     crate::socket::events::album_updated(state, album, &members);
-    state.notifier.album_update(state, album, &members);
+    crate::notifications::album_update(state, album, &members);
     Ok(())
 }
 

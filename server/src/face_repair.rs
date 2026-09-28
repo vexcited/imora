@@ -676,9 +676,6 @@ async fn recognition(state: &AppState) -> anyhow::Result<Settings> {
 
 /// `jobRepository.isActive(QueueName.FacialRecognition)`.
 async fn recognition_active(state: &AppState) -> anyhow::Result<bool> {
-    if state.jobs.client().is_none() {
-        return Ok(false);
-    }
     let queue = state.jobs.queue_handle("facialRecognition").await?;
     let counts = queue.counts(&["active"]).await?;
     Ok(counts.iter().any(|(_, n)| *n > 0))

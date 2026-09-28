@@ -18,6 +18,7 @@ mod error;
 mod exif;
 mod face_repair;
 mod hls;
+mod html_to_text;
 mod http;
 mod integrity;
 mod jobs;
@@ -85,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
     let mode = maintenance::read_mode(&mut db.clone()).await?;
     let in_maintenance = mode["isMaintenanceMode"].as_bool() == Some(true);
     let worker = in_maintenance.then(|| maintenance::Worker::new(&mode));
-    let state = AppState::new(db, config.clone(), worker.clone());
+    let state = AppState::new(db, config.clone(), worker.clone())?;
 
     let mut app = if let Some(worker) = &worker {
         tracing::info!("Starting maintenance worker");
@@ -121,9 +122,15 @@ async fn main() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
 
-    let listener = TcpListener::bind(config.listen).await?;
-    tracing::info!("imora listening on http://{}", config.listen);
-    axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
+    if config.workers.api || in_maintenance {
+        let listener = TcpListener::bind(config.listen).await?;
+        tracing::info!("imora listening on http://{}", config.listen);
+        axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
+    } else {
+        // gallery's microservices worker alone: the queues, no http.
+        tracing::info!("imora running the microservices worker only");
+        shutdown().await;
+    }
 
     if maintenance::restarting() {
         // gives the sockets time to write `AppRestartV1` before they close.
@@ -140,7 +147,7 @@ async fn main() -> anyhow::Result<()> {
 async fn maintenance_command(enable: bool) -> anyhow::Result<()> {
     let config = Config::from_env()?;
     let db = db::connect(&config.database_url).await?;
-    let state = AppState::new(db, config, None);
+    let state = AppState::new(db, config, None)?;
     let message = maintenance::command(&state, enable).await?;
     println!("{message}");
     // the cluster publishes from a background task.

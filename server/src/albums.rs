@@ -763,7 +763,7 @@ pub async fn create(state: &AppState, auth: &AuthContext, dto: CreateAlbum) -> A
     let album = albums(&mut db, read).await?.into_iter().next().ok_or_else(|| ApiError::internal("album not found"))?;
 
     for member in &invited {
-        state.notifier.album_invite(state, id, member.user_id, &auth.user.name).await;
+        crate::notifications::album_invite(state, id, member.user_id, &auth.user.name).await;
     }
     Ok(to_json(map_album(&album)))
 }
@@ -1002,7 +1002,7 @@ pub async fn add_assets(state: &AppState, auth: &AuthContext, id: Uuid, dto: Bul
     if let Some(&first) = owned_new.first() {
         touch(&mut db, &album, first).await?;
         crate::socket::events::album_updated(state, id, &members(&album));
-        state.notifier.album_update(state, id, &recipients(&album, user));
+        crate::notifications::album_update(state, id, &recipients(&album, user));
     }
 
     Ok(Value::Array(results.into_iter().map(|(a, e)| bulk_result(a, e)).collect()))
@@ -1055,7 +1055,7 @@ pub async fn add_assets_to_albums(state: &AppState, auth: &AuthContext, dto: Alb
     }
     for (album_id, members, recipients) in touched {
         crate::socket::events::album_updated(state, album_id, &members);
-        state.notifier.album_update(state, album_id, &recipients);
+        crate::notifications::album_update(state, album_id, &recipients);
     }
     Ok(result)
 }
@@ -1146,7 +1146,7 @@ pub async fn add_users(state: &AppState, auth: &AuthContext, id: Uuid, dto: AddU
             r#"insert into album_user ("userId", "albumId", role) values ({user}::uuid, {album_id}::uuid, {role}::album_user_role_enum) returning "albumId""#
         ));
         sql.uuids_column(&mut db).await?;
-        state.notifier.album_invite(state, id, member.user_id, &auth.user.name).await;
+        crate::notifications::album_invite(state, id, member.user_id, &auth.user.name).await;
     }
 
     let album = find_or_fail(&mut db, id, Some(auth.user.id), true).await?;

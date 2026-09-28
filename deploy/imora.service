@@ -11,7 +11,6 @@ Group=immich
 EnvironmentFile=/opt/immich/.env
 Environment=IMORA_PORT=2283
 Environment=IMORA_WEB_ROOT=/opt/imora/web
-Environment=IMORA_JOBS=on
 Environment=IMORA_EXIFTOOL=/opt/immich/app/node_modules/.pnpm/exiftool-vendored.pl@13.59.0/node_modules/exiftool-vendored.pl/bin/exiftool
 Environment=RUST_LOG=imora=info,tower_http=info
 ExecStart=/opt/imora/imora

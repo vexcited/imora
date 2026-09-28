@@ -930,7 +930,7 @@ pub async fn cleanup_job(state: AppState, _: Value) -> anyhow::Result<JobStatus>
 
 /// listens to the hls server events: always as gallery's api, and as its worker when jobs run here.
 pub fn start(state: AppState) {
-    let worker = state.jobs.mode() == crate::jobs::Mode::On;
+    let worker = state.jobs.microservices();
     let mut events = state.socket.server_events();
     if worker {
         let state = state.clone();

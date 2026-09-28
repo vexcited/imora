@@ -710,7 +710,7 @@ fn cron_jobs(config: &Value, time: &jiff::Zoned) -> Vec<JobItem> {
 /// the enabled checks whose expression matches are queued, the config read afresh like its
 /// `ConfigUpdate` reschedule. imora takes the lock for the tick, so a gallery holding it keeps them.
 pub fn start(state: AppState) {
-    if !state.jobs.enabled() {
+    if !state.jobs.microservices() {
         return;
     }
     tokio::spawn(async move {

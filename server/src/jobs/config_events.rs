@@ -11,7 +11,7 @@ const CLIP_DIM_LOCK: i64 = 512;
 
 /// `ConfigInit` on the worker, once at startup.
 pub fn init(state: AppState) {
-    if !state.jobs.enabled() {
+    if !state.jobs.microservices() {
         return;
     }
     tokio::spawn(async move {
@@ -32,7 +32,7 @@ async fn run_init(state: &AppState) -> anyhow::Result<()> {
 /// `ConfigUpdate` on the worker, after an admin saved the config. gallery awaits its listeners
 /// before answering the save, so this does too.
 pub async fn updated(state: &AppState, old: &Value, new: &Value) {
-    if !state.jobs.enabled() {
+    if !state.jobs.microservices() {
         return;
     }
     if let Err(error) = run_update(state, old, new).await {
