@@ -26,6 +26,7 @@ const cases: Case[] = [
   // public server endpoints.
   { method: "GET", path: "/server/ping" },
   { method: "GET", path: "/server/version" },
+  { method: "GET", path: "/server/version-history" },
   { method: "GET", path: "/server/features" },
   { method: "GET", path: "/server/config" },
   { method: "HEAD", path: "/server/ping" },
@@ -114,6 +115,7 @@ const cases: Case[] = [
   { auth: true, method: "GET", path: "/auth/status" },
   { auth: true, method: "POST", path: "/auth/validateToken" },
   { auth: true, method: "GET", path: "/server/about" },
+  { auth: true, method: "GET", path: "/server/version-check" },
   { auth: true, method: "GET", path: "/sessions" },
   { auth: true, method: "GET", path: "/api-keys" },
   { auth: true, method: "GET", path: "/api-keys/me" },
@@ -257,13 +259,20 @@ for (const c of cases) {
   const problems: string[] = [];
 
   if (expected.status !== actual.status) problems.push(`status ${expected.status} != ${actual.status}`);
-  // authorize urls carry a random state and challenge.
-  const comparable = (body: string) => body.replace(/(state|code_challenge)=[A-Za-z0-9_-]{43}/g, "$1=<random>");
+  // authorize urls carry a random state and challenge, and each server reports its own version.
+  const comparable = (body: string) =>
+    body
+      .replace(/(state|code_challenge)=[A-Za-z0-9_-]{43}/g, "$1=<random>")
+      .replace(/\{"major":(5,"minor":7|0,"minor":0),"patch":0,"prerelease":null\}/g, "<server version>")
+      .replace(/https?:\/\/[^"\s]+\/releases\/tag\/v(5\.7\.0|0\.0\.0)/g, "<version url>")
+      .replace(/"v(5\.7\.0|0\.0\.0)"/g, '"<server version>"');
   if (comparable(expected.body) !== comparable(actual.body)) problems.push(`body\n      gallery: ${expected.body.slice(0, 600)}\n      imora:   ${actual.body.slice(0, 600)}`);
   const socket = c.path.startsWith("/socket.io");
   for (const name of [...HEADERS, ...(socket ? SOCKET_HEADERS : []), "set-cookie"]) {
     // etags of different bodies differ, and file etags depend on the disk.
     if (name === "etag" && (expected.body !== actual.body || c.path.includes("profile-image"))) continue;
+    // a masked version can change the length.
+    if (name === "content-length" && expected.body !== actual.body) continue;
     if (expected.headers[name] !== actual.headers[name]) {
       problems.push(`header ${name}: ${expected.headers[name]} != ${actual.headers[name]}`);
     }
@@ -334,7 +343,7 @@ async function session(base: string, writes: string[], headers: Record<string, s
   let closed = "";
   await new Promise<void>((resolve) => {
     ws.onopen = () => writes.forEach((write, index) => setTimeout(() => ws.readyState === 1 && ws.send(write), 150 * (index + 1)));
-    ws.onmessage = (event) => frames.push(String(event.data).replace(/"sid":"[A-Za-z0-9_-]{20}"/g, '"sid":"<id>"').replace(/"checkedAt":"[^"]*"/, '"checkedAt":"<date>"'));
+    ws.onmessage = (event) => frames.push(String(event.data).replace(/"sid":"[A-Za-z0-9_-]{20}"/g, '"sid":"<id>"').replace(/"checkedAt":"[^"]*"/, '"checkedAt":"<date>"').replace(/\{"major":(5,"minor":7|0,"minor":0),"patch":0,"prerelease":null\}/g, "<server version>"));
     ws.onclose = (event) => {
       closed = `closed ${event.code}`;
       resolve();

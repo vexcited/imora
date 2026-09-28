@@ -52,6 +52,11 @@ async function pauseQueues(clear = false) {
       const keys = ((await redis.send("KEYS", [`immich_bull:${name}:*`])) as string[]).filter((key) => !key.endsWith(":meta"));
       for (let i = 0; i < keys.length; i += 500) await redis.send("DEL", keys.slice(i, i + 500));
     }
+    // a delayed album update of an earlier flow would land in this one on one server only.
+    if (!clear) continue;
+    const delayed = (await redis.send("ZRANGE", ["immich_bull:notifications:delayed", "0", "-1"])) as string[];
+    for (const id of delayed) await redis.send("DEL", [`immich_bull:notifications:${id}`]);
+    await redis.send("DEL", ["immich_bull:notifications:delayed"]);
   }
 }
 
@@ -84,6 +89,18 @@ const jwt = /eyJ[\w-]+\.[\w-]+\.[\w-]+/g;
 const random = /(?<![\w/+-])[A-Za-z0-9+/_-]{32,}={0,2}(?![\w/+-])/g;
 
 // keeps how a timestamp is written, javascript `toISOString` or postgres json, not its value.
+// gallery reports its release, imora its own 0.0.0: each server's version, and the release url built from it.
+const ownVersion = (text: string) =>
+  text
+    .replace(/\{"major":(5,"minor":7|0,"minor":0),"patch":0,"prerelease":null\}/g, "<server version>")
+    .replace(/https?:\/\/[^"\s]+\/releases\/tag\/v(5\.7\.0|0\.0\.0)/g, "<version url>")
+    .replace(/"v(5\.7\.0|0\.0\.0)"/g, '"<server version>"');
+const serverVersion = (value: Record<string, unknown>) =>
+  Object.keys(value).join() === "major,minor,patch,prerelease" &&
+  value.patch === 0 &&
+  value.prerelease === null &&
+  ((value.major === 5 && value.minor === 7) || (value.major === 0 && value.minor === 0));
+
 const dateShape = (value: string) =>
   /\.\d{3}Z$/.test(value) ? "<date>" : value.endsWith("Z") ? "<date without ms>" : "<date with offset>";
 
@@ -91,7 +108,8 @@ class Normalizer {
   ids = new Map<string, string>();
 
   text(value: string) {
-    return value
+    return ownVersion(value)
+      .replace(/^v(5\.7\.0|0\.0\.0)$/, "<server version>")
       .replace(jwt, "<jwt>")
       .replace(uuid, (id) => {
         const key = id.toLowerCase();
@@ -109,6 +127,7 @@ class Normalizer {
     if (typeof value === "string") return isoDate.test(value) ? dateShape(value) : this.text(value);
     if (Array.isArray(value)) return value.map((item) => this.value(item));
     if (value instanceof Uint8Array) return `<bytes ${value.length}>`;
+    if (value && typeof value === "object" && serverVersion(value as Record<string, unknown>)) return "<server version>";
     if (value && typeof value === "object") {
       // a jwt's issue and expiry times are only the second each run happened.
       return Object.fromEntries(
@@ -3496,12 +3515,14 @@ flow("socket connect", async ({ login, listen, client, ids }) => {
   // the last release check is sent on connect while checks are on. the setting is saved through
   // self, which must refresh the other server's cached config too.
   const config = structuredClone(fixture.config);
-  for (const [release, channel] of [["v5.8.0", "stable"], ["v6.0.0", "stable"], ["v5.8.0-rc.1", "stable"], ["v5.8.0-rc.1", "releaseCandidate"], ["v5.7.0", "stable"], ["nope", "stable"]]) {
+  // from 6.0.0 up a release reads the same from gallery's 5.7.0 and imora's 0.0.0, a major one ahead.
+  for (const [release, channel] of [["v6.0.0", "stable"], ["v7.1.0", "stable"], ["v6.0.0-rc.1", "stable"], ["v6.0.0-rc.1", "releaseCandidate"], ["nope", "stable"]]) {
     await sql`insert into system_metadata (key, value) values ('version-check-state', ${{ checkedAt: "2026-09-27T01:49:00.258Z", releaseVersion: release }})
       on conflict (key) do update set value = excluded.value`;
     config.newVersionCheck = { enabled: true, channel };
     await admin.put("/system-config", config);
     await Bun.sleep(300);
+    await admin.get("/server/version-check");
     await listen(admin, "self", `release ${release} ${channel}`);
     await listen(admin, "other", `release ${release} ${channel}`);
   }
@@ -3888,6 +3909,8 @@ async function runFlow(flow: Flow, self: Who, other: Who) {
   await drainQueues(60_000, true);
   if (flow.from === "empty") await restore("empty");
   else await restore("base");
+  // the stored release check reaches every socket, 6.0.0 reads the same from gallery's 5.7.0 and imora's 0.0.0.
+  await sql`update system_metadata set value = jsonb_set(value, '{releaseVersion}', '"v6.0.0"') where key = 'version-check-state'`;
   const run = new Run(self, other);
 
   let configDirty = false;
@@ -4064,7 +4087,7 @@ flow("maintenance mode", async ({ login, client, run, db }) => {
     await db("mode", sql`select value - 'secret' as value, length(value->>'secret') as secret from system_metadata where key = 'maintenance-mode'`);
     const token = admin.cookies.get("immich_maintenance_token")!;
     const visitor = client();
-    for (const path of ["/server/config", "/server/ping", "/server/version", "/server/features", "/users/me", "/admin/maintenance/status"]) {
+    for (const path of ["/server/config", "/server/ping", "/server/version", "/server/version-history", "/server/features", "/users/me", "/admin/maintenance/status"]) {
       await visitor.get(path);
     }
     await visitor.swap().get("/admin/maintenance/detect-install");
