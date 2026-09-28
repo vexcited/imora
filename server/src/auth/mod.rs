@@ -206,6 +206,15 @@ pub mod perm {
       AdminConfigRead => Some("adminConfig.read"), admin = true;
       AdminConfigUpdate => Some("adminConfig.update"), admin = true;
       UserConfigRead => Some("userConfig.read");
+      SyncStream => Some("sync.stream");
+      SystemMetadataRead => Some("systemMetadata.read"), admin = true;
+      SystemMetadataUpdate => Some("systemMetadata.update"), admin = true;
+      UserOnboardingRead => Some("userOnboarding.read");
+      UserOnboardingUpdate => Some("userOnboarding.update");
+      UserOnboardingDelete => Some("userOnboarding.delete");
+      SyncCheckpointRead => Some("syncCheckpoint.read");
+      SyncCheckpointUpdate => Some("syncCheckpoint.update");
+      SyncCheckpointDelete => Some("syncCheckpoint.delete");
       AdminAuthUnlinkAll => Some("adminAuth.unlinkAll"), admin = true;
       JobRead => Some("job.read"), admin = true;
       JobCreate => Some("job.create"), admin = true;

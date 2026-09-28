@@ -464,6 +464,65 @@ impl Validator<'_> {
     }
 
     /// `z.preprocess(toArray, z.array(z.string()))`.
+    /// `z.array(z.enum(values))`, empty lists allowed.
+    pub fn enum_list(&mut self, key: &str, values: &[&str], optional: bool) -> Option<Vec<String>> {
+        let items = match self.field(key) {
+            None if optional => return None,
+            Some(Value::Array(items)) => items,
+            other => {
+                self.issues.push(invalid_type("array", self.path(key), other));
+                return None;
+            }
+        };
+        let mut result = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            match item.as_str().filter(|item| values.contains(item)) {
+                Some(item) => result.push(item.to_string()),
+                None => {
+                    let options = values.iter().map(|v| format!("\"{v}\"")).collect::<Vec<_>>().join("|");
+                    self.issues.push(json!({
+                        "code": "invalid_value",
+                        "values": values,
+                        "path": self.path_to(&[key.into(), index.into()]),
+                        "message": format!("Invalid option: expected one of {options}"),
+                    }));
+                }
+            }
+        }
+        Some(result)
+    }
+
+    /// `z.array(z.string()).max(max)`: element types first, then the length.
+    pub fn string_list_max(&mut self, key: &str, max: usize) -> Vec<String> {
+        let items = match self.field(key) {
+            Some(Value::Array(items)) => items,
+            other => {
+                self.issues.push(invalid_type("array", self.path(key), other));
+                return Vec::new();
+            }
+        };
+        let mut result = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            match item.as_str() {
+                Some(text) => result.push(text.to_owned()),
+                None => {
+                    self.issues.push(invalid_type("string", self.path_to(&[key.into(), index.into()]), Some(item)));
+                }
+            }
+        }
+        if items.len() > max {
+            self.issues.push(json!({
+                "origin": "array",
+                "code": "too_big",
+                "maximum": max,
+                "inclusive": true,
+                "path": self.path(key),
+                "message": format!("Too big: expected array to have <={max} items"),
+            }));
+        }
+        result
+    }
+
     pub fn string_array(&mut self, key: &str) -> Vec<String> {
         match self.field(key) {
             Some(Value::Array(items)) => items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect(),
