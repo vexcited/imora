@@ -16,6 +16,7 @@ export type TimelineAsset = {
   local: Date;
   duration: number | null;
   stackCount: number | null;
+  stackId: string | null;
   livePhotoVideoId: string | null;
   city: string | null;
 };
@@ -63,6 +64,7 @@ export async function getBucket(options: TimelineOptions, timeBucket: string): P
       : new Date(utc(payload.fileCreatedAt[i]) + payload.localOffsetHours[i] * 3_600_000),
     duration: payload.duration[i],
     stackCount: payload.stack?.[i] ? Number(payload.stack[i]![1]) : null,
+    stackId: payload.stack?.[i]?.[0] ?? null,
     livePhotoVideoId: payload.livePhotoVideoId[i],
     city: payload.city?.[i] ?? null,
   }));

@@ -117,18 +117,20 @@ export function Thumbnail(props: {
           if (attempt() < 5) setTimeout(() => setAttempt((n) => n + 1), 2000 * (attempt() + 1));
         }}
       />
-      <Show when={!asset().isImage && asset().duration !== null}>
-        <span class="tile-badge right-1.5 top-1.5">
-          {formatDuration(asset().duration!)}
-          <IconPlay class="size-3" />
-        </span>
-      </Show>
-      <Show when={asset().stackCount}>
-        <span class="tile-badge right-1.5 top-1.5">
-          {asset().stackCount}
-          <IconStack class="size-3.5" />
-        </span>
-      </Show>
+      <div class="tile-badges absolute right-1.5 top-1.5 flex gap-1">
+        <Show when={!asset().isImage && asset().duration !== null}>
+          <span class="tile-badge">
+            {formatDuration(asset().duration!)}
+            <IconPlay class="size-3" />
+          </span>
+        </Show>
+        <Show when={asset().stackCount}>
+          <span class="tile-badge">
+            {asset().stackCount}
+            <IconStack class="size-3.5" />
+          </span>
+        </Show>
+      </div>
       <Show when={asset().livePhotoVideoId}>
         <span class="tile-badge bottom-1.5 right-1.5 px-1">
           <IconLive class="size-3.5" />
@@ -179,6 +181,8 @@ export type TimelineController = {
   reveal: (id: string) => void;
   /** drops assets that left this timeline, like trashed or archived ones. */
   remove: (ids: string[]) => void;
+  /** fetches every loaded month again, after changes like stacking that reshape them. */
+  refresh: () => void;
 };
 
 type TimelineProps = {
@@ -427,6 +431,7 @@ export default function Timeline(props: TimelineProps) {
       }
     },
     remove: removeAssets,
+    refresh: () => void applyChanges([{ kind: "refresh" }]),
   });
 
   // gallery's live updates: removals apply to every timeline, changed assets are refreshed where
@@ -506,6 +511,8 @@ export default function Timeline(props: TimelineProps) {
           : changes.push({ kind: "refresh" }),
       ),
       on("on_asset_delete", (id) => changes.push({ kind: "remove", id })),
+      // stacking decides which photos a stacked timeline shows.
+      on("on_asset_stack_update", () => props.options.withStacked && changes.push({ kind: "refresh" })),
     ];
     return () => {
       changes.cancel();

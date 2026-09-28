@@ -170,6 +170,7 @@ export function toTile(asset: Asset): TimelineAsset {
     local: new Date(asset.localDateTime),
     duration: asset.type === "VIDEO" ? durationMs(asset.duration) : null,
     stackCount: asset.stack?.assetCount ?? null,
+    stackId: asset.stack?.id ?? null,
     livePhotoVideoId: asset.livePhotoVideoId ?? null,
     city: exif?.city ?? null,
   };

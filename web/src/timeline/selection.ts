@@ -24,6 +24,7 @@ export function createSelection() {
     selection,
     count,
     ids: () => [...picked().keys()],
+    assets: () => [...picked().values()],
     clear: () => setPicked(new Map()),
   };
 }

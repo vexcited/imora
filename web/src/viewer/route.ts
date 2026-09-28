@@ -14,7 +14,7 @@ export function createViewerRoute(base: () => string) {
   // opened from the grid, closing goes back instead of stacking another history entry.
   let opened = false;
 
-  const props: Pick<ViewerProps, "neighbor" | "onNavigate" | "onClose" | "onRemoved"> = {
+  const props: Pick<ViewerProps, "neighbor" | "onNavigate" | "onClose" | "onRemoved" | "onRestacked"> = {
     neighbor: (id, step, month) => controller?.neighbor(id, step, month) ?? Promise.resolve(undefined),
     onNavigate: (id) => navigate(at(id), { replace: true }),
     onClose: (id) => {
@@ -25,11 +25,14 @@ export function createViewerRoute(base: () => string) {
       requestAnimationFrame(() => controller?.reveal(id));
     },
     onRemoved: (ids) => controller?.remove(ids),
+    onRestacked: () => controller?.refresh(),
   };
 
   return {
     props,
     bind: (bound: TimelineController) => (controller = bound),
+    /** fetches the page's loaded months again. */
+    refresh: () => controller?.refresh(),
     open: (asset: Pick<TimelineAsset, "id">) => {
       opened = true;
       navigate(at(asset.id));

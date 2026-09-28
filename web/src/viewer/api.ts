@@ -102,7 +102,18 @@ export const assets = {
   restoreAll: () => api<{ count: number }>("POST", "/trash/restore"),
   emptyTrash: () => api<{ count: number }>("POST", "/trash/empty"),
   ocr: (id: string, share?: ShareAuth) => api<OcrBox[]>("GET", `/assets/${id}/ocr${query(share)}`),
-  stack: (id: string) => api<{ id: string; primaryAssetId: string; assets: Asset[] }>("GET", `/stacks/${id}`),
+  stack: (id: string) => api<Stack>("GET", `/stacks/${id}`),
+};
+
+export type Stack = { id: string; primaryAssetId: string; assets: Asset[] };
+
+/** `/stacks`, the first id of a new stack becomes its primary asset. */
+export const stacks = {
+  create: (assetIds: string[]) => api<Stack>("POST", "/stacks", { assetIds }),
+  get: (id: string) => api<Stack>("GET", `/stacks/${id}`),
+  setPrimary: (id: string, primaryAssetId: string) => api<Stack>("PUT", `/stacks/${id}`, { primaryAssetId }),
+  removeAsset: (id: string, assetId: string) => api<void>("DELETE", `/stacks/${id}/assets/${assetId}`),
+  remove: (ids: string[]) => api<void>("DELETE", "/stacks", { ids }),
 };
 
 export const mediaUrl = (

@@ -9,6 +9,7 @@ export default function Photos() {
     <LibraryPage
       title="Photos"
       base="/photos"
+      stacking
       options={(userId) => ({
         userId,
         visibility: "timeline",

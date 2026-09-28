@@ -8,6 +8,7 @@ export default function RecentlyAdded() {
     <LibraryPage
       title="Recently added"
       base="/recently-added"
+      stacking
       byAdded
       options={(userId) => ({
         userId,

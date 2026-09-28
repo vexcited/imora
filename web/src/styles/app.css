@@ -58,6 +58,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* badges sharing a corner sit side by side. */
+.tile-badges > .tile-badge {
+  position: static;
+}
+
 .timeline-skeleton {
   background: linear-gradient(90deg, rgb(134 134 139 / 0.1), rgb(134 134 139 / 0.18), rgb(134 134 139 / 0.1));
   background-size: 200% 100%;

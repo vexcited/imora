@@ -24,6 +24,11 @@ import IconRestore from "~icons/tabler/restore";
 import IconTrash from "~icons/tabler/trash";
 import IconSimilar from "~icons/tabler/photo-search";
 import IconTag from "~icons/tabler/face-id";
+import IconKeep from "~icons/tabler/pin";
+import IconPrimary from "~icons/tabler/photo-check";
+import IconStackRemove from "~icons/tabler/photo-minus";
+import IconUnstack from "~icons/tabler/stack-pop";
+import IconStackUpload from "~icons/tabler/stack-push";
 
 import AlbumPicker from "../albums/AlbumPicker";
 import { on } from "../realtime";
@@ -39,7 +44,8 @@ import { getFeatures } from "../queries";
 import { searchUrl } from "../search/terms";
 import { assetCount, deletePrompt } from "../trash";
 import { thumbnailUrl } from "../timeline/api";
-import { type Asset, assets, type AssetChanges, mediaUrl, type OcrBox, playbackUrl } from "./api";
+import { pickFiles, uploadFiles } from "../upload/uploads";
+import { type Asset, assets, type AssetChanges, mediaUrl, type OcrBox, playbackUrl, stacks } from "./api";
 import { displayName, faces as faceApi, people, type AssetFace, type Person } from "../people/api";
 import PersonPicker from "../people/PersonPicker";
 import DetailPanel from "./DetailPanel";
@@ -62,6 +68,8 @@ export type ViewerProps = {
   /** whether the open list loses an asset after `change`, trashing from photos does. */
   leaves?: (change: Change) => boolean;
   onRemoved?: (ids: string[]) => void;
+  /** a stack changed, the open list shows other photos for it. */
+  onRestacked?: () => void;
   /** the open list buckets by date added, like recently added. */
   byAdded?: boolean;
   allowDownload?: boolean;
@@ -103,6 +111,9 @@ export default function Viewer(props: ViewerProps) {
   // a stacked asset picked from the strip, shown in place of the one in the url.
   const [stackPick, setStackPick] = createSignal<string>();
   const [stack, setStack] = createSignal<Asset[]>();
+  // a strip item under the pointer, shown until the pointer leaves, like gallery's stack preview.
+  const [hovered, setHovered] = createSignal<Asset>();
+  const displayed = createMemo(() => hovered() ?? asset());
   const [ocr, setOcr] = createSignal<OcrBox[]>();
   const [showOcr, setShowOcr] = createSignal(false);
   const [inAlbums, setInAlbums] = createSignal<Album[]>();
@@ -164,6 +175,7 @@ export default function Viewer(props: ViewerProps) {
     () => {
       setStackPick(undefined);
       setStack(undefined);
+      setHovered(undefined);
       setZoomed(false);
     },
   );
@@ -176,7 +188,7 @@ export default function Viewer(props: ViewerProps) {
         const id = current.id;
         assets
           .stack(current.stack.id)
-          .then((found) => props.id === id && setStack(found.assets))
+          .then((found) => props.id === id && setStack(ordered(found)))
           .catch(() => undefined);
       }),
   );
@@ -387,6 +399,118 @@ export default function Viewer(props: ViewerProps) {
     }
   };
 
+  // the stack of the shown asset: the strip, primary first like `mapStack`.
+  const ordered = (found: { primaryAssetId: string; assets: Asset[] }) => [
+    ...found.assets.filter((item) => item.id === found.primaryAssetId),
+    ...found.assets.filter((item) => item.id !== found.primaryAssetId),
+  ];
+  const stackOf = () => asset()?.stack ?? undefined;
+  const isPrimary = () => !!stackOf() && stackOf()!.primaryAssetId === asset()?.id;
+  const [keeping, setKeeping] = createSignal(false);
+
+  // shows a stack after a change, or drops the strip once it holds a single photo.
+  const showStack = (found: { id: string; primaryAssetId: string; assets: Asset[] }) => {
+    const list = ordered(found);
+    setStack(list.length > 1 ? list : undefined);
+    setAsset((current) =>
+      current
+        ? { ...current, stack: { id: found.id, primaryAssetId: found.primaryAssetId, assetCount: list.length } }
+        : current,
+    );
+  };
+
+  // gallery's "add upload to stack": the stack's primary, or this photo, stays first.
+  const uploadToStack = async () => {
+    const current = asset();
+    if (!current) return;
+    const files = await pickFiles({ multiple: true });
+    if (!files.length) return;
+    const uploaded = await uploadFiles(files);
+    if (!uploaded.length) return;
+    try {
+      const primary = stackOf()?.primaryAssetId ?? current.id;
+      // duplicates resolve to photos already there, nothing is left to stack then.
+      const added = uploaded.filter((id) => id !== primary);
+      if (!added.length) return;
+      const created = await stacks.create([primary, ...added]);
+      showStack(created);
+      toast(`Stacked ${assetCount(created.assets.length)}`);
+      props.onRestacked?.();
+    } catch (error) {
+      toast(`Failed to stack assets: ${(error as Error).message}`);
+    }
+  };
+
+  const unstack = async () => {
+    const found = stackOf();
+    if (!found) return;
+    try {
+      const count = stack()?.length ?? found.assetCount;
+      await stacks.remove([found.id]);
+      toast(`Un-stacked ${assetCount(count)}`);
+      props.onRestacked?.();
+      close();
+    } catch (error) {
+      toast(`Failed to un-stack assets: ${(error as Error).message}`);
+    }
+  };
+
+  const keepThis = async () => {
+    const current = asset();
+    const found = stackOf();
+    if (!current || !found) return;
+    try {
+      const others = (stack() ?? []).filter((item) => item.id !== current.id).map((item) => item.id);
+      await assets.trash(others);
+      await stacks.remove([found.id]);
+      setKeeping(false);
+      toast(`Kept this asset and deleted ${assetCount(others.length)}`);
+      props.onRestacked?.();
+      props.onClose(current.id);
+    } catch (error) {
+      toast(`Failed to keep this asset and delete the other assets: ${(error as Error).message}`);
+    }
+  };
+
+  const setPrimary = async () => {
+    const current = asset();
+    const found = stackOf();
+    if (!current || !found) return;
+    try {
+      showStack(await stacks.setPrimary(found.id, current.id));
+      props.onRestacked?.();
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+
+  // the primary is shown again afterwards, like gallery.
+  const removeFromStack = async () => {
+    const current = asset();
+    const found = stackOf();
+    if (!current || !found) return;
+    try {
+      await stacks.removeAsset(found.id, current.id);
+      const rest = (stack() ?? []).filter((item) => item.id !== current.id);
+      setStack(rest.length > 1 ? rest : undefined);
+      setStackPick(found.primaryAssetId === props.id ? undefined : found.primaryAssetId);
+      props.onRestacked?.();
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+
+  // arrow up and down walk the stack strip.
+  const stackStep = (step: 1 | -1) => {
+    const list = stack();
+    if (!list) return;
+    const index = list.findIndex((item) => item.id === shownId());
+    const target = list[index + step];
+    if (index < 0 || !target) return;
+    setHovered(undefined);
+    setStackPick(target.id === props.id ? undefined : target.id);
+  };
+
   const restore = async () => {
     const current = asset();
     if (!current) return;
@@ -456,6 +580,14 @@ export default function Viewer(props: ViewerProps) {
           break;
         case "ArrowRight":
           if (!zoomed()) go(1);
+          break;
+        case "ArrowUp":
+          event.preventDefault();
+          stackStep(-1);
+          break;
+        case "ArrowDown":
+          event.preventDefault();
+          stackStep(1);
           break;
         case "Escape":
           if (document.querySelector(":popover-open")) return;
@@ -531,7 +663,7 @@ export default function Viewer(props: ViewerProps) {
             </div>
           </Show>
 
-          <Show when={!failed() && asset()} keyed>
+          <Show when={!failed() && displayed()} keyed>
             {(current) => (
               <Show
                 when={current.type === "VIDEO"}
@@ -539,7 +671,7 @@ export default function Viewer(props: ViewerProps) {
                   <PhotoView
                     asset={current}
                     share={props.share}
-                    ocr={showOcr() ? ocr() : undefined}
+                    ocr={showOcr() && current === asset() ? ocr() : undefined}
                     motion={
                       live() && current.livePhotoVideoId
                         ? playbackUrl(current.livePhotoVideoId, props.share)
@@ -550,7 +682,7 @@ export default function Viewer(props: ViewerProps) {
                     onDismiss={close}
                     onZoom={setZoomed}
                     onTap={() => setChrome((v) => !v)}
-                    faces={faceOverlays()}
+                    faces={current === asset() ? faceOverlays() : undefined}
                     onFace={(id) => {
                       const face = assetFaces().find((f) => f.id === id);
                       if (face) setNaming({ face });
@@ -564,9 +696,11 @@ export default function Viewer(props: ViewerProps) {
                     class="size-full object-contain"
                     src={playbackUrl(current.id, props.share)}
                     poster={mediaUrl(current.id, "preview", props.share, current.thumbhash)}
-                    controls
+                    controls={current === asset()}
                     autoplay
                     playsinline
+                    loop={current !== asset()}
+                    muted={current !== asset()}
                   />
                 </div>
               </Show>
@@ -690,6 +824,34 @@ export default function Viewer(props: ViewerProps) {
                     Remove from album
                   </button>
                 </Show>
+                <Show when={owns() && !trashed() && !locked()}>
+                  <button class="menu-item" onClick={() => (closeMenu(), void uploadToStack())}>
+                    <IconStackUpload class="size-4.5 muted" />
+                    Add upload to stack
+                  </button>
+                  <Show when={stackOf()}>
+                    <button class="menu-item" onClick={() => (closeMenu(), void unstack())}>
+                      <IconUnstack class="size-4.5 muted" />
+                      Un-stack
+                    </button>
+                    <button class="menu-item" onClick={() => (closeMenu(), setKeeping(true))}>
+                      <IconKeep class="size-4.5 muted" />
+                      Keep this, delete others
+                    </button>
+                    <Show when={!isPrimary()}>
+                      <button class="menu-item" onClick={() => (closeMenu(), void setPrimary())}>
+                        <IconPrimary class="size-4.5 muted" />
+                        Set as primary asset
+                      </button>
+                      <Show when={(stack()?.length ?? 0) > 2}>
+                        <button class="menu-item" onClick={() => (closeMenu(), void removeFromStack())}>
+                          <IconStackRemove class="size-4.5 muted" />
+                          Remove from stack
+                        </button>
+                      </Show>
+                    </Show>
+                  </Show>
+                </Show>
                 <Show when={owns()}>
                   <Show when={trashed()}>
                     <button class="menu-item" onClick={() => (closeMenu(), restore())}>
@@ -775,16 +937,28 @@ export default function Viewer(props: ViewerProps) {
             >
               <For each={stack()!} keyed={(item) => item.id}>
                 {(item) => (
-                  <button
-                    class={[
-                      "size-14 shrink-0 overflow-hidden rounded-lg ring-2 transition cursor-pointer",
-                      shownId() === item().id ? "ring-lavender" : "ring-transparent opacity-70 hover:opacity-100",
-                    ]}
-                    aria-label={item().originalFileName ?? "Stacked photo"}
-                    onClick={() => setStackPick(item().id === props.id ? undefined : item().id)}
-                  >
-                    <img class="size-full object-cover" src={thumbnailUrl(item(), props.share)} alt="" />
-                  </button>
+                  <div class="flex shrink-0 flex-col items-center gap-1.5">
+                    <button
+                      class={[
+                        "size-14 overflow-hidden rounded-lg ring-2 transition cursor-pointer",
+                        shownId() === item().id ? "ring-lavender" : "ring-transparent opacity-70 hover:opacity-100",
+                      ]}
+                      aria-label={item().originalFileName ?? "Stacked photo"}
+                      aria-current={shownId() === item().id ? "true" : undefined}
+                      onMouseEnter={() => shownId() !== item().id && setHovered(item())}
+                      onMouseLeave={() => setHovered(undefined)}
+                      onClick={() => {
+                        setHovered(undefined);
+                        setStackPick(item().id === props.id ? undefined : item().id);
+                      }}
+                    >
+                      <img class="size-full object-cover" src={thumbnailUrl(item(), props.share)} alt="" />
+                    </button>
+                    <span
+                      class={["size-1.5 rounded-full bg-white", { invisible: shownId() !== item().id }]}
+                      aria-hidden="true"
+                    />
+                  </div>
                 )}
               </For>
             </div>
@@ -865,6 +1039,16 @@ export default function Viewer(props: ViewerProps) {
           onClose={() => setDeleting(false)}
         >
           {deletePrompt(1)}
+        </ConfirmDialog>
+        <ConfirmDialog
+          open={keeping()}
+          title="Keep this, delete others"
+          confirm="Delete others"
+          danger
+          onConfirm={keepThis}
+          onClose={() => setKeeping(false)}
+        >
+          All other assets in the stack will be deleted except for this asset. Are you sure you want to continue?
         </ConfirmDialog>
         <LinkDialog
           open={linking()}

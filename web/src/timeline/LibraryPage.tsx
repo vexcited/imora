@@ -1,13 +1,15 @@
 import { Title } from "@solidjs/meta";
 import { useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import IconDownload from "~icons/tabler/download";
 import IconAlbum from "~icons/tabler/library-photo";
 import IconLink from "~icons/tabler/link";
 import IconLock from "~icons/tabler/lock";
 import IconLockOpen from "~icons/tabler/lock-open";
 import IconRestore from "~icons/tabler/restore";
+import IconStack from "~icons/tabler/stack-2";
+import IconUnstack from "~icons/tabler/stack-pop";
 import IconTrash from "~icons/tabler/trash";
 import IconTrashX from "~icons/tabler/trash-x";
 
@@ -25,7 +27,7 @@ import type { TimelineOptions } from "./api";
 import { createSelection } from "./selection";
 import Timeline from "./Timeline";
 import { createViewerRoute } from "../viewer/route";
-import { assets } from "../viewer/api";
+import { assets, stacks } from "../viewer/api";
 import Viewer, { type Change } from "../viewer/Viewer";
 
 type LibraryPageProps = {
@@ -43,6 +45,8 @@ type LibraryPageProps = {
    * albums. `trash`: photos are restored or deleted for good.
    */
   mode?: "locked" | "trash";
+  /** offers stack and un-stack, like gallery's photos and recently added pages. */
+  stacking?: boolean;
 };
 
 /** the owner's timeline with selection actions and the viewer, photos and recently added. */
@@ -124,6 +128,56 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
   };
 
+  // gallery's stack action: the first selected photo becomes the primary, stacks it joins are merged.
+  const stack = async () => {
+    const selected = picked.assets();
+    if (selected.length < 2) return;
+    try {
+      const created = await stacks.create(selected.map((asset) => asset.id));
+      picked.clear();
+      viewer.refresh();
+      toast(`Stacked ${plural(created.assets.length)}`, 5000, {
+        label: "View stack",
+        run: () => viewer.open({ id: created.primaryAssetId }),
+      });
+    } catch (error) {
+      flash(`Failed to stack assets: ${(error as Error).message}`);
+    }
+  };
+
+  const unstackable = () => {
+    const selected = picked.assets();
+    return selected.length === 1 && selected[0].stackId ? selected[0].stackId : undefined;
+  };
+
+  const unstack = async () => {
+    const id = unstackable();
+    if (!id) return;
+    try {
+      const found = await stacks.get(id);
+      await stacks.remove([id]);
+      picked.clear();
+      viewer.refresh();
+      toast(`Un-stacked ${plural(found.assets.length)}`);
+    } catch (error) {
+      flash(`Failed to un-stack assets: ${(error as Error).message}`);
+    }
+  };
+
+  // `s` stacks the selection, like gallery's timeline shortcut.
+  onSettled(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "s" || event.ctrlKey || event.metaKey || event.altKey || !props.stacking) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable], dialog[open]") || params.assetId) return;
+      if (picked.count() < 2) return;
+      event.preventDefault();
+      void stack();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   const createWith = async (name: string) => {
     setPicking(false);
     const album = await albums.create(name, picked.ids());
@@ -163,6 +217,18 @@ export default function LibraryPage(props: LibraryPageProps) {
                       <IconDownload class="size-4.5" />
                       <span class="hidden sm:inline">Download</span>
                     </button>
+                    <Show when={props.stacking && picked.count() >= 2}>
+                      <button class="btn-quiet" onClick={stack} title="Stack (s)">
+                        <IconStack class="size-4.5" />
+                        <span class="hidden sm:inline">Stack</span>
+                      </button>
+                    </Show>
+                    <Show when={props.stacking && unstackable()}>
+                      <button class="btn-quiet" onClick={unstack}>
+                        <IconUnstack class="size-4.5" />
+                        <span class="hidden sm:inline">Un-stack</span>
+                      </button>
+                    </Show>
                     <button class="btn-quiet" onClick={() => setMoving({ ids: picked.ids(), unlock: false })}>
                       <IconLock class="size-4.5" />
                       <span class="hidden sm:inline">Lock</span>
