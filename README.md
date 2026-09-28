@@ -125,8 +125,8 @@ a running instance.
 
 - mobile sync: `/sync/stream` and `/sync/ack` with every stream of gallery's `SYNC_TYPES_ORDER` (users,
   partners and their photos with backfills, assets, exif, stacks, albums with their users and photos,
-  people, faces, metadata, edits, ocr, memories), acks, resets and the 30 day full sync. The shared space
-  and library streams carry the deletions left behind and refuse once a space or library exists.
+  people, faces, metadata, edits, ocr, memories, and the fork's shared space and library streams), acks,
+  resets and the 30 day full sync.
 
 - onboarding: `/users/me/onboarding`, `/system-metadata` and `/system-config/storage-template-options`.
   The web app has the welcome page of a new server, admin registration, the forced password change,
@@ -193,11 +193,12 @@ a running instance.
   deleted with force, and tells clients with `on_user_delete`. The integrity checks (`server/src/integrity.rs`)
   report untracked, missing and changed files on their configured cron schedules, and the admin maintenance page
   shows and resolves the reports.
-  External libraries and backups are not ported. `IMORA_JOBS` picks
-  how much runs: `off` (the default) queues nothing, `queue` adds jobs for whoever works the queues,
-  `on` also starts imora's workers. The queues are gallery's own (`immich_bull` in gallery's redis), so
-  imora can take over gallery's pending work or share it with gallery's workers. The admin queue endpoints work
-  whenever redis is configured. Production runs them `on`, in place of gallery's workers.
+  External libraries and backups are not ported. Like gallery, imora needs its redis (`REDIS_*`, `redis:6379`
+  by default) and always queues the jobs gallery's api queues. Gallery's `IMMICH_WORKERS_INCLUDE` and
+  `IMMICH_WORKERS_EXCLUDE` pick which of its two workers the process runs: `api` serves http and websockets,
+  `microservices` works the queues, both by default. The queues are gallery's own (`immich_bull` in gallery's
+  redis), so imora can take over gallery's pending work or share it with gallery's workers. Production runs
+  both, in place of gallery's workers.
 
 ## API compatibility
 

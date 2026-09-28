@@ -62,30 +62,30 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 ## Server API
 
 260 of the 264 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
-status, body, key order, headers, cookies, validation messages and database writes. That is checked by 73 flows in
+status, body, key order, headers, cookies, validation messages and database writes. That is checked by 87 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
 
 ### Differences inside implemented routes
 
-- [~] With `IMORA_JOBS=off`, Imora only makes the write where Gallery queues a job after it. With jobs on, the asset
-  update, live photo unlink and forced delete paths queue the same jobs as Gallery (`SidecarWrite`,
-  `AssetGenerateThumbnails`, `AssetEmptyTrash`). The people routes still skip the jobs Gallery queues.
-- [~] With jobs off, album notifications are written by Imora itself after Gallery's five minute quiet period, kept
-  in memory, and no email is sent. With jobs on they go through Gallery's `NotifyAlbumInvite` and `NotifyAlbumUpdate`
-  jobs and emails, like Gallery. Emails match Gallery's html and text, except the text of custom templates, whose
-  html is stripped of tags rather than converted by html-to-text.
-- [~] Session device names come from Imora's own user agent parser, not ua-parser-js, so rare browsers may be named
-  differently.
+- [x] Like Gallery's api, Imora always queues the jobs Gallery queues after a write, the people routes included
+  (person thumbnails, file deletes, space person metadata backfills, suggestion scans, and a merge's follow ups
+  after its commit). Redis is required with Gallery's defaults, and Gallery's `IMMICH_WORKERS_INCLUDE` and
+  `IMMICH_WORKERS_EXCLUDE` choose whether the process serves http (`api`) and works the queues (`microservices`).
+- [x] Album notifications go through Gallery's `NotifyAlbumInvite` and `NotifyAlbumUpdate` jobs and emails. Emails
+  match Gallery's html and text, custom templates included: the text comes from a port of html-to-text 9.0.5 and
+  htmlparser2, and a template it throws on fails the job or the preview like it does in Gallery.
+- [x] Session device names come from a port of ua-parser-js 2.0.10's browser, device type and os rules, checked
+  against Gallery's own install on 7,980 user agents.
 - [x] Profile pictures, uploaded or imported from the OAuth provider, go through the same libvips pipeline as
   Gallery's and come out byte for byte the same.
 - [~] `/server/about` leaves out the versions of tools Imora does not run (Node.js, FFmpeg, ImageMagick, libvips,
   ExifTool).
 - [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
 - [x] The admin face cleanup routes, including the scan job, answer like Gallery; Nest's `ParseUUIDPipe` errors included.
-- [~] `/sync/stream`: the shared space and library streams only carry the deletions keyed on the user, since
-  Imora cannot create either, and they refuse once a space or library exists. A deprecated type asked for after
-  lines went out ends the stream with an error, where Gallery leaves the response hanging.
+- [x] `/sync/stream` sends every shared space and library stream like Gallery (deletes, upserts and backfills), for
+  whatever spaces and libraries the database holds. A deprecated type asked for after lines went out leaves the
+  response open like Gallery's, and compressed streams send their headers at once and bytes as the encoder emits them.
 - [x] A config save runs Gallery's worker listeners before answering: classification categories removed or made
   stricter lose their tags, a new clip model drops or resizes the embeddings, a new pet recognition model purges
   and reprocesses, and turning suggestions or the version check on queues their jobs. The same listeners run at
