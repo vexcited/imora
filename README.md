@@ -204,10 +204,11 @@ a running instance.
 
 `docs/comparison.md` lists every Gallery API operation and every user facing Gallery web feature, each marked as
 done, partial or missing in Imora. Features Imora will not implement (external libraries, database backups, shared spaces,
-workflows, Takeout and iCloud imports, licensing, folders, tags, partners and user groups) are kept apart under "Not
-planned" at its end.
+workflows, Takeout and iCloud imports, licensing, folders, tags, partners, user groups and the Android APK links) are
+kept apart under "Not planned" at its end.
 
-Imora answers exactly like Noodle Gallery 5.7.0 on the routes it implements: status codes,
+Imora answers exactly like Noodle Gallery 5.7.0 on the routes it implements, except that it reports its own
+version (0.0.0) and checks for releases at https://code.vexcited.com/imora/imora: status codes,
 bodies, validation errors (zod issues), json syntax errors (v8 messages), cookies, ETags,
 the helmet and correlation id headers, and the express 404 page. Tokens, API keys, PIN codes and
 passwords are stored the same way, so a session or key made by one server works on the other.

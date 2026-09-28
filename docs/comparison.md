@@ -14,17 +14,17 @@ Each one was checked against Imora's web and server code by reading it, so a few
 `[~]` and `[x]`. Sections end with an "Imora only" list for things Imora does that Gallery does not.
 
 Some of Gallery's features will not come to Imora: external libraries, database backups, shared spaces, workflows,
-Google Takeout and iCloud imports, licensing and payments, folders, tags, partners and user groups. Their
-107 API operations and 491 web items are listed under "Not planned" at the end and left out of the counts,
-so the web lists below hold the remaining 1,737 features.
+Google Takeout and iCloud imports, licensing and payments, folders, tags, partners, user groups and the Android APK
+links for Obtainium. Their 108 API operations and 496 web items are listed under "Not planned" at the end and left
+out of the counts, so the web lists below hold the remaining 1,733 features.
 
 ## Summary
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 260 | | 4 |
+| Server API operations | 262 | | 1 |
 | Route map | 16 | 13 | 6 |
-| App shell | 53 | 41 | 72 |
+| App shell | 53 | 41 | 69 |
 | Auth | 25 | 3 | 2 |
 | User settings | 14 | 23 | 23 |
 | Timeline and timeline pages | 64 | 62 | 97 |
@@ -37,9 +37,9 @@ so the web lists below hold the remaining 1,737 features.
 | Search | 9 | 21 | 14 |
 | Command palette | 5 | 25 | 71 |
 | Utilities | 32 | 7 | 6 |
-| Fork concepts | 4 | 14 | 18 |
+| Fork concepts | 4 | 14 | 17 |
 | Administration | 207 | 199 | 75 |
-| **Web total** | **561** | **577** | **599** |
+| **Web total** | **561** | **577** | **595** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -61,7 +61,7 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-260 of the 264 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
+262 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
 status, body, key order, headers, cookies, validation messages and database writes. That is checked by 87 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
@@ -90,6 +90,10 @@ Gallery's OpenAPI schemas.
   stricter lose their tags, a new clip model drops or resizes the embeddings, a new pet recognition model purges
   and reprocesses, and turning suggestions or the version check on queues their jobs. The same listeners run at
   startup, and Imora runs Gallery's hourly release check.
+- [~] Imora reports its own version, 0.0.0, where Gallery reports its release: `/server/version`, `/server/about`,
+  the socket's `on_server_version` and the version history it records at startup. The release check and the
+  release links read Imora's repository on code.vexcited.com, where no release is published yet. Clients that
+  compare the server version with Gallery's releases see an older server.
 
 ### Outside the OpenAPI spec
 
@@ -381,10 +385,9 @@ Gallery's OpenAPI schemas.
 - [x] `GET /search/suggestions/filters` getFilterSuggestions
 - [x] `GET /search/suggestions/tags` getTagSuggestions
 
-#### Server (9 of 12)
+#### Server (11 of 11)
 
 - [x] `GET /server/about` getAboutInfo
-- [ ] `GET /server/apk-links` getApkLinks
 - [x] `GET /server/config` getServerConfig, deprecated
 - [x] `GET /server/features` getServerFeatures, deprecated
 - [x] `GET /server/media-types` getSupportedMediaTypes
@@ -393,8 +396,8 @@ Gallery's OpenAPI schemas.
 - [x] `GET /server/statistics` getServerStatistics
 - [x] `GET /server/storage` getStorage
 - [x] `GET /server/version` getServerVersion
-- [ ] `GET /server/version-check` getVersionCheck
-- [ ] `GET /server/version-history` getVersionHistory
+- [x] `GET /server/version-check` getVersionCheck
+- [x] `GET /server/version-history` getVersionHistory
 
 #### Sessions (6 of 6)
 
@@ -743,9 +746,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Mobile app download modals
 - [ ] App download modal links to GitHub releases, Google Play (de.opennoodle.gallery) and the App Store [fork]
-- [ ] Obtainium configurator: pick an APK variant (arm64-v8a, armeabi-v7a, universal, x86_64), server URL and API key
-- [ ] The Obtainium "Create API key" button creates an "Obtainium" key with the `server.apkLinks` permission
-- [ ] Once all fields are filled, the modal shows an Obtainium deep-link badge
 
 ### Calendar heatmap
 - [~] GitHub-style calendar heatmap with locale-aware first day of week and weekday labels. Imora: on the admin user page, weeks start on sunday whatever the locale
@@ -2128,7 +2128,6 @@ Notes from the Gallery inventory, not scored:
 #### Cast, heatmap, Obtainium (checked, mostly upstream)
 - [ ] Google Cast button in the navigation bar, asset viewer and album pages, a "Cast" feature setting and a Cast setting in onboarding. This is upstream Immich
 - [ ] [fork?] Calendar heatmaps of uploads per day and photos taken per day in account usage statistics (large screens only), and an uploads heatmap on the admin user page. Imora: no calendar heatmap routes
-- [ ] Obtainium configurator in the Utilities menu and mobile app onboarding. It picks the architecture variant, the URL and an API key (with a "create API key" button) and builds the link. This is upstream Immich; only the strings are rebranded to Noodle Gallery
 
 ## 18. Administration
 
@@ -3604,3 +3603,19 @@ Upstream Immich has been adding its own workflows and plugins, so most generic w
 ### Web app > Albums > Invite users modal
 - [ ] [fork] User group chips (colored, with a count of eligible members) select or deselect every member of the group. A user stays selected while another active group still covers them.
 - [ ] [fork] User groups used by the invite modal are created, edited (name, color, members) and deleted in user settings.
+
+## Android APK links (Obtainium)
+
+### Server API > Operations > Server (0 of 1)
+
+- [ ] `GET /server/apk-links` getApkLinks
+
+### Web app > App shell > Mobile app download modals
+
+- [ ] Obtainium configurator: pick an APK variant (arm64-v8a, armeabi-v7a, universal, x86_64), server URL and API key
+- [ ] The Obtainium "Create API key" button creates an "Obtainium" key with the `server.apkLinks` permission
+- [ ] Once all fields are filled, the modal shows an Obtainium deep-link badge
+
+### Web app > Fork concepts > Other fork concepts found by tree search > Cast, heatmap, Obtainium (checked, mostly upstream)
+
+- [ ] Obtainium configurator in the Utilities menu and mobile app onboarding. It picks the architecture variant, the URL and an API key (with a "create API key" button) and builds the link. This is upstream Immich; only the strings are rebranded to Noodle Gallery
