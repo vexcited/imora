@@ -172,7 +172,9 @@ export const storageMigration = {
 export type SystemConfig = Record<string, any>;
 
 export const systemConfig = {
-  get: () => api<SystemConfig>("GET", "/system-config"),
-  defaults: () => api<SystemConfig>("GET", "/system-config/defaults"),
-  save: (config: SystemConfig) => api<SystemConfig>("PUT", "/system-config", config),
+  get: () => api<SystemConfig>("GET", "/admin/config"),
+  defaults: () => api<SystemConfig>("GET", "/admin/config/defaults"),
+  save: (config: SystemConfig) => api<SystemConfig>("PUT", "/admin/config", config),
+  /** clears every user's oauth link, before moving to another provider. */
+  unlinkAllOAuth: () => api<void>("POST", "/admin/auth/unlink-all"),
 };

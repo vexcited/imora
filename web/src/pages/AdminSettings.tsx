@@ -6,6 +6,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { ApiError } from "../api";
 import { type SystemConfig, systemConfig } from "../admin/api";
 import Alert from "../components/Alert";
+import ConfirmDialog from "../components/ConfirmDialog";
 import Dialog from "../components/Dialog";
 import { ADMIN_SETTINGS } from "../components/Sidebar";
 import Spinner from "../components/Spinner";
@@ -93,6 +94,42 @@ function Select(props: {
         <For each={props.options}>{([value, label]) => <option value={value}>{label}</option>}</For>
       </select>
     </label>
+  );
+}
+
+/** gallery's "Unlink all OAuth accounts", saved at once rather than with the section. */
+function UnlinkAllOAuth() {
+  const [asking, setAsking] = createSignal(false);
+  return (
+    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-black/6 py-3 dark:border-white/8">
+      <div class="min-w-0">
+        <p class="text-[15px]">Unlink all OAuth accounts</p>
+        <p class="text-[13px] muted">Remember to unlink all OAuth accounts before migrating to a new provider.</p>
+      </div>
+      <button class="btn-secondary" onClick={() => setAsking(true)}>
+        Unlink all
+      </button>
+      <ConfirmDialog
+        open={asking()}
+        title="Unlink all OAuth accounts"
+        confirm="Unlink all"
+        danger
+        onClose={() => setAsking(false)}
+        onConfirm={async () => {
+          try {
+            await systemConfig.unlinkAllOAuth();
+            toast("Unlinked all OAuth accounts");
+            setAsking(false);
+            revalidate(getMe.key);
+          } catch (error) {
+            toast((error as Error).message);
+          }
+        }}
+      >
+        Are you sure you want to unlink all OAuth accounts? This will reset the OAuth ID for each user and cannot be
+        undone.
+      </ConfirmDialog>
+    </div>
   );
 }
 
@@ -348,6 +385,7 @@ const SECTIONS: Section[] = [
             checked={c.oauth.allowInsecureRequests}
             onChange={(v) => set("oauth.allowInsecureRequests", v)}
           />
+          <UnlinkAllOAuth />
         </Group>
       </>
     ),
