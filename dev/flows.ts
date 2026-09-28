@@ -213,6 +213,12 @@ class Client {
     try {
       data = JSON.parse(text);
     } catch {}
+    // the sync stream is json lines, each parsed so its dates and ids normalize like any body.
+    if (/jsonlines/.test(response.headers.get("content-type") ?? "")) {
+      try {
+        data = text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      } catch {}
+    }
 
     const violation = checkResponse(method, path, response.status, text);
     if (violation) this.run.contract.add(`${this.server}: ${violation}`);
@@ -2471,6 +2477,83 @@ flow("memories write", async ({ login, ids, db }) => {
   await admin.delete(`/memories/nope`);
   await admin.get("/memories?order=asc");
   await db("memories after delete", memoryRows());
+});
+
+// the mobile sync stream: a first sync, acks, what changed since, partner backfills and resets.
+const ALL_SYNC_TYPES = [
+  "AuthUsersV1", "UsersV1", "PartnersV1", "AssetsV2", "StacksV1", "PartnerAssetsV2", "PartnerStacksV1", "AlbumAssetsV2",
+  "AlbumsV1", "AlbumsV2", "AlbumUsersV1", "AlbumToAssetsV1", "AssetExifsV1", "AlbumAssetExifsV1", "AssetOcrV1",
+  "PartnerAssetExifsV1", "PeopleV1", "AssetFacesV2", "UserMetadataV1", "AssetMetadataV1", "AssetEditsV1", "MemoriesV1",
+  "MemoryToAssetsV1",
+];
+const SPACE_SYNC_TYPES = [
+  "SharedSpacesV1", "SharedSpaceMembersV1", "SharedSpaceAssetsV1", "SharedSpaceAssetExifsV1", "SharedSpaceToAssetsV1",
+  "LibrariesV1", "LibraryAssetsV1", "LibraryAssetExifsV1", "SharedSpaceLibrariesV1", "SharedSpaceAlbumsV1",
+  "SharedSpaceAlbumLinksV1", "SharedSpaceAlbumFoldersV1", "SharedSpaceAlbumToAssetsV1", "SharedSpaceAlbumAssetsV1",
+  "SharedSpaceAlbumAssetExifsV1", "SharedSpaceAlbumHiddensV1",
+];
+// the last ack of each type in a stream, what the app sends back.
+const lastAcks = (lines: any[]) => {
+  const byType = new Map<string, string>();
+  for (const line of lines ?? []) byType.set(line.ack.split("|")[0], line.ack);
+  return [...byType.values()];
+};
+const checkpointRows = () =>
+  sql`select c.type, c.ack from session_sync_checkpoint c join session s on s.id = c."sessionId" join "user" u on u.id = s."userId"
+      where u.email = 'user@imora.local' order by c.type`;
+
+flow("sync stream", async ({ login, client, db, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const other = user.swap();
+  const { data: key } = await admin.post("/api-keys", { name: "sync", permissions: ["all"] });
+  await client().apiKey(key.secret).post("/sync/stream", { types: ["AssetsV2"] });
+  await client().apiKey(key.secret).get("/sync/ack");
+
+  // a deprecated type after one that already wrote lines leaves gallery's response hanging, so
+  // only a deprecated type that comes first is compared.
+  for (const body of [undefined, {}, { types: "AssetsV2" }, { types: ["Nope", 5], reset: "yes" }, { types: ["AssetsV1"] }, { types: [] }]) {
+    await user.post("/sync/stream", body);
+  }
+  const upstream = await user.post("/sync/stream", { types: ALL_SYNC_TYPES });
+  const fork = await other.post("/sync/stream", { types: [...ALL_SYNC_TYPES, ...SPACE_SYNC_TYPES] });
+
+  for (const body of [undefined, { acks: "x" }, { acks: [1] }, { acks: ["Nope|x"] }, { acks: [] }]) {
+    await user.post("/sync/ack", body);
+  }
+  await user.post("/sync/ack", { acks: lastAcks(fork.data) });
+  await other.get("/sync/ack");
+  await db("checkpoints after acks", checkpointRows());
+  await user.post("/sync/stream", { types: [...ALL_SYNC_TYPES, ...SPACE_SYNC_TYPES] });
+
+  // changes since the acks, and a partner whose photos backfill.
+  const [owner] = await sql`select id from "user" where email = 'user@imora.local'`;
+  const [adminUser] = await sql`select id from "user" where email = 'admin@imora.local'`;
+  const [asset] = await sql`select id from asset where "ownerId" = ${owner.id} and "deletedAt" is null order by id limit 1`;
+  await other.put(`/assets/${asset.id}`, { isFavorite: true, description: "synced" });
+  const { data: album } = await other.post("/albums", { albumName: "Sync", assetIds: [asset.id] });
+  await sql`insert into partner ("sharedById", "sharedWithId", "inTimeline") values (${adminUser.id}, ${owner.id}, true) on conflict do nothing`;
+  await sql`update person set name = 'Synced' where "ownerId" = ${owner.id} and "personGroupId" = (select "personGroupId" from person where "ownerId" = ${owner.id} order by "personGroupId" limit 1)`;
+  const changed = await user.post("/sync/stream", { types: [...ALL_SYNC_TYPES, ...SPACE_SYNC_TYPES] });
+  await other.post("/sync/ack", { acks: lastAcks(changed.data) });
+  await other.delete(`/albums/${album.id}`);
+  await user.post("/sync/stream", { types: ALL_SYNC_TYPES });
+
+  // resets: a delete of some acks, a reset ack, a pending reset, and a complete ack too old to trust.
+  await other.delete("/sync/ack", { types: ["AssetV2", "Nope"] });
+  await other.delete("/sync/ack", { types: ["AssetV2", "UserV1"] });
+  await db("checkpoints after a partial delete", checkpointRows());
+  await user.post("/sync/ack", { acks: ["AssetV2|x", "SyncResetV1", "Nope"] });
+  await db("checkpoints after a reset ack", checkpointRows());
+  await sql`update session set "isPendingSyncReset" = true where "userId" = ${owner.id}`;
+  await other.post("/sync/stream", { types: ["UsersV1"] });
+  await other.post("/sync/stream", { types: ["UsersV1"], reset: true });
+  await user.post("/sync/ack", { acks: ["SyncCompleteV1|01890000-0000-7000-8000-000000000000"] });
+  await other.post("/sync/stream", { types: ["UsersV1"] });
+  await user.delete("/sync/ack");
+  await db("checkpoints after deleting all", checkpointRows());
+  await sql`delete from partner where "sharedById" = ${adminUser.id} and "sharedWithId" = ${owner.id}`;
+  void ids;
 });
 
 // admin settings, accounts and preferences.
