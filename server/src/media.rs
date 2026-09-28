@@ -96,6 +96,11 @@ const TYPES: &[(&str, &str)] = &[
     (".xmp", "application/xml"),
 ];
 
+/// `getSupportedFileExtensions`: every image and video extension, sidecars left out.
+pub fn supported_extensions() -> impl Iterator<Item = &'static str> {
+    TYPES.iter().map(|(extension, _)| *extension).filter(|extension| *extension != ".xmp")
+}
+
 const WEB_SUPPORTED_IMAGES: &[&str] = &[".avif", ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".webp"];
 
 /// node `path.extname`, with gallery's special case for dotfiles.

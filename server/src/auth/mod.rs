@@ -201,6 +201,7 @@ pub mod perm {
       AdminUserUpdate => Some("adminUser.update"), admin = true;
       AdminUserDelete => Some("adminUser.delete"), admin = true;
       AdminSessionRead => Some("adminSession.read"), admin = true;
+      Maintenance => Some("maintenance"), admin = true;
       SystemConfigRead => Some("systemConfig.read"), admin = true;
       SystemConfigUpdate => Some("systemConfig.update"), admin = true;
       AdminConfigRead => Some("adminConfig.read"), admin = true;

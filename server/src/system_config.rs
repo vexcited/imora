@@ -2,7 +2,7 @@
 //! on top of the defaults before reading anything out of it.
 
 pub mod admin;
-mod cron;
+pub(crate) mod cron;
 pub mod zod;
 
 use std::sync::LazyLock;

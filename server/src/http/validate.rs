@@ -30,6 +30,12 @@ static UUID_V4: LazyLock<Regex> = LazyLock::new(|| {
 const UUID_V4_PATTERN: &str =
     r"/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$/";
 
+static UUID_V7: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$").unwrap()
+});
+const UUID_V7_PATTERN: &str =
+    r"/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$/";
+
 /// the type name zod reports for a value, `None` being `undefined`.
 fn type_name(value: Option<&Value>) -> &'static str {
     match value {
@@ -412,6 +418,23 @@ impl Validator<'_> {
             other => {
                 self.issues.push(invalid_type("string", path, other));
                 None
+            }
+        }
+    }
+
+    /// `z.uuidv7()`.
+    pub fn uuid_v7(&mut self, key: &str) -> Uuid {
+        let path = self.path(key);
+        match self.field(key) {
+            Some(Value::String(value)) if UUID_V7.is_match(value) => value.parse().unwrap_or_default(),
+            Some(Value::String(_)) => {
+                self.issues.push(invalid_format("uuid", UUID_V7_PATTERN, path, "Invalid UUID".into()));
+                Uuid::default()
+            }
+            other => {
+                let other = other.cloned();
+                self.issues.push(invalid_type("string", path, other.as_ref()));
+                Uuid::default()
             }
         }
     }
