@@ -9,6 +9,7 @@ export default function RecentlyAdded() {
       title="Recently added"
       base="/recently-added"
       stacking
+      locating
       byAdded
       options={(userId) => ({
         userId,

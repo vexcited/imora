@@ -15,7 +15,7 @@ import { LinkBadges } from "../sharing/LinkList";
 
 function cover(link: SharedLink) {
   const id = link.album?.albumThumbnailAssetId ?? link.assets[0]?.id;
-  return id ? `/api/assets/${id}/thumbnail?size=thumbnail` : undefined;
+  return id ? `/api/assets/${id}/thumbnail?size=thumbnail&edited=true` : undefined;
 }
 
 function LinkCard(props: { link: SharedLink; onEdit: () => void; onDelete: () => void }) {

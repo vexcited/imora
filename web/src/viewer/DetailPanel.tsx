@@ -1,7 +1,8 @@
 // the side panel with what is known about an asset, owners can edit the description and date.
 
+import { useNavigate } from "@solidjs/router";
 import { dynamic } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Loading, Show } from "solid-js";
 import IconAperture from "~icons/tabler/aperture";
 import IconCalendar from "~icons/tabler/calendar";
 import IconCamera from "~icons/tabler/camera";
@@ -15,10 +16,16 @@ import IconVideo from "~icons/tabler/video";
 import IconX from "~icons/tabler/x";
 
 import type { Album } from "../albums/api";
+import { readMapSettings } from "../map/api";
+import LocationPicker from "../map/LocationPicker";
+import { getFeatures } from "../queries";
 import Avatar from "../components/Avatar";
 import type { Asset } from "./api";
 import { personThumbnailUrl } from "./api";
 import { ageAt, formatBytes, formatDay, formatExposure, formatOffset, OFFSETS, formatTime, takenAt } from "./format";
+
+// maplibre is large, it loads with the first details panel that shows a place.
+const MapView = lazy(() => import("../map/MapView"));
 
 function Row(props: { icon: typeof IconCalendar; title: string; lines: (string | null | undefined)[] }) {
   const lines = () => props.lines.filter(Boolean) as string[];
@@ -52,13 +59,21 @@ export default function DetailPanel(props: {
   meId?: string;
   albums?: Album[];
   onClose: () => void;
-  onSave: (changes: { description?: string; dateTimeOriginal?: string }) => Promise<void>;
+  onSave: (changes: {
+    description?: string;
+    dateTimeOriginal?: string;
+    latitude?: number;
+    longitude?: number;
+  }) => Promise<void>;
 }) {
+  const navigate = useNavigate();
+  const features = createMemo(() => getFeatures());
   const exif = () => props.asset.exifInfo;
   const when = createMemo(() => takenAt(props.asset));
   const taken = () => when().wall;
   const [description, setDescription] = createSignal("");
   const [editingDate, setEditingDate] = createSignal(false);
+  const [picking, setPicking] = createSignal(false);
   const [date, setDate] = createSignal("");
   const [zone, setZone] = createSignal(0);
   const offsets = () => (OFFSETS.includes(when().offset) ? OFFSETS : [...OFFSETS, when().offset].sort((a, b) => a - b));
@@ -263,10 +278,19 @@ export default function DetailPanel(props: {
             <Row icon={IconAperture} title={exif()!.lensModel!} lines={[]} />
           </Show>
 
+          <Show when={props.editable && !coordinates() && !place().length}>
+            <button
+              class="flex items-center gap-4 text-[15px] text-grape dark:text-wisteria"
+              onClick={() => setPicking(true)}
+            >
+              <IconMapPin class="size-5 shrink-0" />
+              Add a location
+            </button>
+          </Show>
           <Show when={place().length || coordinates()}>
             <div class="flex gap-4">
               <IconMapPin class="mt-0.5 size-5 shrink-0 muted" />
-              <div class="min-w-0">
+              <div class="min-w-0 flex-1">
                 <p class="text-[15px]">{place()[0] ?? "Location"}</p>
                 <Show when={place().length > 1}>
                   <p class="text-[13px] muted">{place().slice(1).join(", ")}</p>
@@ -284,6 +308,54 @@ export default function DetailPanel(props: {
                   )}
                 </Show>
               </div>
+              <Show when={props.editable}>
+                <button
+                  class="muted transition hover:text-grape"
+                  aria-label="Change location"
+                  onClick={() => setPicking(true)}
+                >
+                  <IconPencil class="size-4.5" />
+                </button>
+              </Show>
+            </div>
+          </Show>
+          <Show when={props.editable}>
+            <LocationPicker
+              open={picking()}
+              point={coordinates() ?? undefined}
+              onClose={() => setPicking(false)}
+              onPick={async ({ lat, lon }) => {
+                setPicking(false);
+                await props.onSave({ latitude: lat, longitude: lon });
+              }}
+            />
+          </Show>
+
+          <Show when={coordinates() && features()?.map}>
+            <div class="h-90 overflow-hidden rounded-2xl">
+              <Loading fallback={<div class="size-full bg-black/5 dark:bg-white/5" />}>
+                <MapView
+                  markers={[
+                    {
+                      id: props.asset.id,
+                      lat: coordinates()!.lat,
+                      lon: coordinates()!.lon,
+                      city: exif()?.city ?? null,
+                      state: exif()?.state ?? null,
+                      country: exif()?.country ?? null,
+                    },
+                  ]}
+                  center={coordinates()!}
+                  zoom={12.5}
+                  simplified
+                  pin
+                  dark={readMapSettings().allowDarkMode && matchMedia("(prefers-color-scheme: dark)").matches}
+                  onOpenInMap={() => {
+                    const { lat, lon } = coordinates()!;
+                    navigate(`/map#12.5/${lat}/${lon}`);
+                  }}
+                />
+              </Loading>
             </div>
           </Show>
 
@@ -334,7 +406,7 @@ export default function DetailPanel(props: {
                     >
                       <img
                         class="size-10 shrink-0 rounded-lg object-cover"
-                        src={`/api/assets/${album().albumThumbnailAssetId}/thumbnail`}
+                        src={`/api/assets/${album().albumThumbnailAssetId}/thumbnail?edited=true`}
                         alt=""
                         loading="lazy"
                       />

@@ -33,6 +33,8 @@ export type ServerConfig = {
   isInitialized: boolean;
   externalDomain: string;
   trashDays: number;
+  mapDarkStyleUrl: string;
+  mapLightStyleUrl: string;
 };
 
 export type ServerFeatures = {
@@ -46,6 +48,9 @@ export type ServerFeatures = {
   ocr: boolean;
   trash: boolean;
   email: boolean;
+  map: boolean;
+  reverseGeocoding: boolean;
+  realtimeTranscoding?: boolean;
 };
 
 export type User = {

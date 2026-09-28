@@ -73,6 +73,9 @@ export function Thumbnail(props: {
   selection?: Selection;
   share?: Record<string, string>;
   onOpen?: (asset: TimelineAsset) => void;
+  /** replaces the click, the geolocation utility picks points and selects with it. */
+  onClick?: (asset: TimelineAsset) => void;
+  overlay?: (asset: TimelineAsset) => JSX.Element;
 }) {
   const [loaded, setLoaded] = createSignal(false);
   // a fresh upload is listed before its thumbnail exists, so a missing one is asked for again.
@@ -99,7 +102,8 @@ export function Thumbnail(props: {
       }}
       data-asset={asset().id}
       onClick={() => {
-        if (props.selection?.active()) props.selection.toggle(asset());
+        if (props.onClick) props.onClick(asset());
+        else if (props.selection?.active()) props.selection.toggle(asset());
         else props.onOpen?.(asset());
       }}
     >
@@ -139,6 +143,7 @@ export function Thumbnail(props: {
       <Show when={asset().isFavorite}>
         <IconHeart class="absolute bottom-1.5 left-1.5 size-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
       </Show>
+      {props.overlay?.(asset())}
       <Show when={props.selection}>
         {(selection) => (
           <button
@@ -194,6 +199,9 @@ type TimelineProps = {
   empty?: JSX.Element;
   selection?: Selection;
   onOpen?: (asset: TimelineAsset) => void;
+  onTileClick?: (asset: TimelineAsset) => void;
+  /** drawn over each tile, the geolocation utility's location badges. */
+  tileOverlay?: (asset: TimelineAsset) => JSX.Element;
   controller?: (controller: TimelineController) => void;
 };
 
@@ -631,6 +639,8 @@ export default function Timeline(props: TimelineProps) {
                     selection={props.selection}
                     share={shareParams(props.options)}
                     onOpen={props.onOpen}
+                    onClick={props.onTileClick}
+                    overlay={props.tileOverlay}
                   />
                 )}
               </For>

@@ -63,7 +63,7 @@ export type SuggestionType = "country" | "state" | "city" | "camera-make" | "cam
 const isSmart = (terms: SearchTerms) => !!terms.query || !!terms.queryAssetId;
 
 /** the query string of a GET suggestion endpoint. */
-function params(values: Record<string, string | number | boolean | string[] | undefined>) {
+export function params(values: Record<string, string | number | boolean | string[] | undefined>) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) {
     if (value === undefined) continue;

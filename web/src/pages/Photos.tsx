@@ -10,6 +10,7 @@ export default function Photos() {
       title="Photos"
       base="/photos"
       stacking
+      locating
       options={(userId) => ({
         userId,
         visibility: "timeline",

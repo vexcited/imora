@@ -9,6 +9,7 @@ import IconLock from "~icons/tabler/lock";
 import IconLockOpen from "~icons/tabler/lock-open";
 import IconRestore from "~icons/tabler/restore";
 import IconStack from "~icons/tabler/stack-2";
+import IconLocation from "~icons/tabler/map-pin";
 import IconUnstack from "~icons/tabler/stack-pop";
 import IconTrash from "~icons/tabler/trash";
 import IconTrashX from "~icons/tabler/trash-x";
@@ -21,6 +22,8 @@ import { toast } from "../components/Toast";
 import { downloadArchive, formatBytes, sharedLinks } from "../sharing/api";
 import LinkDialog from "../sharing/LinkDialog";
 import MoveDialog, { type Move } from "../locked/MoveDialog";
+import LocationPicker, { type Point } from "../map/LocationPicker";
+import { api } from "../api";
 import { getFeatures, getMe } from "../queries";
 import { assetCount as plural, deletePrompt } from "../trash";
 import type { TimelineOptions } from "./api";
@@ -47,6 +50,8 @@ type LibraryPageProps = {
   mode?: "locked" | "trash";
   /** offers stack and un-stack, like gallery's photos and recently added pages. */
   stacking?: boolean;
+  /** offers change location, gallery's pages that edit metadata. */
+  locating?: boolean;
 };
 
 /** the owner's timeline with selection actions and the viewer, photos and recently added. */
@@ -178,6 +183,25 @@ export default function LibraryPage(props: LibraryPageProps) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const [locating, setLocating] = createSignal(false);
+  // `ChangeLocationAction`: only the owner's photos change, others are left with a warning.
+  const locate = async ({ lat, lon }: Point) => {
+    setLocating(false);
+    const me = user()?.id;
+    const selected = picked.assets();
+    const owned = selected.filter((asset) => !asset.ownerId || asset.ownerId === me).map((asset) => asset.id);
+    if (owned.length < selected.length)
+      flash(`Can't change the metadata of ${plural(selected.length - owned.length)} you don't own`);
+    try {
+      await api<void>("PUT", "/assets", { ids: owned, latitude: lat, longitude: lon });
+      flash("Location updated");
+      picked.clear();
+      viewer.refresh();
+    } catch (error) {
+      flash(`Unable to update the location: ${(error as Error).message}`);
+    }
+  };
+
   const createWith = async (name: string) => {
     setPicking(false);
     const album = await albums.create(name, picked.ids());
@@ -223,6 +247,12 @@ export default function LibraryPage(props: LibraryPageProps) {
                         <span class="hidden sm:inline">Stack</span>
                       </button>
                     </Show>
+                    <Show when={props.locating}>
+                      <button class="btn-quiet" onClick={() => setLocating(true)}>
+                        <IconLocation class="size-4.5" />
+                        <span class="hidden sm:inline">Location</span>
+                      </button>
+                    </Show>
                     <Show when={props.stacking && unstackable()}>
                       <button class="btn-quiet" onClick={unstack}>
                         <IconUnstack class="size-4.5" />
@@ -249,6 +279,10 @@ export default function LibraryPage(props: LibraryPageProps) {
                     <IconDownload class="size-4.5" />
                     <span class="hidden sm:inline">Download</span>
                   </button>
+                  <button class="btn-quiet" onClick={() => setLocating(true)}>
+                    <IconLocation class="size-4.5" />
+                    <span class="hidden sm:inline">Location</span>
+                  </button>
                   <button class="btn-danger" onClick={() => setDeleting(picked.ids())}>
                     <IconTrashX class="size-4.5" />
                     <span class="hidden sm:inline">Delete</span>
@@ -267,6 +301,11 @@ export default function LibraryPage(props: LibraryPageProps) {
               </Switch>
             </SelectionBar>
             <MoveDialog move={moving()} onClose={() => setMoving(undefined)} onMoved={(move) => gone(move.ids)} />
+            <LocationPicker
+              open={locating()}
+              onClose={() => setLocating(false)}
+              onPick={(point) => void locate(point)}
+            />
             <ConfirmDialog
               open={!!deleting()}
               title="Permanently delete"

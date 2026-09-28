@@ -78,7 +78,9 @@ export const activities = {
 export const listUsers = () => api<UserSummary[]>("GET", "/users");
 
 export const coverUrl = (album: Album) =>
-  album.albumThumbnailAssetId ? `/api/assets/${album.albumThumbnailAssetId}/thumbnail?size=preview` : undefined;
+  album.albumThumbnailAssetId
+    ? `/api/assets/${album.albumThumbnailAssetId}/thumbnail?size=preview&edited=true`
+    : undefined;
 
 const dayFormat = new Intl.DateTimeFormat(undefined, {
   month: "short",

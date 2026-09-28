@@ -6,6 +6,7 @@ export default function Favorites() {
     <LibraryPage
       title="Favorites"
       base="/favorites"
+      locating
       options={() => ({ isFavorite: true, withStacked: true })}
       heading={(total) => (
         <div class="px-3 pb-2 pt-6 sm:px-7">

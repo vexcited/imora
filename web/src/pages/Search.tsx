@@ -16,6 +16,7 @@ import { people } from "../people/api";
 import { getMe } from "../queries";
 import { type Filters, search, type SearchTerms, toTile } from "../search/api";
 import FilterPanel from "../search/FilterPanel";
+import { resolveNames } from "../search/names";
 import ResultsGrid, { type ResultsController } from "../search/ResultsGrid";
 import { chips, readTerms, rememberSearch, searchUrl, textOf } from "../search/terms";
 import { downloadArchive, formatBytes, sharedLinks } from "../sharing/api";
@@ -28,27 +29,6 @@ import Viewer from "../viewer/Viewer";
 const language = () => navigator.language.split("-")[0] || undefined;
 
 /** the names behind the ids chips show, people, tags and albums. */
-async function resolveNames(terms: SearchTerms) {
-  const names: Record<string, string> = {};
-  await Promise.all([
-    ...(terms.personIds ?? []).map(async (token) => {
-      const person = await people.get(token.split(":").pop()!).catch(() => undefined);
-      if (person) names[token] = person.name || "Unnamed person";
-    }),
-    terms.tagIds?.length
-      ? search.tags().then(
-          (tags) => tags.forEach((tag) => (names[tag.id] = tag.value)),
-          () => undefined,
-        )
-      : undefined,
-    ...(terms.albumIds ?? []).map(async (id) => {
-      const album = await albums.get(id).catch(() => undefined);
-      if (album) names[id] = album.albumName || "Untitled album";
-    }),
-  ]);
-  return names;
-}
-
 export default function Search() {
   const navigate = useNavigate();
   const params = useParams<{ assetId?: string }>();

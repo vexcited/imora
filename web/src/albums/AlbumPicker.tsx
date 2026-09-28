@@ -82,7 +82,7 @@ export default function AlbumPicker(props: {
               >
                 <img
                   class="size-10 shrink-0 rounded-xl object-cover"
-                  src={`/api/assets/${album.albumThumbnailAssetId}/thumbnail?size=thumbnail`}
+                  src={`/api/assets/${album.albumThumbnailAssetId}/thumbnail?size=thumbnail&edited=true`}
                   alt=""
                 />
               </Show>

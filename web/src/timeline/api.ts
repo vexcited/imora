@@ -19,6 +19,10 @@ export type TimelineAsset = {
   stackId: string | null;
   livePhotoVideoId: string | null;
   city: string | null;
+  ownerId?: string;
+  /** with `withCoordinates`. */
+  latitude?: number | null;
+  longitude?: number | null;
 };
 
 type BucketPayload = {
@@ -34,6 +38,9 @@ type BucketPayload = {
   stack?: ([string, string] | null)[];
   livePhotoVideoId: (string | null)[];
   city?: (string | null)[];
+  ownerId?: string[];
+  latitude?: (number | null)[];
+  longitude?: (number | null)[];
 };
 
 // postgres timestamps carry no zone and up to six fractional digits, safari only parses three.
@@ -67,6 +74,9 @@ export async function getBucket(options: TimelineOptions, timeBucket: string): P
     stackId: payload.stack?.[i]?.[0] ?? null,
     livePhotoVideoId: payload.livePhotoVideoId[i],
     city: payload.city?.[i] ?? null,
+    ownerId: payload.ownerId?.[i],
+    latitude: payload.latitude?.[i],
+    longitude: payload.longitude?.[i],
   }));
 }
 
@@ -76,7 +86,7 @@ export function thumbnailUrl(
   share?: Record<string, string>,
   size = "thumbnail",
 ) {
-  const params = new URLSearchParams({ size, ...share });
+  const params = new URLSearchParams({ size, edited: "true", ...share });
   if (asset.thumbhash) params.set("c", asset.thumbhash);
   return `/api/assets/${asset.id}/thumbnail?${params}`;
 }
