@@ -23,8 +23,8 @@ out of the counts, so the web lists below hold the remaining 1,733 features.
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
 | Server API operations | 262 | | 1 |
-| Route map | 16 | 13 | 6 |
-| App shell | 53 | 41 | 69 |
+| Route map | 32 | 2 | 1 |
+| App shell | 64 | 38 | 61 |
 | Auth | 25 | 3 | 2 |
 | User settings | 14 | 23 | 23 |
 | Timeline and timeline pages | 64 | 62 | 97 |
@@ -38,8 +38,8 @@ out of the counts, so the web lists below hold the remaining 1,733 features.
 | Command palette | 5 | 25 | 71 |
 | Utilities | 32 | 7 | 6 |
 | Fork concepts | 4 | 14 | 17 |
-| Administration | 207 | 199 | 75 |
-| **Web total** | **561** | **577** | **595** |
+| Administration | 209 | 199 | 73 |
+| **Web total** | **590** | **563** | **580** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -79,8 +79,8 @@ Gallery's OpenAPI schemas.
   against Gallery's own install on 7,980 user agents.
 - [x] Profile pictures, uploaded or imported from the OAuth provider, go through the same libvips pipeline as
   Gallery's and come out byte for byte the same.
-- [~] `/server/about` leaves out the versions of tools Imora does not run (Node.js, FFmpeg, ImageMagick, libvips,
-  ExifTool).
+- [x] `/server/about` reports the versions of the tools Imora runs, read like Gallery reads them: ExifTool, FFmpeg
+  and libvips. Node.js and ImageMagick are left out, Imora runs neither.
 - [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
 - [x] The admin face cleanup routes, including the scan job, answer like Gallery; Nest's `ParseUUIDPipe` errors included.
 - [x] `/sync/stream` sends every shared space and library stream like Gallery (deletes, upserts and backfills), for
@@ -514,41 +514,41 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] `/auth/login` with `?continue=` and `?autoLaunch=0|1`
 - [x] `/auth/register` admin registration, only on an uninitialized server
 - [x] `/auth/change-password` forced first-login password change
-- [ ] `/auth/logout` with `?continue=`. Imora: signing out is an action in the account menu, there is no route
+- [x] `/auth/logout` with `?continue=`. Imora: signs out and follows the server redirect, `?continue=` comes back after signing in again; the account menu and a revoked session go through it
 - [x] `/auth/onboarding` with `?step=`
 - [x] `/auth/pin-prompt` with `?continue=`
 - [~] `/maintenance` maintenance mode and restore flow screen. Imora: the maintenance screen, the database restore flow is not planned
-- [ ] `/link?target=home|unsubscribe|view_asset|activate_license` deep-link redirector
+- [x] `/link?target=home|unsubscribe|view_asset|activate_license` deep-link redirector. Imora: `activate_license` goes to /photos, licensing is not planned
 - [x] `/share/<key>` and `/s/<slug>` public shared link viewers, each with its own error page
-- [~] Global error page. Imora: only a "Nothing here" not found page for unknown paths
+- [x] Global error page. Imora: gallery's error page, for missing pages and for anything thrown while rendering
 
 ### User area
-- [~] `/photos[/<assetId>]` main timeline, with `?at=`, `?city=`, `?country=`, `?q=`, `?sort=` and filter params. Imora: `/photos` and `/photos/<assetId>` only, none of the query params
+- [x] `/photos[/<assetId>]` main timeline, with `?at=`, `?city=`, `?country=`, `?q=`, `?sort=` and filter params. Imora: the filter params narrow the timeline with removable chips, `?sort=asc` shows oldest first, `?at=` scrolls to the asset, and `?q=` opens the same smart search on the search page
 - [x] `/recently-added` [fork]
 - [x] `/explore`
-- [~] `/map` with `?spaceId=`, `?q=`, filter params and `#zoom/lat/lng` hash. Imora: filters as `?query=<json>` and the `#zoom/lat/lng` hash, no `?spaceId=` or `?q=`
+- [x] `/map` with `?spaceId=`, `?q=`, filter params and `#zoom/lat/lng` hash. Imora: gallery's filter params are read into its `?query=<json>`, `?q=` narrows the markers to the smart search when it has a distance cutoff and shows gallery's notice otherwise; `?spaceId=` belongs to shared spaces, not planned
 - [x] `/places`
-- [~] `/memories` with `?isSaved=`, and `/memories/<id>` viewer. Imora: no `?isSaved=` (the favorites filter lives in the browser); the viewer takes the current photo as `?assetId=`
-- [ ] `/memory` legacy redirect to /memories
-- [~] `/people`, `/people/manage`, `/people/<personId>` with `?previousRoute=` and `?action=merge`. Imora: `/people` and `/people/<id>`; managing hidden people is a mode on /people, merging happens in the person page
+- [x] `/memories` with `?isSaved=`, and `/memories/<id>` viewer. Imora: `?isSaved=true` is carried between the list and the viewer like gallery, the viewer takes the current photo as `?assetId=`
+- [x] `/memory` legacy redirect to /memories
+- [x] `/people`, `/people/manage`, `/people/<personId>` with `?previousRoute=` and `?action=merge`. Imora: `/people/manage` is the people page in its show and hide mode, `?previousRoute=` sets the back link and `?action=merge` opens the merge picker
 - [x] `/albums` and `/albums/<albumId>`
-- [ ] `/sharing`; `/sharing/sharedlinks` redirects to /shared-links
-- [~] `/shared-links` with `?filter=`, and `/shared-links/<id>/edit`. Imora: `/shared-links` without a filter param; links are edited in a dialog
+- [x] `/sharing`; `/sharing/sharedlinks` redirects to /shared-links. Imora: shared albums with their owner, "Shared links" and "New album"; partner cards are not planned
+- [x] `/shared-links` with `?filter=`, and `/shared-links/<id>/edit`. Imora: All, Albums and Individual shares tabs, the edit page opens the edit dialog over the list
 - [x] `/favorites`, `/archive`, `/trash`, `/locked`
 - [x] `/search` with `?query=<json>`
-- [~] `/utilities`, `/utilities/duplicates` with `?index=`, `/utilities/large-files`, `/utilities/geolocation`; `/utilities/geolocation/photos/<id>` redirects to the asset. Imora: all four pages, duplicates with `?index=`, no `/utilities/geolocation/photos/<id>` redirect
-- [~] `/user-settings` with `?isOpen=oauth|notifications|sharing|user-purchase-settings|...`. Imora: sections are paths, `/user-settings/<section>` for account, security, devices, api-keys and preferences
+- [x] `/utilities`, `/utilities/duplicates` with `?index=`, `/utilities/large-files`, `/utilities/geolocation`; `/utilities/geolocation/photos/<id>` redirects to the asset
+- [x] `/user-settings` with `?isOpen=oauth|notifications|sharing|user-purchase-settings|...`. Imora: sections are paths, `?isOpen=` opens the matching section; sharing and purchase settings are not planned and open the account section
 - [ ] `/buy` and `/install`
 
 ### Admin area
-- [ ] `/admin` redirects to system settings; `/admin/user-management` redirects to /admin/users; `/admin/jobs-status` redirects to /admin/queues
-- [~] `/admin/users`, `/admin/users/new`, `/admin/users/<id>`, `/admin/users/<id>/edit`. Imora: `/admin/users` and `/admin/users/<id>`, creating and editing are dialogs
-- [~] `/admin/queues` and `/admin/queues/<kebab-queue-name>`. Imora: `/admin/queues/<queueName>` with the camel case queue name
-- [~] `/admin/system-settings` with `?isOpen=`. Imora: `/admin/settings/<section>` with a subset of sections
+- [x] `/admin` redirects to system settings; `/admin/user-management` redirects to /admin/users; `/admin/jobs-status` redirects to /admin/queues
+- [x] `/admin/users`, `/admin/users/new`, `/admin/users/<id>`, `/admin/users/<id>/edit`. Imora: `/new` and `/edit` open the create and edit dialogs over the list and the user's page
+- [x] `/admin/queues` and `/admin/queues/<kebab-queue-name>`
+- [~] `/admin/system-settings` with `?isOpen=`. Imora: redirects to `/admin/settings/<section>`, sections imora does not have open the first one
 - [x] `/admin/server-status`
 - [x] `/admin/maintenance` and `/admin/maintenance/integrity-report/<type>`
 - [x] `/admin/storage-migration` [fork]
-- [~] `/admin/face-cleanup`, `/scan`, `/<personId>`, `/people`, `/people/<personId>`, `/resolutions`; `/declined` redirects to /resolutions [fork]. Imora: all but `/scan`, the scan lives on `/admin/face-cleanup` itself, and no `/declined` redirect
+- [x] `/admin/face-cleanup`, `/scan`, `/<personId>`, `/people`, `/people/<personId>`, `/resolutions`; `/declined` redirects to /resolutions [fork]. Imora: `/scan` shows the overview, which holds the scan
 
 ### Imora only
 - [x] Settings sections are addressable paths (`/user-settings/security`, `/admin/settings/memories` and so on) instead of accordion query params
@@ -557,7 +557,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Root layout and global behavior
 - [x] Page title is shown as `<page title> - Noodle Gallery`, with Open Graph description, title and image meta tags for shared pages. Imora titles read `<page> · Imora`; the server injects the same Open Graph tags on /share and /s pages
-- [~] PWA manifest link plus light and dark `theme-color` meta tags. Imora: theme-color tags only, no manifest
+- [x] PWA manifest link plus light and dark `theme-color` meta tags. Imora: gallery's manifest with the imora name and icons
 - [ ] A service worker is registered that installs with skipWaiting, claims clients and handles messages
 - [~] Toasts appear at the top, below the navbar. Imora: toasts appear at the bottom
 - [x] The websocket connects when the user is authenticated, when the server is restarting, or on the maintenance page, and disconnects otherwise
@@ -569,8 +569,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Media player (media-chrome) labels are translated into the UI language. Imora: native video controls, no i18n
 - [~] The command palette is enabled globally. Imora: a global search palette, no command palette
 - [~] Upload panel and download panel are mounted globally. Imora: the upload panel is in the signed in layout and on shared link pages; downloads go straight to the browser with a toast
-- [~] A top loading bar appears during route changes after a 100ms delay, so fast loads do not flicker. Imora: a full-screen spinner while a lazy page loads, no bar
-- [~] The grid page stays in the DOM but is hidden while the asset viewer is open, and the `?at=` param scrolls the grid to an asset. Imora: the viewer overlays the grid, which stays mounted; no `?at=`
+- [x] A top loading bar appears during route changes after a 100ms delay, so fast loads do not flicker
+- [x] The grid page stays in the DOM but is hidden while the asset viewer is open, and the `?at=` param scrolls the grid to an asset. Imora: the viewer covers the grid, which stays mounted; `?at=` works on the library timelines, not on album, person or search pages
 
 ### Global keyboard shortcuts
 - [ ] Ctrl+Shift+M copies a link to the current page on this instance. [fork] Upstream builds a my.immich.app link instead
@@ -613,13 +613,13 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Welcome, error and link routes
 - [x] The welcome page on an uninitialized server shows "Welcome to Noodle Gallery" with a "Getting Started" button that goes to admin registration. Imora: "Welcome to Imora"
 - [x] The root route redirects to /photos when logged in, to /login when initialized, or to maintenance mode
-- [ ] The error page shows the message, HTTP code and stack trace. Imora: only a not found page
-- [ ] The error page has a copy-error button that copies message, code and stack to the clipboard
-- [ ] Error page links: Get Help (Discord), Read Changelog (open-noodle/gallery releases) [fork], Check Logs (docs)
-- [~] The error page header logo links to /photos. Imora: the not found page has a "Back to photos" button
-- [ ] `/link?target=home` redirects to /photos
-- [ ] `/link?target=unsubscribe` opens user settings with the Notifications section expanded
-- [ ] `/link?target=view_asset&id=` opens that asset
+- [x] The error page shows the message, HTTP code and stack trace, for a missing page and for anything thrown while rendering
+- [x] The error page has a copy-error button that copies message, code and stack to the clipboard
+- [~] Error page links: Get Help (Discord), Read Changelog (open-noodle/gallery releases) [fork], Check Logs (docs). Imora: Get help opens its issues and Read changelog its releases, no logs link
+- [x] The error page header logo links to /photos
+- [x] `/link?target=home` redirects to /photos
+- [x] `/link?target=unsubscribe` opens user settings with the Notifications section expanded. Imora: the notifications section
+- [x] `/link?target=view_asset&id=` opens that asset
 
 ### Drag and drop upload
 - [x] Dragging files over the app shows a full-screen "Drop files to upload" overlay with a bouncing logo
@@ -630,7 +630,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Dragging elements inside the app does not trigger the overlay
 
 ### Top navigation bar
-- [ ] A "Skip to content" accessibility link
+- [x] A "Skip to content" accessibility link
 - [~] The hamburger main menu button toggles the sidebar overlay, or in rail mode toggles the rail overlay [fork], and is hidden in the expanded layout. Imora: opens the overlay below lg, no rail mode
 - [x] The logo links to /photos; it is the inline wordmark in the expanded layout and the icon only otherwise
 - [~] From xl width up, a full-width global search trigger field is embedded in the bar [fork]. Imora: a fixed width search button from sm up
@@ -661,7 +661,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] A pencil button on the avatar opens the avatar color picker. Imora: the color picker is on the account settings page
 - [x] "Account Settings" links to /user-settings
 - [~] "Administration" links to system settings, admin only, and is marked current on /admin pages. Imora: links to /admin/users, not marked current
-- [x] "Sign Out" goes to /auth/logout. Imora signs out in place and follows the server redirect
+- [x] "Sign Out" goes to /auth/logout
 - [ ] The "Support & Feedback" link opens the help modal
 - [ ] The panel traps focus
 
@@ -683,7 +683,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Memories entry, when memories are enabled and set to show in the sidebar
 - [x] People entry, when people is enabled and set to show in the sidebar
 - [x] Shared links entry, when shared links are enabled and set to show in the sidebar
-- [ ] Sharing entry
+- [x] Sharing entry
 - [~] "Library" group heading, drawn as a divider line in rail mode [fork]. Imora: the heading exists, no rail mode
 - [x] Favorites entry
 - [x] Albums entry with a collapsible recent albums subtree
@@ -2137,8 +2137,8 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 
 #### Admin shell, navigation and redirects
 - [~] Admin area requires an authenticated admin, and the system config is loaded for every admin page. Imora: the API refuses non admins, the web app has no route guard and loads the config only on the pages that need it
-- [ ] `/admin` redirects to System Settings. Imora: no /admin page, /admin/settings opens its first section
-- [ ] Legacy `/admin/jobs-status` redirects to Job Queues
+- [x] `/admin` redirects to System Settings
+- [x] Legacy `/admin/jobs-status` redirects to Job Queues
 - [ ] Legacy `/admin/user-management` redirects to Users
 - [x] Admin sidebar link: Users
 - [ ] Admin sidebar link: Job Queues. Imora: no queues, Imora runs no jobs
