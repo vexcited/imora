@@ -23,6 +23,7 @@ import IconShield from "~icons/tabler/shield-lock";
 import IconStack from "~icons/tabler/stack-2";
 import IconFaceId from "~icons/tabler/face-id";
 import IconTransfer from "~icons/tabler/transfer";
+import IconTool from "~icons/tabler/tool";
 import IconUserCog from "~icons/tabler/user-cog";
 import IconUsers from "~icons/tabler/users";
 import IconX from "~icons/tabler/x";
@@ -248,6 +249,7 @@ export default function Sidebar(props: { user: User; open: boolean; onClose: () 
     { href: "/admin/server-status", label: "Server stats", icon: IconChartBar },
     { href: "/admin/storage-migration", label: "Storage migration", icon: IconTransfer },
     { href: "/admin/face-cleanup", label: "Face cleanup", icon: IconFaceId },
+    { href: "/admin/maintenance", label: "Maintenance", icon: IconTool },
     { href: "/admin/settings", label: "System settings", icon: IconShield, children: () => ADMIN_SETTINGS },
   ];
 

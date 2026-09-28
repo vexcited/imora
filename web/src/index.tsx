@@ -2,6 +2,7 @@ import { render } from "@solidjs/web";
 import { Loading } from "solid-js";
 import "virtual:uno.css";
 
+import MaintenanceGuard from "./components/MaintenanceGuard";
 import Spinner from "./components/Spinner";
 import Toaster from "./components/Toast";
 import { Router } from "./router";
@@ -12,7 +13,13 @@ import { toggleTheme } from "./theme";
 render(
   () => (
     <>
-      <Router>{(props) => <Loading fallback={<Spinner fullscreen />}>{props.children}</Loading>}</Router>
+      <Router>
+        {(props) => (
+          <Loading fallback={<Spinner fullscreen />}>
+            <MaintenanceGuard>{props.children}</MaintenanceGuard>
+          </Loading>
+        )}
+      </Router>
       <Toaster />
     </>
   ),

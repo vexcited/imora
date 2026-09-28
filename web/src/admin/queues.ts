@@ -110,6 +110,13 @@ export const VISIBLE_QUEUES: [QueueName, QueueButtons][] = [
 /** the manual jobs imora can run, from gallery's create job list. */
 export const MANUAL_JOBS: [string, string][] = [
   ["person-cleanup", "Person cleanup"],
+  ["user-cleanup", "User cleanup"],
+  ["integrity-missing-files", "Check for missing files"],
+  ["integrity-untracked-files", "Check for untracked files"],
+  ["integrity-checksum-mismatch", "Check for checksum mismatches"],
+  ["integrity-missing-files-refresh", "Refresh missing file reports"],
+  ["integrity-untracked-files-refresh", "Refresh untracked file reports"],
+  ["integrity-checksum-mismatch-refresh", "Refresh checksum mismatch reports"],
   ["face-identity-backfill", "Face identity backfill"],
   ["face-suggestion-maintenance", "Face suggestion maintenance"],
   ["shared-space-person-metadata-backfill", "Space person metadata backfill"],

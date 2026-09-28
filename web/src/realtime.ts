@@ -38,6 +38,7 @@ export type Events = {
   on_server_version: (version: ServerVersion) => void;
   on_notification: (notification: unknown) => void;
   AppRestartV1: (event: RestartEvent) => void;
+  MaintenanceStatusV1: (status: import("./admin/api").MaintenanceStatus) => void;
   AssetEditReadyV2: (event: { asset: { id: string; thumbhash: string | null } }) => void;
 };
 

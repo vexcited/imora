@@ -9,6 +9,7 @@ export const Router = createRouter({
   routes: [
     { path: "/", component: Index },
     { path: "/auth/:page", component: lazy(() => import("./pages/Auth")) },
+    { path: "/maintenance", component: lazy(() => import("./pages/Maintenance")) },
     { path: ["/share/:key", "/share/:key/photos/:assetId"], component: lazy(() => import("./pages/Share")) },
     { path: ["/s/:slug", "/s/:slug/photos/:assetId"], component: lazy(() => import("./pages/Share")) },
     {
@@ -52,6 +53,10 @@ export const Router = createRouter({
         { path: "/admin/queues/:name", component: lazy(() => import("./pages/AdminQueue")) },
         { path: "/admin/server-status", component: lazy(() => import("./pages/AdminServerStats")) },
         { path: "/admin/storage-migration", component: lazy(() => import("./pages/AdminStorageMigration")) },
+        {
+          path: ["/admin/maintenance", "/admin/maintenance/integrity-report/:type"],
+          component: lazy(() => import("./pages/AdminMaintenanceRoutes")),
+        },
         { path: "/admin/face-cleanup", component: lazy(() => import("./pages/AdminFaceCleanup")) },
         { path: "/admin/face-cleanup/people", component: lazy(() => import("./pages/AdminFacePeople")) },
         { path: "/admin/face-cleanup/resolutions", component: lazy(() => import("./pages/AdminFaceResolutions")) },

@@ -178,3 +178,31 @@ export const systemConfig = {
   /** clears every user's oauth link, before moving to another provider. */
   unlinkAllOAuth: () => api<void>("POST", "/admin/auth/unlink-all"),
 };
+
+export type IntegrityType = "untracked_file" | "missing_file" | "checksum_mismatch";
+export type IntegrityItem = { id: string; type: IntegrityType; path: string };
+export type IntegrityPage = { items: IntegrityItem[]; nextCursor?: string };
+
+export const integrity = {
+  summary: () => api<Record<IntegrityType, number>>("GET", "/admin/integrity/summary"),
+  report: (type: IntegrityType, cursor?: string) =>
+    api<IntegrityPage>("GET", `/admin/integrity/report?${new URLSearchParams(cursor ? { type, cursor } : { type })}`),
+  remove: (id: string) => api<void>("DELETE", `/admin/integrity/report/${id}`),
+  fileUrl: (id: string) => `/api/admin/integrity/report/${id}/file`,
+  csvUrl: (type: IntegrityType) => `/api/admin/integrity/report/${type}/csv`,
+};
+
+export type MaintenanceAction = "start" | "end" | "select_database_restore" | "restore_database";
+export type MaintenanceStatus = {
+  active: boolean;
+  action: MaintenanceAction;
+  progress?: number;
+  task?: string;
+  error?: string;
+};
+
+export const maintenance = {
+  set: (action: MaintenanceAction) => api<void>("POST", "/admin/maintenance", { action }),
+  status: () => api<MaintenanceStatus>("GET", "/admin/maintenance/status"),
+  login: (token?: string) => api<{ username: string }>("POST", "/admin/maintenance/login", token ? { token } : {}),
+};

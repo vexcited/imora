@@ -36,6 +36,8 @@ export type ServerConfig = {
   trashDays: number;
   mapDarkStyleUrl: string;
   mapLightStyleUrl: string;
+  /** the only key the maintenance server answers with. */
+  maintenanceMode?: boolean;
 };
 
 export type ServerFeatures = {
