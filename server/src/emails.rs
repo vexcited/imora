@@ -1,9 +1,12 @@
 //! gallery's react email templates. `emails.json` holds each template rendered by gallery's own code
-//! with marker values (`dev/gallery-emails.mjs`), imora fills the markers the way react would.
+//! with marker values (`dev/gallery-emails.mjs`), imora fills the markers the way react would. the plain
+//! text comes from the filled html through html-to-text, like `render(component, { plainText: true })`.
 
 use std::{collections::HashMap, sync::LazyLock};
 
 use serde_json::Value;
+
+use crate::html_to_text::html_to_text;
 
 /// `IMORAMARK<name>END`, a value slot in a golden.
 fn marker(name: &str) -> String {
@@ -14,22 +17,14 @@ fn marker(name: &str) -> String {
 const PREVIEW_MAX: usize = 150;
 const WHITE_SPACE: &str = "\u{a0}\u{200c}\u{200b}\u{200d}\u{200e}\u{200f}\u{feff}";
 
-struct Golden {
-    html: String,
-    text: String,
-}
-
-static GOLDENS: LazyLock<HashMap<String, Golden>> = LazyLock::new(|| {
+static GOLDENS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let raw: HashMap<String, Value> = serde_json::from_str(include_str!("emails.json")).expect("emails.json");
     // the custom content's preview is rendered with the padding for the marker's own length, it becomes
     // one `preview` slot that pads for the real text.
     let custom = marker("custom");
     let padded = format!("{custom}<div>{}</div>", WHITE_SPACE.repeat(PREVIEW_MAX - custom.len()));
     raw.into_iter()
-        .map(|(key, value)| {
-            let html = value["html"].as_str().unwrap_or_default().replacen(&padded, &marker("preview"), 1);
-            (key, Golden { html, text: value["text"].as_str().unwrap_or_default().to_string() })
-        })
+        .map(|(key, value)| (key, value["html"].as_str().unwrap_or_default().replacen(&padded, &marker("preview"), 1)))
         .collect()
 });
 
@@ -67,6 +62,99 @@ fn preview(text: &str) -> String {
     out
 }
 
+/// `\s` in a javascript regular expression.
+fn is_js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// `stripImagePreloadLinks` from `@react-email/render`: `/<link\b[^>]*\/?>/gi` tags whose `rel` is `preload` and
+/// `as` is `image` go, custom content can hold them too.
+fn strip_image_preload_links(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut rest = 0;
+    let mut at = 0;
+    while let Some(found) = bytes[at..].windows(5).position(|w| w.eq_ignore_ascii_case(b"<link")) {
+        let start = at + found;
+        let after = start + 5;
+        let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let end =
+            bytes.get(after).filter(|b| !is_word(**b)).and_then(|_| html[after..].find('>')).map(|gt| after + gt + 1);
+        let Some(end) = end else {
+            at = start + 1;
+            continue;
+        };
+        out.push_str(&html[rest..start]);
+        let tag = &html[start..end];
+        if !is_image_preload_link(tag) {
+            out.push_str(tag);
+        }
+        rest = end;
+        at = end;
+    }
+    out.push_str(&html[rest..]);
+    out
+}
+
+/// `parseAttributes` with `/([a-z][a-z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/gi`, the last value of a
+/// name wins.
+fn is_image_preload_link(tag: &str) -> bool {
+    let bytes = tag.as_bytes();
+    let name_char = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    // `tag.replace(/^<[a-z][a-z0-9-]*/i, "")`.
+    let mut i = 2;
+    while i < bytes.len() && name_char(bytes[i]) {
+        i += 1;
+    }
+    let (mut rel, mut r#as) = (None, None);
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < bytes.len() && name_char(bytes[i]) {
+            i += 1;
+        }
+        let name = tag[name_start..i].to_ascii_lowercase();
+        let mut value = "";
+        let skip_spaces = |mut j: usize| {
+            while let Some(c) = tag[j..].chars().next().filter(|c| is_js_space(*c)) {
+                j += c.len_utf8();
+            }
+            j
+        };
+        let j = skip_spaces(i);
+        if bytes.get(j) == Some(&b'=') {
+            let j = skip_spaces(j + 1);
+            match bytes.get(j) {
+                Some(&quote @ (b'"' | b'\'')) => {
+                    if let Some(close) = tag[j + 1..].find(quote as char) {
+                        value = &tag[j + 1..j + 1 + close];
+                        i = j + close + 2;
+                    }
+                }
+                Some(_) => {
+                    let len = tag[j..]
+                        .find(|c: char| is_js_space(c) || matches!(c, '"' | '\'' | '>'))
+                        .unwrap_or(tag.len() - j);
+                    if len > 0 {
+                        value = &tag[j..j + len];
+                        i = j + len;
+                    }
+                }
+                None => {}
+            }
+        }
+        match name.as_str() {
+            "rel" => rel = Some(value),
+            "as" => r#as = Some(value),
+            _ => {}
+        }
+    }
+    rel == Some("preload") && r#as == Some("image")
+}
+
 /// `replaceTemplateTags`: `/{(.*?)}/g`, a tag with a missing or empty value stays as written.
 pub fn replace_template_tags(template: &str, variables: &[(&str, Option<&str>)]) -> String {
     let mut out = String::with_capacity(template.len());
@@ -97,32 +185,6 @@ pub fn replace_template_tags(template: &str, variables: &[(&str, Option<&str>)])
     }
     out.push_str(rest);
     out
-}
-
-/// html-to-text keeps the text of custom html, imora strips its tags.
-fn strip_tags(html: &str) -> String {
-    let mut out = String::new();
-    let mut inside = false;
-    for c in html.chars() {
-        match c {
-            '<' => inside = true,
-            '>' => inside = false,
-            c if !inside => out.push(c),
-            _ => {}
-        }
-    }
-    let decoded = out
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&amp;", "&");
-    // html-to-text collapses its `whitespaceCharacters` in inline text, non breaking spaces stay.
-    decoded
-        .split([' ', '\t', '\r', '\n', '\u{c}', '\u{200b}'])
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 pub enum Template {
@@ -170,7 +232,8 @@ pub struct Rendered {
 }
 
 /// `renderEmail`: `data` holds the props, an empty or missing value is falsy like in the component.
-pub fn render(template: &Template, data: &[(&str, Option<&str>)], custom: &str) -> Rendered {
+/// fails where html-to-text throws, which fails gallery's render too.
+pub fn render(template: &Template, data: &[(&str, Option<&str>)], custom: &str) -> anyhow::Result<Rendered> {
     let value = |key: &str| data.iter().find(|(name, _)| *name == key).and_then(|(_, value)| *value);
     let present = |key: &str| value(key).is_some_and(|v| !v.is_empty());
     // the test email has no custom content.
@@ -186,23 +249,21 @@ pub fn render(template: &Template, data: &[(&str, Option<&str>)], custom: &str) 
     if matches!(template, Template::AlbumInvite | Template::AlbumUpdate) && present("cid") {
         key.push_str(".cid");
     }
-    let golden = &GOLDENS[&key];
-
-    let (mut html, mut text) = (golden.html.clone(), golden.text.clone());
+    let mut html = GOLDENS[&key].clone();
     if !custom.is_empty() {
         let variables: Vec<(&str, Option<&str>)> =
             template.variables().iter().map(|name| (*name, value(name))).collect();
         let content = replace_template_tags(custom, &variables);
         html = html.replacen(&marker("preview"), &preview(&content), 1);
         html = html.replace(&marker("custom"), &content);
-        text = text.replace(&marker("custom"), &strip_tags(&content));
     }
     for (name, value) in data {
-        let value = value.unwrap_or_default();
-        html = html.replace(&marker(name), &escape(value));
-        text = text.replace(&marker(name), value);
+        html = html.replace(&marker(name), &escape(value.unwrap_or_default()));
     }
-    Rendered { html, text }
+    let html = strip_image_preload_links(&html);
+    // the doctype gallery swaps in is a declaration html-to-text skips, the text matches react's own markup.
+    let text = html_to_text(&html).map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    Ok(Rendered { html, text })
 }
 
 #[cfg(test)]
@@ -227,6 +288,38 @@ mod tests {
         assert_eq!(long, "x".repeat(150));
     }
 
+    /// `tests/emails_text.json` holds gallery's `renderEmail` output for custom templates and values, the text in full
+    /// and the html as a sha256.
+    #[test]
+    fn renders_like_gallery() {
+        use sha2::{Digest, Sha256};
+
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../tests/emails_text.json")).expect("fixture");
+        let mut failures = Vec::new();
+        for case in &cases {
+            let template = Template::from_name(case["template"].as_str().expect("template")).expect("known template");
+            let data: Vec<(&str, Option<&str>)> = case["data"]
+                .as_object()
+                .expect("data")
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let custom = case["custom"].as_str().expect("custom");
+            let rendered = render(&template, &data, custom);
+            let Some(text) = case["text"].as_str() else {
+                // gallery's render throws, so does imora's.
+                assert!(rendered.is_err(), "{custom:?}");
+                continue;
+            };
+            let rendered = rendered.expect("rendered");
+            let html_sha256: String = Sha256::digest(&rendered.html).iter().map(|b| format!("{b:02x}")).collect();
+            if rendered.text != text || html_sha256 != case["html_sha256"].as_str().expect("hash") {
+                failures.push(format!("{} {custom:?}\nwant: {text:?}\ngot:  {:?}", case["template"], rendered.text));
+            }
+        }
+        assert!(failures.is_empty(), "{} of {} differ\n\n{}", failures.len(), cases.len(), failures.join("\n\n"));
+    }
+
     #[test]
     fn fills_every_marker() {
         let rendered = render(
@@ -240,7 +333,8 @@ mod tests {
                 ("cid", None),
             ],
             "",
-        );
+        )
+        .expect("rendered");
         assert!(!rendered.html.contains("IMORAMARK") && !rendered.text.contains("IMORAMARK"));
         assert!(rendered.html.contains("Trip &amp; &lt;friends&gt;"));
         assert!(rendered.text.contains("Trip & <friends>"));

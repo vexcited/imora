@@ -24,6 +24,8 @@ for (const name of ["album-invite", "album-update"]) {
 }
 const out = {};
 for (const [key, [template, data, customTemplate]] of Object.entries(cases)) {
-  out[key] = await repository.renderEmail({ template, data, customTemplate });
+  // imora converts its own html to text, only the html is a golden.
+  const { html } = await repository.renderEmail({ template, data, customTemplate });
+  out[key] = { html };
 }
 console.log(JSON.stringify(out));
