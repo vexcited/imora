@@ -88,6 +88,22 @@ pub enum Target {
     All,
 }
 
+/// `HlsCommandOptions`.
+#[derive(Debug, Clone)]
+pub struct HlsOptions {
+    pub init_filename: String,
+    pub input_path: String,
+    pub packet_count: i64,
+    pub playlist_filename: String,
+    pub seek_seconds: f64,
+    pub segment_duration: f64,
+    pub segment_filename: String,
+    pub start_segment: i64,
+    pub target: Target,
+    pub time_base: f64,
+    pub total_duration: f64,
+}
+
 /// `TranscodeCommand`.
 #[derive(Debug, Clone)]
 pub struct Command {
@@ -147,6 +163,86 @@ impl Kind {
     }
 }
 
+/// `getOutputSize`: the even long side for `target` on the short side.
+pub fn output_size(video: &VideoStream, target: i64) -> (i64, i64) {
+    let (w, h) = (video.width as f64, video.height as f64);
+    let factor = w.max(h) / w.min(h);
+    let mut larger = (target as f64 * factor + 0.5).floor() as i64;
+    if larger % 2 != 0 {
+        larger -= 1;
+    }
+    if is_video_vertical(video) { (target, larger) } else { (larger, target) }
+}
+
+type Level = (f64, f64, &'static str);
+
+const H264_LEVELS: [Level; 11] = [
+    (1620.0, 40_500.0, "1e"),
+    (3600.0, 108_000.0, "1f"),
+    (5120.0, 216_000.0, "20"),
+    (8192.0, 245_760.0, "28"),
+    (8704.0, 522_240.0, "2a"),
+    (22_080.0, 589_824.0, "32"),
+    (36_864.0, 983_040.0, "33"),
+    (36_864.0, 2_073_600.0, "34"),
+    (139_264.0, 4_177_920.0, "3c"),
+    (139_264.0, 8_355_840.0, "3d"),
+    (139_264.0, 16_711_680.0, "3e"),
+];
+
+const HEVC_LEVELS: [Level; 10] = [
+    (552_960.0, 16_588_800.0, "L90"),
+    (983_040.0, 33_177_600.0, "L93"),
+    (2_228_224.0, 66_846_720.0, "L120"),
+    (2_228_224.0, 133_693_440.0, "L123"),
+    (8_912_896.0, 267_386_880.0, "L150"),
+    (8_912_896.0, 534_773_760.0, "L153"),
+    (8_912_896.0, 1_069_547_520.0, "L156"),
+    (35_651_584.0, 1_069_547_520.0, "L180"),
+    (35_651_584.0, 2_139_095_040.0, "L183"),
+    (35_651_584.0, 4_278_190_080.0, "L186"),
+];
+
+const AV1_LEVELS: [Level; 10] = [
+    (665_856.0, 19_975_168.0, "04M"),
+    (1_065_024.0, 31_950_336.0, "05M"),
+    (2_359_296.0, 70_778_880.0, "08M"),
+    (2_359_296.0, 141_557_760.0, "09M"),
+    (8_912_896.0, 267_386_880.0, "12M"),
+    (8_912_896.0, 534_773_760.0, "13M"),
+    (8_912_896.0, 1_069_547_520.0, "14M"),
+    (35_651_584.0, 1_069_547_520.0, "16M"),
+    (35_651_584.0, 2_139_095_040.0, "17M"),
+    (35_651_584.0, 4_278_190_080.0, "18M"),
+];
+
+fn pick_level(levels: &[Level], frame: f64, rate: f64) -> &'static str {
+    levels
+        .iter()
+        .find(|(max_frame, max_rate, _)| frame <= *max_frame && rate <= *max_rate)
+        .unwrap_or(&levels[levels.len() - 1])
+        .2
+}
+
+/// `getCodecString`: the rfc 6381 codec for an hls variant.
+pub fn codec_string(codec: &str, width: i64, height: i64, fps: f64) -> anyhow::Result<String> {
+    match codec {
+        "h264" => {
+            let macroblocks = (width as f64 / 16.0).ceil() * (height as f64 / 16.0).ceil();
+            Ok(format!("avc1.6400{}", pick_level(&H264_LEVELS, macroblocks, macroblocks * fps)))
+        }
+        "hevc" => {
+            let samples = (width * height) as f64;
+            Ok(format!("hvc1.1.6.{}.B0", pick_level(&HEVC_LEVELS, samples, samples * fps)))
+        }
+        "av1" => {
+            let samples = (width * height) as f64;
+            Ok(format!("av01.0.{}.08", pick_level(&AV1_LEVELS, samples, samples * fps)))
+        }
+        other => anyhow::bail!("Codec '{other}' does not support HLS codec strings"),
+    }
+}
+
 /// `VideoInterfaces`: the `/dev/dri` entries and whether mali opencl is usable.
 #[derive(Debug, Clone, Default)]
 pub struct VideoInterfaces {
@@ -171,18 +267,26 @@ impl VideoInterfaces {
     }
 }
 
+/// `VideoTuning`: gallery's hls transcodes ask for a fixed gop and low latency.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tune {
+    pub strict_gop: bool,
+    pub low_latency: bool,
+}
+
 pub struct Config {
     config: FfmpegConfig,
     kind: Kind,
     device: String,
     mali: bool,
+    tune: Tune,
 }
 
 impl Config {
     /// `ThumbnailConfig.create`.
     pub fn thumbnail(mut config: FfmpegConfig, target_resolution: i64) -> Self {
         config.target_resolution = target_resolution.to_string();
-        Self { config, kind: Kind::Thumbnail, device: String::new(), mali: false }
+        Self { config, kind: Kind::Thumbnail, device: String::new(), mali: false, tune: Tune::default() }
     }
 
     /// `BaseConfig.create` for software encoding.
@@ -194,7 +298,7 @@ impl Config {
             "av1" => Kind::Av1,
             other => anyhow::bail!("Codec '{other}' is unsupported"),
         };
-        Ok(Self { config, kind, device: String::new(), mali: false })
+        Ok(Self { config, kind, device: String::new(), mali: false, tune: Tune::default() })
     }
 
     /// `BaseConfig.create`: software when acceleration is off, else the accelerated encoder.
@@ -228,7 +332,14 @@ impl Config {
             (other, _) => anyhow::bail!("{} acceleration is unsupported", other.to_uppercase()),
         };
         let device = if kind.nvenc() { "0".to_string() } else { Self::device(&config, interfaces)? };
-        Ok(Self { config, kind, device, mali: interfaces.mali })
+        Ok(Self { config, kind, device, mali: interfaces.mali, tune: Tune::default() })
+    }
+
+    /// `BaseConfig.create` with a `VideoTuning`.
+    pub fn create_tuned(config: FfmpegConfig, interfaces: &VideoInterfaces, tune: Tune) -> anyhow::Result<Self> {
+        let mut created = Self::create(config, interfaces)?;
+        created.tune = tune;
+        Ok(created)
     }
 
     /// `BaseHWConfig.getDevice`.
@@ -282,6 +393,47 @@ impl Config {
             output_options,
             two_pass: self.eligible_for_two_pass(),
         }
+    }
+
+    /// `getHlsCommand`: ffmpeg writing fmp4 hls segments from `seek_seconds` on.
+    pub fn hls_command(&self, options: &HlsOptions, video: &VideoStream, audio_index: Option<i64>) -> Vec<String> {
+        let mut args = self.base_input_options(video, None);
+        if options.seek_seconds != 0.0 {
+            args.push("-ss".into());
+            args.push(crate::socket::packet::js_number_string(options.seek_seconds));
+        }
+        args.extend(["-nostdin", "-nostats", "-i"].map(String::from));
+        args.push(options.input_path.clone());
+        args.extend(self.base_output_options(options.target, video, audio_index));
+        args.extend(self.preset_options());
+        args.extend(self.bitrate_options());
+        args.extend(self.encoder_options());
+        args.extend(["-copyts", "-r"].map(String::from));
+        args.push(format!(
+            "{}/{}",
+            crate::socket::packet::js_number_string(options.packet_count as f64 * options.time_base),
+            crate::socket::packet::js_number_string(options.total_duration)
+        ));
+        args.extend(["-avoid_negative_ts", "disabled", "-f", "hls", "-hls_time"].map(String::from));
+        args.push(crate::socket::packet::js_number_string(options.segment_duration));
+        args.extend(["-hls_list_size", "0", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename"].map(String::from));
+        args.push(options.init_filename.clone());
+        args.extend(
+            ["-hls_segment_options", "movflags=+frag_discont", "-hls_flags", "temp_file", "-hls_segment_filename"]
+                .map(String::from),
+        );
+        args.push(options.segment_filename.clone());
+        args.push("-start_number".into());
+        args.push(options.start_segment.to_string());
+        if matches!(options.target, Target::All | Target::Video) {
+            let filters = self.filter_options(video);
+            if !filters.is_empty() {
+                args.push("-vf".into());
+                args.push(filters.join(","));
+            }
+        }
+        args.push(options.playlist_filename.clone());
+        args
     }
 
     fn base_input_options(&self, video: &VideoStream, format: Option<&VideoFormat>) -> Vec<String> {
@@ -423,6 +575,10 @@ impl Config {
         if self.gop_size() > 0 {
             options.push("-g".into());
             options.push(self.gop_size().to_string());
+            if self.tune.strict_gop {
+                options.push("-keyint_min".into());
+                options.push(self.gop_size().to_string());
+            }
         }
         let is_hvc = self.config.target_video_codec == "hevc"
             && (video_codec != "copy" || video.codec_name.as_deref() == Some("hevc"));
@@ -741,11 +897,21 @@ impl Config {
 
     fn encoder_options(&self) -> Vec<String> {
         let threads = self.output_thread_options();
+        let strict = self.tune.strict_gop;
+        let with = |mut out: Vec<String>, flag: &str, value: &str| {
+            if strict {
+                out.push(flag.into());
+                out.push(value.into());
+            }
+            out
+        };
         match self.kind {
-            Kind::Thumbnail | Kind::NvencHw | Kind::RkmppSw | Kind::RkmppHw => Vec::new(),
-            Kind::NvencSw | Kind::QsvSw | Kind::QsvHw | Kind::VaapiSw | Kind::VaapiHw => threads,
+            Kind::Thumbnail | Kind::RkmppSw | Kind::RkmppHw => Vec::new(),
+            Kind::NvencHw => with(Vec::new(), "-forced-idr", "1"),
+            Kind::NvencSw => with(threads, "-forced-idr", "1"),
+            Kind::QsvSw | Kind::QsvHw | Kind::VaapiSw | Kind::VaapiHw => with(threads, "-idr_interval", "0"),
             Kind::H264 => {
-                let mut out = threads;
+                let mut out = with(threads, "-sc_threshold:v", "0");
                 if self.config.threads == 1 {
                     out.push("-x264-params".into());
                     out.push("frame-threads=1:pools=none".into());
@@ -754,9 +920,16 @@ impl Config {
             }
             Kind::Hevc => {
                 let mut out = threads;
+                let mut params = Vec::new();
+                if strict {
+                    params.extend(["no-scenecut=1", "no-open-gop=1"]);
+                }
                 if self.config.threads == 1 {
+                    params.extend(["frame-threads=1", "pools=none"]);
+                }
+                if !params.is_empty() {
                     out.push("-x265-params".into());
-                    out.push("frame-threads=1:pools=none".into());
+                    out.push(params.join(":"));
                 }
                 out
             }
@@ -767,6 +940,9 @@ impl Config {
             }
             Kind::Av1 => {
                 let mut params = Vec::new();
+                if self.tune.low_latency {
+                    params.extend(["hierarchical-levels=3".to_string(), "lookahead=0".into(), "enable-tf=0".into()]);
+                }
                 if self.config.threads > 0 {
                     params.push(format!("lp={}", self.config.threads));
                 }
@@ -1068,6 +1244,71 @@ mod tests {
             "{} of {} differ, first:\n{}",
             failures.len(),
             cases.len(),
+            failures.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+        );
+    }
+
+    /// every case from `dev/hls-cases.mjs`: tuned hls commands, output sizes and codec strings.
+    #[test]
+    fn matches_gallery_hls() {
+        use std::io::Read;
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&include_bytes!("hls-cases.json.gz")[..]).read_to_string(&mut text).unwrap();
+        let cases: Vec<Value> = serde_json::from_str(&text).unwrap();
+        let mut failures = Vec::new();
+        for (i, case) in cases.iter().enumerate() {
+            let config: FfmpegConfig = serde_json::from_value(case["config"].clone()).unwrap();
+            let video: VideoStream = serde_json::from_value(case["video"].clone()).unwrap();
+            let interfaces = VideoInterfaces {
+                dri: serde_json::from_value(case["interfaces"]["dri"].clone()).unwrap(),
+                mali: false,
+            };
+            let tune = Tune {
+                strict_gop: case["tune"]["strictGop"].as_bool().unwrap(),
+                low_latency: case["tune"]["lowLatency"].as_bool().unwrap(),
+            };
+            let o = &case["options"];
+            let options = HlsOptions {
+                init_filename: o["initFilename"].as_str().unwrap().into(),
+                input_path: o["inputPath"].as_str().unwrap().into(),
+                packet_count: o["packetCount"].as_i64().unwrap(),
+                playlist_filename: o["playlistFilename"].as_str().unwrap().into(),
+                seek_seconds: o["seekSeconds"].as_f64().unwrap(),
+                segment_duration: o["segmentDuration"].as_f64().unwrap(),
+                segment_filename: o["segmentFilename"].as_str().unwrap().into(),
+                start_segment: o["startSegment"].as_i64().unwrap(),
+                target: if o["target"] == "ALL" { Target::All } else { Target::Video },
+                time_base: o["timeBase"].as_f64().unwrap(),
+                total_duration: o["totalDuration"].as_f64().unwrap(),
+            };
+            let got = match Config::create_tuned(config.clone(), &interfaces, tune) {
+                Ok(built) => {
+                    serde_json::json!({ "args": built.hls_command(&options, &video, case["audioIndex"].as_i64()) })
+                }
+                Err(error) => serde_json::json!({ "error": error.to_string() }),
+            };
+            let expected = match case.get("args") {
+                Some(args) => serde_json::json!({ "args": args }),
+                None => serde_json::json!({ "error": case["error"] }),
+            };
+            if got != expected {
+                failures.push(format!("case {i}: {}\n  gallery: {expected}\n  imora:   {got}", case["config"]));
+            }
+            let size = &case["size"];
+            let resolution = size["resolution"].as_i64().unwrap();
+            let (width, height) = output_size(&video, resolution);
+            let fps = size["fps"].as_f64().unwrap();
+            let codec = codec_string(&config.target_video_codec, width, height, fps);
+            let got = serde_json::json!({ "width": width, "height": height, "codec": codec.as_ref().ok(), "codecError": codec.as_ref().err().map(|e| e.to_string()) });
+            let expected = serde_json::json!({ "width": size["width"], "height": size["height"], "codec": size.get("codec"), "codecError": size.get("codecError") });
+            if got != expected {
+                failures.push(format!("size {i}:\n  gallery: {expected}\n  imora:   {got}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} differ, first:\n{}",
+            failures.len(),
             failures.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
         );
     }

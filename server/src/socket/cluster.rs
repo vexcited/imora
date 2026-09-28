@@ -40,12 +40,12 @@ fn uid() -> String {
 }
 
 impl Cluster {
-    pub fn start(info: redis::ConnectionInfo, hub: Arc<Hub>) -> anyhow::Result<Self> {
+    pub fn start(info: redis::ConnectionInfo, hub: Arc<Hub>, events: super::ServerEvents) -> anyhow::Result<Self> {
         let client = redis::Client::open(info)?;
         let uid = uid();
         let (publish, queue) = mpsc::unbounded_channel();
         tokio::spawn(publisher(client.clone(), queue));
-        let node = Node { uid: uid.clone(), hub, publish: publish.clone() };
+        let node = Node { uid: uid.clone(), hub, publish: publish.clone(), events };
         tokio::spawn(async move {
             loop {
                 if let Err(error) = node.subscribe(&client).await {
@@ -103,6 +103,7 @@ async fn publisher(client: redis::Client, mut queue: mpsc::UnboundedReceiver<(St
 struct Node {
     uid: String,
     hub: Arc<Hub>,
+    events: super::ServerEvents,
     publish: mpsc::UnboundedSender<(String, Vec<u8>)>,
 }
 
@@ -256,7 +257,10 @@ impl Node {
                 }
                 self.hub.drop_all();
             }
-            Some(event) => tracing::debug!("Server event: {event} (receive)"),
+            Some(event) => {
+                tracing::debug!("Server event: {event} (receive)");
+                let _ = self.events.send((event.to_string(), data.get(1).cloned().unwrap_or(Value::Null)));
+            }
             None => {}
         }
     }
