@@ -265,7 +265,7 @@ function ServerPrivacy(props: {
             />
             <Toggle
               label="Version Check"
-              hint="The version check feature relies on periodic communication with version.opennoodle.de"
+              hint="The version check feature relies on periodic communication with code.vexcited.com"
               checked={value().versionCheck}
               onChange={(v) => change({ versionCheck: v })}
             />

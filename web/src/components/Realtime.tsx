@@ -8,7 +8,7 @@ import { connected, release, restarting, serverVersion, versionName, type Releas
 import Dialog from "./Dialog";
 import Spinner from "./Spinner";
 
-const releaseUrl = (version: string) => `https://github.com/open-noodle/gallery/releases/tag/${version}`;
+const releaseUrl = (version: string) => `https://code.vexcited.com/imora/imora/releases/tag/${version}`;
 
 /** gallery's `ServerStatus`: whether the socket is up, the server version, and a newer release for admins. */
 export function ServerStatus(props: { user: User }) {
