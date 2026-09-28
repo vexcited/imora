@@ -1712,6 +1712,104 @@ flow("asset trash", async ({ login, ids, db, run }) => {
   run.record("jobs other", await queuedJobs(run.other));
 });
 
+flow("stacks", async ({ login, client, ids, db }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const stacks = await sql`select id, "primaryAssetId" from stack where "ownerId" = ${ids.admin} order by id limit 3`;
+  const [s1, s2, s3] = stacks as { id: string; primaryAssetId: string }[];
+  const children = (stack: { id: string; primaryAssetId: string }) =>
+    assetsOf(sql`select id from asset where "stackId" = ${stack.id} and id <> ${stack.primaryAssetId} order by id`);
+  const [c1] = await children(s1);
+  const [c2] = await children(s2);
+  const loose = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "stackId" is null and "deletedAt" is null and visibility = 'timeline' and "livePhotoVideoId" is null order by id limit 5`);
+  const [theirs] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and "deletedAt" is null order by id limit 1`);
+  const every = [...new Set([...loose, theirs, c1, c2, s1.primaryAssetId, s2.primaryAssetId, s3.primaryAssetId])];
+  const membership = () =>
+    db("membership", sql`select a.id, s."primaryAssetId" from asset a left join stack s on s.id = a."stackId" where a.id in ${sql(every)} order by a.id`);
+
+  await admin.get("/stacks");
+  await other.get(`/stacks?primaryAssetId=${s1.primaryAssetId}`);
+  await admin.get(`/stacks?primaryAssetId=${loose[0]}`);
+  await admin.get("/stacks?primaryAssetId=x");
+  await admin.get(`/stacks?primaryAssetId=${s1.primaryAssetId}&primaryAssetId=${s2.primaryAssetId}`);
+  await user.get("/stacks");
+  await admin.get(`/stacks/${s1.id}`);
+  await user.get(`/stacks/${s1.id}`);
+  await admin.get("/stacks/x");
+  await admin.get("/stacks/00000000-0000-4000-8000-000000000000");
+
+  for (const body of [{}, [], { assetIds: [] }, { assetIds: ["x"] }, { assetIds: "" }, { assetIds: "a" }, { assetIds: "abc" }, { assetIds: 5 }, { assetIds: { length: 1 } }, { assetIds: [1] }, { assetIds: [loose[0]] }]) {
+    await admin.post("/stacks", body);
+  }
+  await admin.post("/stacks", { assetIds: [loose[0], theirs] });
+  await user.post("/stacks", { assetIds: [loose[0], loose[1]] });
+  const created = await admin.post("/stacks", { assetIds: [loose[0], loose[1]] });
+  // a primary that joins takes its whole stack along, a child is only moved.
+  const merged = await other.post("/stacks", { assetIds: [loose[2], s1.primaryAssetId] });
+  await admin.post("/stacks", { assetIds: [loose[3], c2] });
+  await admin.post("/stacks", { assetIds: [loose[4], loose[4]] });
+  await membership();
+
+  const id = merged.data.id;
+  await admin.put(`/stacks/${id}`, { primaryAssetId: c1 });
+  await other.patch(`/stacks/${id}`, {});
+  await admin.put(`/stacks/${id}`, { primaryAssetId: loose[0] });
+  await admin.put(`/stacks/${id}`, { primaryAssetId: "x" });
+  await admin.put(`/stacks/${id}`, { primaryAssetId: null });
+  await admin.put(`/stacks/${id}`, []);
+  await user.put(`/stacks/${id}`, { primaryAssetId: c1 });
+  await admin.put("/stacks/00000000-0000-4000-8000-000000000000", {});
+
+  await admin.delete(`/stacks/${id}/assets/${c1}`);
+  await admin.delete(`/stacks/${id}/assets/${loose[1]}`);
+  await admin.delete(`/stacks/${created.data.id}/assets/${loose[2]}`);
+  await admin.delete(`/stacks/${id}/assets/x`);
+  await admin.delete(`/stacks/x/assets/${c1}`);
+  await user.delete(`/stacks/${id}/assets/${loose[2]}`);
+  await other.delete(`/stacks/${id}/assets/${loose[2]}`);
+  await admin.get(`/stacks/${id}`);
+  await membership();
+
+  const { data: reader } = await admin.post("/api-keys", { name: "reader", permissions: ["stack.read"] });
+  const keyed = client("other").apiKey(reader.secret);
+  await keyed.get(`/stacks/${id}`);
+  await keyed.post("/stacks", { assetIds: [loose[0], loose[1]] });
+  await keyed.delete(`/stacks/${id}`);
+
+  await admin.delete("/stacks", { ids: ["x"] });
+  await admin.delete("/stacks", {});
+  await user.delete("/stacks", { ids: [s2.id] });
+  await admin.delete(`/stacks/${s3.id}`);
+  await user.delete(`/stacks/${id}`);
+  await other.delete("/stacks", { ids: [s2.id, created.data.id] });
+  await admin.delete(`/stacks/${s3.id}`);
+  await admin.get("/stacks");
+  await membership();
+});
+
+flow("socket stack events", async ({ login, listen, ids }) => {
+  const admin = await login(users.admin);
+  const user = await login(users.user, "password", "other");
+  const self = await listen(admin);
+  const other = await listen(admin, "other");
+  const bystander = await listen(user, "other");
+  const loose = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "stackId" is null and "deletedAt" is null and visibility = 'timeline' order by id limit 3`);
+
+  const { data } = await admin.post("/stacks", { assetIds: loose });
+  await self.take("after create");
+  await other.take("after create");
+  await bystander.take("after create");
+  await admin.put(`/stacks/${data.id}`, { primaryAssetId: loose[1] });
+  await self.take("after update");
+  await admin.delete(`/stacks/${data.id}/assets/${loose[0]}`);
+  await self.take("after removing an asset");
+  await admin.delete(`/stacks/${data.id}`);
+  await self.take("after delete");
+  await admin.delete("/stacks", { ids: [] });
+  await self.take("after an empty bulk delete");
+});
+
 flow("trash empty and restore", async ({ login, client, ids, db, run }) => {
   const admin = await login(users.admin);
   const other = admin.swap();
