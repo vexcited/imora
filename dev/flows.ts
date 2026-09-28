@@ -227,7 +227,13 @@ class Client {
           : // random memory order, the same memories compare as a set.
             /^\/memories\?.*order=random/.test(path) && Array.isArray(data)
             ? [...data].sort((a, b) => (a.id < b.id ? -1 : 1))
-            : data
+            : // duplicate groups come back in no particular order.
+              /^\/duplicates$/.test(path) && Array.isArray(data)
+              ? [...data].sort((a, b) => (a.duplicateId < b.duplicateId ? -1 : 1))
+              : // filtered map markers come back in no particular order.
+              /^\/gallery\/map\/markers/.test(path) && Array.isArray(data)
+              ? [...data].sort((a, b) => (a.id < b.id ? -1 : 1))
+              : data
         : bytes[0] === 0x50 && bytes[1] === 0x4b
           ? zipEntries(bytes)
           : // face crops are encoded on request, libvips and imora do not produce the same bytes.
@@ -2691,6 +2697,438 @@ flow("admin users", async ({ login, ids, client, db }) => {
 });
 
 // realtime socket.
+
+flow("map markers", async ({ login, client, ids }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const [person] = await sql`select "personGroupId" as id from person where "ownerId" = ${ids.admin} and name <> '' order by id limit 1`;
+  const [tag] = await sql`select id from tag where "userId" = ${ids.admin} order by id limit 1`;
+  const [album] = await sql`select "albumId" as id from album_user where "userId" = ${ids.admin} and role = 'owner' order by "albumId" limit 1`;
+
+  for (const query of [
+    "", "?isArchived=true", "?isArchived=false&isFavorite=true", "?isFavorite=false",
+    "?fileCreatedAfter=2022-01-01T00:00:00Z&fileCreatedBefore=2024-06-30T00:00:00.000Z",
+    "?withPartners=true", "?withSharedAlbums=true", "?withSharedSpaces=true&isFavorite=true",
+    "?isArchived=maybe", "?fileCreatedAfter=2022", "?withPartners=1",
+  ]) {
+    await admin.get(`/map/markers${query}`);
+  }
+  await user.get("/map/markers?withSharedAlbums=true&withPartners=true");
+  await client().get("/map/markers");
+
+  for (const query of [
+    "?lat=48.85&lon=2.35", "?lat=45.83&lon=1.26", "?lat=0&lon=0", "?lat=64.14&lon=-21.94", "?lat=-33.9&lon=151.2",
+    "", "?lat=a&lon=1", "?lat=91&lon=-181", "?lat=&lon=1.5", "?lat=1e1&lon= 7 ", "?lat=1&lat=2&lon=0",
+  ]) {
+    await other.get(`/map/reverse-geocode${query}`);
+  }
+
+  for (const query of [
+    "", `?personIds=${person.id}`, `?personIds=person:${person.id}`, `?personIds=person:${person.id}&withSharedSpaces=true`,
+    `?tagIds=${tag.id}`, "?make=Apple", "?model=iPhone%2016%20Pro", "?lensModel=x", "?rating=3", "?rating=2.5", "?rating=0", "?rating=x",
+    "?type=VIDEO", "?type=IMAGE&isFavorite=true", "?takenAfter=2021-01-01T00:00:00Z&takenBefore=2023-01-01T00:00:00Z",
+    "?isNotInAlbum=true", "?isInAlbum=true", "?originalFileName=img_1", "?description=a", "?ocr=hello",
+    "?city=Paris", "?country=France", "?state=Capital%20Region", `?ownerId=${ids.user}`, `?ownerId=${ids.admin}`,
+    `?albumId=${album.id}`, `?albumId=${album.id}&spaceId=${album.id}`, "?withSharedSpaces=true",
+    "?type=x&isFavorite=yes", "?personIds=x", "?takenAfter=2024",
+  ]) {
+    await admin.get(`/gallery/map/markers${query}`);
+  }
+  await user.get(`/gallery/map/markers?albumId=${album.id}`);
+  const { data } = await admin.post("/api-keys", { name: "map", permissions: ["map.read", "map.search"] });
+  const keyed = client("other").apiKey(data.secret);
+  await keyed.get("/map/markers");
+  await keyed.get("/map/reverse-geocode?lat=1&lon=1");
+  await keyed.get("/gallery/map/markers");
+});
+
+flow("ml health", async ({ login, client }) => {
+  const admin = await login(users.admin);
+  await admin.get("/server/ml-health");
+  await admin.swap().get("/server/ml-health");
+  await client().get("/server/ml-health");
+  const { data } = await admin.post("/api-keys", { name: "about", permissions: ["server.about"] });
+  await client("other").apiKey(data.secret).get("/server/ml-health");
+  const { data: none } = await admin.post("/api-keys", { name: "none", permissions: ["asset.read"] });
+  await client().apiKey(none.secret).get("/server/ml-health");
+});
+
+flow("duplicates", async ({ login, client, ids, db, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "deletedAt" is null and visibility = 'timeline' and "stackId" is null and "livePhotoVideoId" is null order by id limit 12`);
+  const [theirs] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and "deletedAt" is null and "stackId" is null order by id limit 1`);
+  const groups = ["d0000000-0000-4000-8000-000000000001", "d0000000-0000-4000-8000-000000000002", "d0000000-0000-4000-8000-000000000003", "d0000000-0000-4000-8000-000000000004", "d0000000-0000-4000-8000-000000000005"];
+  const [g1, g2, g3, g4, g5] = groups;
+  const place = (members: string[], group: string) => sql`update asset set "duplicateId" = ${group} where id in ${sql(members)}`;
+  await place(mine.slice(0, 3), g1);
+  await place(mine.slice(3, 5), g2);
+  await place(mine.slice(5, 7), g3);
+  await place(mine.slice(7, 8), g4);
+  await place(mine.slice(8, 10), g5);
+  // what a resolve merges into the keeper.
+  await sql`update asset set "isFavorite" = true, visibility = 'archive' where id = ${mine[1]}`;
+  await sql`update asset_exif set rating = 4, description = ${"sunset\nbeach"}, latitude = 48.85, longitude = 2.35 where "assetId" = ${mine[1]}`;
+  await sql`update asset_exif set rating = 2, description = ${"beach\r\nfamily "}, latitude = 48.85, longitude = 2.35, "fileSizeInByte" = 999999 where "assetId" = ${mine[2]}`;
+  await sql`update asset_exif set latitude = 1, longitude = 2 where "assetId" = ${mine[3]}`;
+  const [album] = await sql`select "albumId" as id from album_user where "userId" = ${ids.admin} and role = 'owner' order by "albumId" limit 1`;
+  await sql`insert into album_asset ("albumId", "assetId") values (${album.id}, ${mine[1]}) on conflict do nothing`;
+  const [tag] = await sql`select id from tag where "userId" = ${ids.admin} order by id limit 1`;
+  if (tag) await sql`insert into tag_asset ("tagId", "assetId") values (${tag.id}, ${mine[2]}) on conflict do nothing`;
+  const state = () => db("assets", sql`select a.id, a."duplicateId", a."isFavorite", a.visibility, a.status, a."deletedAt" is not null as deleted, e.rating, e.description, e.latitude, e.longitude, e.tags, e."lockedProperties" from asset a join asset_exif e on e."assetId" = a.id where a.id in ${sql([...mine, theirs])} order by a.id`);
+
+  await admin.get("/duplicates");
+  // listing clears singleton groups by id across every owner, so the user's photo joins afterwards.
+  await user.get("/duplicates");
+  await sql`update asset set "duplicateId" = ${g5} where id = ${theirs}`;
+  await state();
+
+  for (const body of [{}, { groups: [] }, { groups: "ab" }, { groups: [{}] }, { groups: [{ duplicateId: "x", keepAssetIds: "a", trashAssetIds: [1] }] }]) {
+    await admin.post("/duplicates/resolve", body);
+  }
+  await user.post("/duplicates/resolve", { groups: [{ duplicateId: g1, keepAssetIds: [], trashAssetIds: [] }] });
+  await admin.post("/duplicates/resolve", {
+    groups: [
+      { duplicateId: g1, keepAssetIds: [mine[0]], trashAssetIds: [mine[1], mine[2]] },
+      { duplicateId: g2, keepAssetIds: [mine[3]], trashAssetIds: [mine[3], mine[4]] },
+      { duplicateId: g3, keepAssetIds: [mine[5]], trashAssetIds: [] },
+      { duplicateId: g5, keepAssetIds: [mine[8], mine[9]], trashAssetIds: [theirs] },
+    ],
+  });
+  await state();
+  run.record("album", await sql`select count(*)::int as n from album_asset where "albumId" = ${album.id} and "assetId" = ${mine[0]}`);
+  run.record("tombstones", await sql`select "ownerId" = ${ids.admin} as mine, "assetId" = ${mine[0]} as keeper from asset_duplicate_checksum where "ownerId" = ${ids.admin} order by 1, 2`);
+  await other.post("/duplicates/resolve", { groups: [{ duplicateId: g2, keepAssetIds: [mine[3]], trashAssetIds: [mine[4]] }] });
+  await admin.get("/duplicates");
+
+  await admin.delete(`/duplicates/${g5}`);
+  await user.delete(`/duplicates/${g5}`);
+  await admin.delete("/duplicates/x");
+  await admin.delete("/duplicates", { ids: [] });
+  await admin.delete("/duplicates", { ids: ["x"] });
+  await admin.delete("/duplicates", { ids: [g3, g4] });
+  await admin.get("/duplicates");
+  await state();
+  const { data: reader } = await admin.post("/api-keys", { name: "dups", permissions: ["duplicate.read"] });
+  const keyed = client("other").apiKey(reader.secret);
+  await keyed.get("/duplicates");
+  await keyed.delete(`/duplicates/${g5}`);
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+});
+
+flow("asset files", async ({ login, client, ids, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const [asset] = await assetsOf(sql`select a.id from asset a where a."ownerId" = ${ids.admin} and a."deletedAt" is null and a.visibility = 'timeline' and exists (select from asset_file f where f."assetId" = a.id and f.type = 'preview') order by a.id limit 1`);
+  const [locked] = await assetsOf(sql`select a.id from asset a where a."ownerId" = ${ids.admin} and a.visibility = 'locked' and exists (select from asset_file f where f."assetId" = a.id) order by a.id limit 1`);
+  const [shared] = await assetsOf(sql`select aa."assetId" as id from album_asset aa join album_user au on au."albumId" = aa."albumId" where au."userId" = ${ids.user} order by 1 limit 1`);
+  const files = await sql`select id, type from asset_file where "assetId" = ${asset} order by type`;
+  const preview = files.find((f: { type: string }) => f.type === "preview")!.id;
+  const thumbnail = files.find((f: { type: string }) => f.type === "thumbnail")?.id;
+  const [lockedFile] = locked ? await sql`select id from asset_file where "assetId" = ${locked} order by id limit 1` : [];
+
+  for (const query of [`?assetId=${asset}`, `?assetId=${asset}&type=preview`, `?assetId=${asset}&type=thumbnail&isEdited=false&isProgressive=false&isTransparent=true`, "?assetId=x", "", `?assetId=${asset}&type=nope&isEdited=maybe`]) {
+    await admin.get(`/asset-files${query}`);
+  }
+  if (shared) await user.get(`/asset-files?assetId=${shared}`);
+  await user.get(`/asset-files?assetId=${asset}`);
+  await admin.get(`/asset-files/${preview}`);
+  await user.get(`/asset-files/${preview}`);
+  await admin.get("/asset-files/x");
+  await admin.get("/asset-files/00000000-0000-4000-8000-000000000000");
+  if (lockedFile) await admin.get(`/asset-files/${lockedFile.id}`);
+  // the fixture's preview gets a real file, so the download is sent.
+  const [{ path }] = await sql`select path from asset_file where id = ${preview}`;
+  await Bun.write(path, png);
+  Bun.spawnSync(["chown", "immich:immich", path]);
+  await admin.get(`/asset-files/${preview}/download`);
+  await other.get(`/asset-files/${preview}/download`, undefined, { "if-none-match": "*" });
+  await user.get(`/asset-files/${preview}/download`);
+  const { data: key } = await admin.post("/api-keys", { name: "files", permissions: ["assetFile.read"] });
+  const keyed = client("other").apiKey(key.secret);
+  await keyed.get(`/asset-files/${preview}`);
+  await keyed.get(`/asset-files/${preview}/download`);
+  await keyed.delete(`/asset-files/${preview}`);
+
+  const [sidecar] = await sql`insert into asset_file ("assetId", type, path) values (${asset}, 'sidecar', ${"/opt/imora-parity/upload/fixtures/side.xmp"}) returning id`;
+  await admin.delete(`/asset-files/${sidecar.id}`);
+  await user.delete(`/asset-files/${preview}`);
+  if (thumbnail) await admin.delete(`/asset-files/${thumbnail}`);
+  await admin.get(`/asset-files?assetId=${asset}`);
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+});
+
+flow("hls", async ({ login, client, ids, config, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const [video] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and type = 'VIDEO' and "deletedAt" is null order by id limit 1`);
+  const none = "00000000-0000-4000-8000-000000000000";
+  const base = `/assets/${video}/video/stream`;
+  // real time transcoding is off by default.
+  await admin.get(`${base}/main.m3u8`);
+  await admin.get("/assets/x/video/stream/main.m3u8");
+  await user.get(`${base}/main.m3u8`);
+  await config((c) => (c.ffmpeg.realtime = { enabled: true, videoCodecs: ["h264", "hevc"], resolutions: [480, 720] }));
+  // the fixtures have no keyframe index, so the metadata is not ready.
+  await admin.get(`${base}/main.m3u8`);
+  await other.get(`${base}/main.m3u8`, { "if-none-match": "*" });
+  await client("other").get(`${base}/main.m3u8`, { "x-immich-share-key": ids.openLink });
+  await admin.get(`${base}/${none}/0/playlist.m3u8`);
+  await other.get(`${base}/${none}/0/playlist.m3u8`, { "x-immich-hls-pos": "2.5" });
+  for (const [variant, pos] of [["x", "1"], ["-1", "-1"], ["1.5", "abc"], ["0", "-0.5"], ["0", "1e3"]]) {
+    await admin.get(`${base}/${none}/${variant}/playlist.m3u8`, { "x-immich-hls-pos": pos });
+  }
+  await admin.get(`/assets/x/video/stream/nope/-1/playlist.m3u8`);
+  await admin.get(`${base}/${none}/0/seg_1.m4s`);
+  await admin.get(`${base}/${none}/0/init.mp4`, { "x-immich-hls-msn": "3" });
+  for (const [name, msn] of [["seg.ts", "0"], ["init.mp4", "1.5"], ["seg_1.m4s", "-2"], ["seg_x.m4s", "abc"], ["../init.mp4", "0"]]) {
+    await admin.get(`${base}/${none}/0/${name}`, { "x-immich-hls-msn": msn });
+  }
+  await admin.get(`/assets/x/video/stream/y/z/seg_1.m4s`);
+  await user.get(`${base}/${none}/0/seg_1.m4s`);
+  await admin.delete(`${base}/${none}`);
+  await admin.delete(`${base}/main.m3u8`);
+  await admin.delete(`${base}/x`);
+  await user.delete(`${base}/${none}`);
+  const { data: key } = await admin.post("/api-keys", { name: "hls", permissions: ["asset.read"] });
+  const keyed = client("other").apiKey(key.secret);
+  await keyed.get(`${base}/main.m3u8`);
+  await keyed.delete(`${base}/${none}`);
+  run.record("jobs self", await queuedJobs(run.self));
+});
+
+flow("face repair", async ({ login, client, ids, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  await sql`delete from face_repair_scan`;
+  const none = "00000000-0000-4000-8000-000000000000";
+  const [person] = await sql`select "personGroupId" as id, "ownerId" from person where "ownerId" = ${ids.admin} order by "personGroupId" limit 1`;
+  const [face] = await sql`select f.id from asset_face f join asset a on a.id = f."assetId" where a."ownerId" = ${ids.admin} and f."deletedAt" is null order by f.id limit 1`;
+
+  await user.get("/admin/face-repair/scan/defaults");
+  await admin.get("/admin/face-repair/scan/defaults");
+  await other.get("/admin/face-repair/scan/latest");
+  for (const body of [{}, { dryRun: "x", ownerId: "x", minFaces: 0, voteWindow: 1.5, voteMargin: -1 }, { ownerId: ids.admin }]) {
+    await admin.post("/admin/face-repair", body);
+  }
+  for (const body of [{ params: { maxDistance: 0, minFaces: 0, maxFlaggedFraction: 2, maxAttributionDistance: 3, largeClusterThreshold: "x" } }, { params: "x" }]) {
+    await admin.post("/admin/face-repair/scan", body);
+  }
+  // the scan waits in the paused queue, so it stays pending.
+  const { data: scan } = await admin.post("/admin/face-repair/scan", { params: { minFaces: 2, maxDistance: 0.6 } });
+  run.record("scan row", await sql`select status, params, persons, totals, progress from face_repair_scan where id = ${scan.scanId ?? none}`);
+  await other.post("/admin/face-repair/scan", {});
+  await admin.get("/admin/face-repair/scan/latest");
+  await admin.post("/admin/face-repair/resolve", { personId: person.id, stay: [face.id] });
+
+  for (const id of [person.id, "x", none, "00000000-0000-1000-8000-000000000000"]) {
+    await admin.get(`/admin/face-repair/scan/person/${id}`);
+    await admin.get(`/admin/face-repair/person/${id}`);
+  }
+  for (const body of [{ page: 0, size: 2 }, { page: 1, size: 2, excludeFaceIds: [face.id] }, { page: -1, size: 0, excludeFaceIds: "x" }, {}]) {
+    await admin.post(`/admin/face-repair/scan/person/${person.id}/cluster-faces`, body);
+  }
+  await admin.post("/admin/face-repair/scan/person/x/cluster-faces", { page: "x" });
+  for (const query of ["", "?page=1", "?query=a", "?query=%25_", "?page=-1&query=a&query=b"]) {
+    await admin.get(`/admin/face-repair/owner/${ids.admin}/people${query}`);
+  }
+  await admin.get("/admin/face-repair/owner/x/people");
+  for (const body of [{ name: "" }, {}, { name: "Repaired" }]) await admin.post(`/admin/face-repair/owner/${ids.admin}/people`, body);
+  await admin.post(`/admin/face-repair/owner/${none}/people`, { name: "Nobody" });
+
+  for (const body of [{ persons: [{ personId: "x", suspectedOwnerIds: "y" }], faces: "z" }, { persons: [{ personId: person.id, suspectedOwnerIds: [none] }], faces: [{ assetFaceId: face.id, suspectedOwnerId: none }] }, {}]) {
+    await admin.post("/admin/face-repair/decline", body);
+  }
+  const { data: declines } = await admin.get("/admin/face-repair/decline");
+  await admin.delete("/admin/face-repair/decline", { ids: [], faces: [{ assetFaceId: "x" }] });
+  await admin.delete("/admin/face-repair/decline", { ids: (declines?.declines ?? []).map((d: any) => d.id) });
+  await admin.get("/admin/face-repair/decline");
+
+  for (const query of ["", "?page=0&size=500", "?page=2&size=1"]) await admin.get(`/admin/face-repair/resolutions${query}`);
+  for (const body of [{ verdictIds: ["x"], extra: 1 }, { verdictIds: [none], clusterMuteIds: [none] }, {}]) {
+    await admin.post("/admin/face-repair/resolutions/remove", body);
+  }
+  for (const body of [{ assetFaceIds: ["00000000-0000-1000-8000-000000000000", "x"] }, { assetFaceIds: [] }, { assetFaceIds: [face.id] }]) {
+    await admin.post("/admin/face-repair/unconfirm", body);
+  }
+  for (const body of [
+    { personId: "x", moveToPerson: [{ destinationPersonId: "x", faceIds: [] }], stay: "x", entireCluster: {} },
+    { personId: person.id },
+    { personId: person.id, stay: [face.id], entireCluster: { destinationPersonId: person.id } },
+  ]) {
+    await admin.post("/admin/face-repair/resolve", body);
+  }
+  await sql`update face_repair_scan set status = 'failed'`;
+  for (const body of [
+    { personId: person.id, stay: [face.id], lock: [face.id] },
+    { personId: none, moveToPerson: [{ destinationPersonId: person.id, faceIds: [face.id] }] },
+    { personId: person.id, moveToPerson: [{ destinationPersonId: none, faceIds: [face.id] }] },
+    { personId: person.id, stay: [face.id] },
+    { personId: person.id, lock: [none] },
+  ]) {
+    await admin.post("/admin/face-repair/resolve", body);
+  }
+  await admin.get(`/admin/face-repair/faces/${face.id}/thumbnail`);
+  await admin.get(`/admin/face-repair/faces/${none}/preview`);
+  await admin.get("/admin/face-repair/faces/x/thumbnail");
+  await user.get(`/admin/face-repair/faces/${face.id}/preview`);
+  const { data: key } = await admin.post("/api-keys", { name: "repair", permissions: ["person.read"] });
+  await client("other").apiKey(key.secret).get("/admin/face-repair/scan/defaults");
+  run.record("jobs self", await queuedJobs(run.self));
+});
+
+flow("edited photo boxes", async ({ login, ids, run }) => {
+  const admin = await login(users.admin);
+  // a photo with text and faces, its size known like the editor requires.
+  const [asset] = await sql`select a.id from asset a join asset_exif e on e."assetId" = a.id where a."ownerId" = ${ids.admin} and a.type = 'IMAGE' and a."deletedAt" is null
+    and exists (select from asset_ocr o where o."assetId" = a.id) and exists (select from asset_face f where f."assetId" = a.id and f."deletedAt" is null) order by a.id limit 1`;
+  const [person] = await sql`select "personGroupId" as id from person where "ownerId" = ${ids.admin} order by "personGroupId" limit 1`;
+  if (!asset) return run.record("no fixture", true);
+  await sql`update asset_exif set "exifImageWidth" = 400, "exifImageHeight" = 300, orientation = null where "assetId" = ${asset.id}`;
+  await sql`update asset set width = 400, height = 300 where id = ${asset.id}`;
+  await sql`update asset_face set "imageWidth" = 400, "imageHeight" = 300 where "assetId" = ${asset.id}`;
+  for (const edits of [
+    [{ action: "crop", parameters: { x: 40, y: 30, width: 300, height: 200 } }, { action: "rotate", parameters: { angle: 90 } }],
+    [{ action: "mirror", parameters: { axis: "horizontal" } }, { action: "rotate", parameters: { angle: 270 } }],
+    [{ action: "crop", parameters: { x: 0, y: 0, width: 200, height: 300 } }, { action: "mirror", parameters: { axis: "vertical" } }, { action: "rotate", parameters: { angle: 180 } }],
+  ]) {
+    await admin.put(`/assets/${asset.id}/edits`, { edits });
+    await sql`update asset set width = ${edits[0].action === "crop" ? (edits.at(-1)?.parameters as any).angle % 180 ? edits[0].parameters.height : edits[0].parameters.width : 300}, height = 300 where id = ${asset.id}`;
+    await admin.get(`/assets/${asset.id}/ocr`);
+    await admin.get(`/faces?id=${asset.id}`);
+    await admin.post("/faces", { assetId: asset.id, personId: person.id, imageWidth: 150, imageHeight: 200, x: 20, y: 30, width: 40, height: 50 });
+    await admin.get(`/faces?id=${asset.id}`);
+  }
+  await admin.delete(`/assets/${asset.id}/edits`);
+  await admin.get(`/assets/${asset.id}/ocr`);
+  run.record("manual faces", await sql`select "imageWidth", "imageHeight", "boundingBoxX1", "boundingBoxY1", "boundingBoxX2", "boundingBoxY2" from asset_face where "assetId" = ${asset.id} and "sourceType" = 'manual' order by "boundingBoxX1", "boundingBoxY1"`);
+});
+
+flow("asset jobs, copy and metadata", async ({ login, client, ids, db, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "deletedAt" is null and visibility = 'timeline' and "stackId" is null order by id limit 4`);
+  const [stacked] = await sql`select a.id, a."stackId" from asset a where a."ownerId" = ${ids.admin} and a."stackId" is not null and a."deletedAt" is null order by a.id limit 1`;
+  const [theirs] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and "deletedAt" is null order by id limit 1`);
+
+  for (const body of [{}, { assetIds: [mine[0]], name: "nope" }, { assetIds: "x", name: "refresh-faces" }]) await admin.post("/assets/jobs", body);
+  await admin.post("/assets/jobs", { assetIds: [mine[0], mine[1]], name: "refresh-faces" });
+  await other.post("/assets/jobs", { assetIds: [mine[2]], name: "refresh-metadata" });
+  await admin.post("/assets/jobs", { assetIds: [mine[3]], name: "regenerate-thumbnail" });
+  await admin.post("/assets/jobs", { assetIds: [mine[0]], name: "transcode-video" });
+  await user.post("/assets/jobs", { assetIds: [mine[0]], name: "refresh-faces" });
+  await admin.post("/assets/jobs", { assetIds: [], name: "refresh-faces" });
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+
+  // a source with albums, a shared link, a stack, a favorite and a sidecar.
+  const source = stacked.id;
+  const [album] = await sql`select "albumId" as id from album_user where "userId" = ${ids.admin} and role = 'owner' order by "albumId" limit 1`;
+  await sql`insert into album_asset ("albumId", "assetId") values (${album.id}, ${source}) on conflict do nothing`;
+  await sql`update asset set "isFavorite" = true where id = ${source}`;
+  const [{ originalPath }] = await sql`select "originalPath" from asset where id = ${source}`;
+  const sidecar = `${originalPath}.xmp`;
+  await Bun.write(sidecar, "<x:xmpmeta xmlns:x='adobe:ns:meta/'/>");
+  Bun.spawnSync(["chown", "immich:immich", sidecar]);
+  await sql`insert into asset_file ("assetId", type, path) values (${source}, 'sidecar', ${sidecar}) on conflict ("assetId", type, "isEdited") do update set path = excluded.path`;
+  for (const body of [{}, { sourceId: source, targetId: source }, { sourceId: source, targetId: theirs }, { sourceId: "x", targetId: mine[0], albums: "yes" }]) await admin.put("/assets/copy", body);
+  await admin.put("/assets/copy", { sourceId: source, targetId: mine[0] });
+  await other.put("/assets/copy", { sourceId: source, targetId: mine[1], albums: false, sidecar: false, favorite: false });
+  await admin.get("/assets/copy");
+  await admin.get("/assets/jobs");
+  await db("copied", sql`select a.id, a."isFavorite", a."stackId" is not null as stacked, (select count(*)::int from album_asset aa where aa."assetId" = a.id) as albums, (select count(*)::int from asset_file f where f."assetId" = a.id and f.type = 'sidecar') as sidecars from asset a where a.id in ${sql([source, mine[0], mine[1]])} order by a.id`);
+
+  for (const body of [{}, { items: "x" }, { items: [{ key: 1, value: [] }] }, { items: [{ key: "a", value: { x: 1 } }, { key: "a", value: {} }] }, { items: [] }]) {
+    await admin.put(`/assets/${mine[0]}/metadata`, body);
+  }
+  await admin.put(`/assets/${mine[0]}/metadata`, { items: [{ key: "mobile-app", value: { iCloudId: "abc" } }, { key: "other", value: { n: 1.5, deep: { list: [1, "b"] } } }] });
+  await other.put(`/assets/${mine[0]}/metadata`, { items: [{ key: "other", value: { replaced: true } }] });
+  await user.put(`/assets/${mine[0]}/metadata`, { items: [{ key: "x", value: {} }] });
+  await admin.get(`/assets/${mine[0]}/metadata`);
+  await user.get(`/assets/${mine[0]}/metadata`);
+  await admin.get(`/assets/${mine[0]}/metadata/other`);
+  await admin.get(`/assets/${mine[0]}/metadata/missing`);
+  await admin.get("/assets/x/metadata/other");
+  for (const body of [{ items: [{ assetId: mine[1], key: "a", value: { v: 1 } }, { assetId: mine[1], key: "a", value: {} }] }, { items: [{ assetId: "x", key: 2 }] }]) await admin.put("/assets/metadata", body);
+  await admin.put("/assets/metadata", { items: [{ assetId: mine[1], key: "a", value: { v: 1 } }, { assetId: mine[2], key: "a", value: { v: 2 } }] });
+  await admin.put("/assets/metadata", { items: [{ assetId: theirs, key: "a", value: {} }] });
+  await admin.delete(`/assets/${mine[0]}/metadata/other`);
+  await admin.delete(`/assets/${mine[0]}/metadata/missing`);
+  await admin.delete("/assets/metadata", { items: [{ assetId: mine[1], key: "a" }, { assetId: mine[2], key: "zzz" }] });
+  await admin.delete("/assets/metadata", { items: [] });
+  await admin.get("/assets/metadata");
+  await db("metadata", sql`select "assetId", key, value from asset_metadata where "assetId" in ${sql(mine)} order by "assetId", key`);
+  const { data: key } = await admin.post("/api-keys", { name: "reader", permissions: ["asset.read"] });
+  const keyed = client("other").apiKey(key.secret);
+  await keyed.get(`/assets/${mine[0]}/metadata`);
+  await keyed.put("/assets/copy", { sourceId: source, targetId: mine[1] });
+  await keyed.post("/assets/jobs", { assetIds: [mine[0]], name: "refresh-faces" });
+  run.record("jobs self after", await queuedJobs(run.self));
+  run.record("jobs other after", await queuedJobs(run.other));
+});
+
+flow("asset edits", async ({ login, client, ids, db, run }) => {
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const user = await login(users.user, "password", "other");
+  const images = await assetsOf(sql`select a.id from asset a join asset_exif e on e."assetId" = a.id where a."ownerId" = ${ids.admin} and a.type = 'IMAGE' and a."deletedAt" is null and a."livePhotoVideoId" is null and e."exifImageWidth" > 100 and a."originalFileName" not ilike '%.gif' order by a.id limit 3`);
+  const [video] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and type = 'VIDEO' and "deletedAt" is null order by id limit 1`);
+  const [live] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "livePhotoVideoId" is not null order by id limit 1`);
+  const [theirs] = await assetsOf(sql`select id from asset where "ownerId" = ${ids.user} and type = 'IMAGE' order by id limit 1`);
+  const [image] = images;
+
+  for (const body of [
+    {}, { edits: [] }, { edits: "x" },
+    { edits: [{ action: "crop", parameters: { angle: 90 } }] },
+    { edits: [{ action: "rotate", parameters: { angle: 45 } }] },
+    { edits: [{ action: "rotate", parameters: { angle: 300 } }] },
+    { edits: [{ action: "crop", parameters: {} }] },
+    { edits: [{ action: "nope", parameters: { x: 1 } }] },
+    { edits: [{ action: "trim", parameters: { startTime: 5, endTime: 2 } }] },
+    { edits: [{ action: "rotate", parameters: { angle: 90 } }, { action: "rotate", parameters: { angle: 180 } }] },
+    { edits: [{ action: "crop", parameters: { x: -1, y: 0, width: 0, height: 1.5 } }] },
+    { edits: [{ action: "mirror", parameters: { axis: "diag" } }] },
+    { edits: [{ parameters: null }] },
+    { edits: [1, { action: "mirror", parameters: { axis: "vertical" } }] },
+    { edits: [{ action: "trim", parameters: { startTime: "1", endTime: -1 } }] },
+  ]) {
+    await admin.put(`/assets/${image}/edits`, body);
+  }
+
+  await admin.put(`/assets/${image}/edits`, { edits: [{ action: "rotate", parameters: { angle: 90 } }, { action: "crop", parameters: { x: 0, y: 0, width: 10, height: 10 } }] });
+  await admin.put(`/assets/${image}/edits`, { edits: [{ action: "crop", parameters: { x: 0, y: 0, width: 99999, height: 10 } }] });
+  await admin.put(`/assets/${image}/edits`, { edits: [{ action: "trim", parameters: { startTime: 0, endTime: 1 } }] });
+  await admin.put(`/assets/${image}/edits`, { edits: [{ action: "trim", parameters: { startTime: 0, endTime: 1 } }, { action: "rotate", parameters: { angle: 90 } }] });
+  if (live) await admin.put(`/assets/${live}/edits`, { edits: [{ action: "rotate", parameters: { angle: 90 } }] });
+  if (video) await admin.put(`/assets/${video}/edits`, { edits: [{ action: "rotate", parameters: { angle: 90 } }] });
+  await user.put(`/assets/${image}/edits`, { edits: [{ action: "rotate", parameters: { angle: 90 } }] });
+  await admin.put(`/assets/${theirs}/edits`, { edits: [{ action: "rotate", parameters: { angle: 90 } }] });
+  await admin.put(`/assets/${image}/edits`, { edits: [{ action: "crop", parameters: { x: 1, y: 2, width: 20, height: 30, extra: true } }, { action: "rotate", parameters: { angle: 270 } }, { action: "mirror", parameters: { axis: "horizontal" } }, { action: "mirror", parameters: { axis: "vertical" } }] });
+  await other.get(`/assets/${image}/edits`);
+  await user.get(`/assets/${image}/edits`);
+  await admin.put(`/assets/${images[1]}/edits`, { edits: [{ action: "mirror", parameters: { axis: "vertical" } }] });
+  await db("edits", sql`select "assetId", sequence, action, parameters from asset_edit where "assetId" in ${sql(images)} order by "assetId", sequence`);
+  await admin.delete(`/assets/${images[1]}/edits`);
+  await user.delete(`/assets/${image}/edits`);
+  await admin.get(`/assets/${images[1]}/edits`);
+  await admin.get("/assets/x/edits");
+  const { data: key } = await admin.post("/api-keys", { name: "edits", permissions: ["asset.read", "asset.edit.get"] });
+  const keyed = client("other").apiKey(key.secret);
+  await keyed.get(`/assets/${image}/edits`);
+  await keyed.put(`/assets/${image}/edits`, { edits: [{ action: "rotate", parameters: { angle: 90 } }] });
+  await keyed.delete(`/assets/${image}/edits`);
+  await db("edits after", sql`select "assetId", sequence, action, parameters from asset_edit where "assetId" in ${sql(images)} order by "assetId", sequence`);
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+});
 
 flow("socket connect", async ({ login, listen, client, ids }) => {
   const admin = await login(users.admin);

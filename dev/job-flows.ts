@@ -49,6 +49,11 @@ async function pauseAll() {
     for (const name of QUEUES) {
       await queue(who, name).pause();
       await queue(who, name).obliterate({ force: true });
+      // obliterate walks the job lists, a job hash left outside them would still swallow a later add with its id.
+      const client = await queue(who, name).client;
+      for await (const keys of client.scanStream({ match: `immich_bull:${name}:*`, count: 500 })) {
+        if (keys.length) await client.del(...keys);
+      }
       await queue(who, name).pause();
     }
   }
@@ -317,6 +322,10 @@ type JobFlow = {
   capture: () => Promise<{ rows: Record<string, unknown>; files: string[]; keys?: Map<string, string> }>;
   // runs after the capture, for state outside the database like gallery's config cache.
   cleanup?: () => Promise<void>;
+  // http requests to one server, after `prepare` and before the jobs, while the other server is stopped.
+  drive?: (who: Who) => Promise<void>;
+  // http requests to one server once its jobs ran, before the capture.
+  after?: (who: Who) => Promise<void>;
   // the lowest psnr accepted between the two servers' images, in db.
   minPsnr?: number;
 };
@@ -522,6 +531,73 @@ async function encodedCapture() {
   const files = await sql`select "assetId", type, path, "isEdited" from asset_file where "assetId" in ${sql(sampleIds)} and type = 'encoded_video' order by "assetId"`;
   return { rows: { asset_file: stable(files) }, files: files.map((f: { path: string }) => f.path) };
 }
+// gallery's real time hls: the api asks a worker for a session, then for segments as the player needs them.
+function hlsFlow(name: string, change: (ffmpeg: any) => void): JobFlow {
+  return {
+    name,
+    queues: ["backgroundTask"],
+    prepare: async () => {
+      hlsCase = { responses: [], files: [] };
+      await sql`delete from video_stream_session`;
+      await withConfig((config) => change(config.ffmpeg));
+    },
+    drive: async (who) => {
+      rmSync(hlsOut, { recursive: true, force: true });
+      mkdirSync(hlsOut, { recursive: true });
+      const [video] = await sql`select a.id, a."ownerId" from asset a join asset_keyframe k on k."assetId" = a.id join asset_video v on v."assetId" = a.id
+        where a.id in ${sql(sampleIds)} and a.type = 'VIDEO' and a.duration > 8000 order by a.id limit 1`;
+      const base = `${urls[who]}/api/assets/${video.id}/video/stream`;
+      let session = "";
+      const record = async (label: string, method: string, path: string, headers: Record<string, string> = {}, save?: string) => {
+        const response = await fetch(`${base}/${path}`, { method, headers: { "x-api-key": adminKey, ...headers } });
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        let body: string | undefined;
+        if (save && response.ok) {
+          writeFileSync(join(hlsOut, save), bytes);
+          hlsCase.files.push(join(hlsOut, save));
+        } else {
+          body = new TextDecoder().decode(bytes);
+          if (!session) session = /([0-9a-f-]{36})\/\d+\/playlist\.m3u8/.exec(body)?.[1] ?? "";
+          if (session) body = body.replaceAll(session, "<session>");
+        }
+        if (save && !response.ok) {
+          const dir = join(media, "encoded-video", video.ownerId, session.slice(0, 2), session.slice(2, 4), session);
+          const listing = Bun.spawnSync(["sh", "-c", `ls -la --time-style=full-iso ${dir}/*; ps -o pid,stat,etime,args -C ffmpeg | cut -c1-160`]);
+          console.log(`    ${who} ${label} failed:\n${listing.stdout.toString()}`);
+        }
+        const pick = (name: string) => response.headers.get(name);
+        hlsCase.responses.push({ label, status: response.status, type: pick("content-type"), cache: pick("cache-control"), etag: pick("etag")?.startsWith("W/") ? "weak" : pick("etag") ? "strong" : null, body });
+        return body ?? "";
+      };
+      const main = await record("main", "GET", "main.m3u8");
+      const withSession = (path: string) => path.replace("<session>", session);
+      // the variants the playlist offers, the lowest two.
+      const [a, b] = [...main.matchAll(/<session>\/(\d+)\/playlist\.m3u8/g)].map((m) => m[1]);
+      const variantA = await record(`media ${a}`, "GET", withSession(`<session>/${a}/playlist.m3u8`));
+      const count = variantA.split("\n").filter((line) => line.startsWith("seg_")).length;
+      await record("init", "GET", withSession(`<session>/${a}/init.mp4`), { "x-immich-hls-msn": "0" }, `${a}-init.mp4`);
+      for (const n of [0, 1, 2]) await record(`seg ${n}`, "GET", withSession(`<session>/${a}/seg_${n}.m4s`), {}, `${a}-seg_${n}.m4s`);
+      const far = Math.min(6, count - 1);
+      // whether a seek restarts ffmpeg depends on how far it got, so both servers seek a finished variant.
+      const variantDir = join(media, "encoded-video", video.ownerId, session.slice(0, 2), session.slice(2, 4), session, a);
+      for (let i = 0; i < 120 && !existsSync(join(variantDir, `seg_${count - 1}.m4s`)); i++) await Bun.sleep(250);
+      await record("seek init", "GET", withSession(`<session>/${a}/init.mp4`), { "x-immich-hls-msn": String(far) }, `${a}-init-${far}.mp4`);
+      await record(`seek seg ${far}`, "GET", withSession(`<session>/${a}/seg_${far}.m4s`), {}, `${a}-seg_${far}.m4s`);
+      // switching variant restarts ffmpeg at the segment for the position.
+      await record(`media ${b} at 3.5s`, "GET", withSession(`<session>/${b}/playlist.m3u8`), { "x-immich-hls-pos": "3.5" });
+      await record(`seg ${b}/1`, "GET", withSession(`<session>/${b}/seg_1.m4s`), {}, `${b}-seg_1.m4s`);
+      await record("end", "DELETE", withSession("<session>"));
+      for (let i = 0; i < 20 && (await sql`select 1 from video_stream_session where id = ${session}`).length; i++) await Bun.sleep(250);
+      await record("after end", "GET", withSession("<session>/0/seg_0.m4s"));
+      const folder = join(media, "encoded-video", video.ownerId, session.slice(0, 2), session.slice(2, 4), session);
+      hlsCase.responses.push({ label: "folder removed", removed: !existsSync(folder), sessions: (await sql`select count(*)::int as n from video_stream_session`)[0].n });
+    },
+    jobs: () => [],
+    capture: async () => ({ rows: { responses: hlsCase.responses }, files: hlsCase.files }),
+    cleanup: restoreConfig,
+  };
+}
+
 function transcodeFlow(name: string, change: (ffmpeg: any) => void): JobFlow {
   return {
     name,
@@ -999,6 +1075,138 @@ const jobFlows: JobFlow[] = [
     minPsnr: 40,
   },
   {
+    // gallery's admin face cleanup: two faces filed under the wrong person are flagged by a scan, then resolved.
+    name: "face-repair",
+    queues: ["backgroundTask"],
+    prepare: async () => {
+      await insertDetectedFaces();
+      const [admin] = await sql`select id, "clusterGroupId" from "user" where email = 'admin@imora.local'`;
+      const clusters = (await clusterFaces(0.5)).filter((c) => c.length >= 2);
+      const groups: string[] = [];
+      for (const [index, members] of clusters.entries()) {
+        const [group] = await sql`insert into person_group ("clusterGroupId") values (${admin.clusterGroupId}) returning id`;
+        await sql`insert into person ("ownerId", "personGroupId", name, "faceAssetId") values (${admin.id}, ${group.id}, ${index === 1 ? "Named" : ""}, ${members[0]})`;
+        for (const face of members) await sql`update asset_face set "personGroupId" = ${group.id} where id = ${face}`;
+        groups.push(group.id);
+      }
+      // two faces of the largest person misfiled under a new one.
+      const [group] = await sql`insert into person_group ("clusterGroupId") values (${admin.clusterGroupId}) returning id`;
+      const misfiled = clusters[0].slice(-2);
+      await sql`insert into person ("ownerId", "personGroupId", name, "faceAssetId") values (${admin.id}, ${group.id}, '', ${misfiled[0]})`;
+      for (const face of misfiled) await sql`update asset_face set "personGroupId" = ${group.id} where id = ${face}`;
+      await sql`update asset set visibility = 'timeline', "deletedAt" = null where id in (select "assetId" from asset_face where id in ${sql(misfiled)})`;
+      await sql`delete from face_repair_scan`;
+      const [scan] = await sql`insert into face_repair_scan (status, "requestedBy", params) values ('pending', ${admin.id}, ${{ maxDistance: 0.5, minFaces: 2, voteWindow: 200, voteMargin: 2, maxAttributionDistance: 0.5, maxFlaggedFraction: 0.5, largeClusterThreshold: 50 }}) returning id`;
+      repairCase = { scan: scan.id, responses: [], misfiled, source: group.id, target: groups[0] };
+    },
+    jobs: () => [{ name: "FaceRepairScan", data: { scanId: repairCase.scan } }],
+    after: async (who) => {
+      const call = async (label: string, method: string, path: string, body?: unknown) => {
+        const response = await fetch(`${urls[who]}/api/admin/face-repair${path}`, {
+          method,
+          headers: { "x-api-key": adminKey, "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        const text = await response.text();
+        repairCase.responses.push({ label, status: response.status, type: response.headers.get("content-type"), body: text });
+        return text ? JSON.parse(text) : undefined;
+      };
+      const { source, target, misfiled } = repairCase;
+      await call("latest", "GET", "/scan/latest");
+      const flagged = await call("person faces", "GET", `/scan/person/${source}`);
+      await call("cluster faces", "POST", `/scan/person/${target}/cluster-faces`, { page: 0, size: 3 });
+      await call("metadata", "GET", `/person/${source}`);
+      const faces = (flagged?.flaggedFaces ?? []).map((f: any) => f.assetFaceId);
+      await call("resolve", "POST", "/resolve", { personId: source, moveToPerson: [{ destinationPersonId: target, faceIds: faces.slice(0, 1), lock: true }], stay: faces.slice(1) });
+      await call("latest after", "GET", "/scan/latest");
+      await call("resolutions", "GET", "/resolutions");
+      await call("unconfirm", "POST", "/unconfirm", { assetFaceIds: misfiled });
+      await call("decline", "POST", "/decline", { persons: [{ personId: target, suspectedOwnerIds: [source] }] });
+      await call("declines", "GET", "/decline");
+      const thumbnail = await fetch(`${urls[who]}/api/admin/face-repair/faces/${misfiled[0]}/thumbnail`, { headers: { "x-api-key": adminKey } });
+      const bytes = new Uint8Array(await thumbnail.arrayBuffer());
+      repairCase.responses.push({ label: "thumbnail", status: thumbnail.status, sha1: createHash("sha1").update(bytes).digest("hex") });
+      const preview = await fetch(`${urls[who]}/api/admin/face-repair/faces/${misfiled[0]}/preview`, { headers: { "x-api-key": adminKey } });
+      repairCase.responses.push({ label: "preview", status: preview.status, type: preview.headers.get("content-type"), length: (await preview.arrayBuffer()).byteLength });
+    },
+    capture: async () => {
+      const people = await peopleCapture();
+      let text = JSON.stringify(repairCase.responses).replaceAll(repairCase.scan, "<scan>");
+      for (const [id, key] of people.keys) text = text.replaceAll(id, key);
+      text = text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g, "<date>").replace(/"id\\":\\"[0-9a-f-]{36}/g, '"id\\":\\"<id>');
+      const scans = await sql`select status, params, totals, error from face_repair_scan`;
+      const flaggedRows = keyed(stable(await sql`select "assetFaceId", "personGroupId", "suspectedOwnerId" from face_repair_scan_flagged_face order by "assetFaceId"`), people.keys);
+      return {
+        rows: { ...people.rows, responses: JSON.parse(text), scans, flagged: flaggedRows },
+        files: [],
+        keys: people.keys,
+      };
+    },
+  },
+  hlsFlow("hls", (ffmpeg) => (ffmpeg.realtime = { enabled: true, videoCodecs: ["h264", "hevc"], resolutions: [480, 720] })),
+  // production's settings: intel quick sync with gallery's default real time codecs and resolutions.
+  hlsFlow("hls-qsv", (ffmpeg) =>
+    Object.assign(ffmpeg, { accel: "qsv", accelDecode: false, realtime: { enabled: true, videoCodecs: ["h264", "hevc"], resolutions: [480, 720, 1080] } }),
+  ),
+  {
+    // gallery's editor job: crop, rotate and mirror give edited thumbnails, a trim gives an edited video.
+    name: "edits",
+    queues: ["editor"],
+    prepare: async () => {
+      const images = await sql`select a.id from asset a join asset_exif e on e."assetId" = a.id where a.id in ${sql(sampleIds)} and a.type = 'IMAGE' and a."livePhotoVideoId" is null and e."exifImageWidth" > 200 order by a.id limit 2`;
+      const [video] = await sql`select id, duration from asset where id in ${sql(sampleIds)} and type = 'VIDEO' and duration > 4000 order by id limit 1`;
+      editCase = { images: images.map((r: { id: string }) => r.id), video: video?.id };
+      await sql`delete from asset_edit where "assetId" in ${sql(sampleIds)}`;
+      const [a, b] = editCase.images;
+      await sql`insert into asset_edit ("assetId", sequence, action, parameters) values
+        (${a}, 0, 'crop', ${{ x: 10, y: 20, width: 150, height: 120 }}), (${a}, 1, 'rotate', ${{ angle: 90 }}),
+        (${b}, 0, 'mirror', ${{ axis: "horizontal" }}), (${b}, 1, 'mirror', ${{ axis: "vertical" }}), (${b}, 2, 'rotate', ${{ angle: 180 }})`;
+      if (video) {
+        await sql`insert into asset_edit ("assetId", sequence, action, parameters) values (${video.id}, 0, 'trim', ${{ startTime: 1, endTime: 3.5, originalDuration: video.duration / 1000 }})`;
+      }
+    },
+    jobs: () => [...editCase.images, editCase.video].filter(Boolean).map((id) => ({ name: "AssetEditThumbnailGeneration", data: { id } })),
+    capture: async () => {
+      const ids = [...editCase.images, editCase.video].filter(Boolean);
+      const files = await sql`select "assetId", type, path, "isEdited", "isProgressive", "isTransparent" from asset_file where "assetId" in ${sql(ids)} order by "assetId", type, "isEdited"`;
+      const assets = await sql`select id, thumbhash, width, height, duration from asset where id in ${sql(ids)} order by id`;
+      const faces = await sql`select "assetId", "isVisible" from asset_face where "assetId" in ${sql(ids)} order by "assetId", id`;
+      return {
+        rows: { asset_file: stable(files), asset: stable(assets), asset_face: stable(faces) },
+        files: files.filter((f: { isEdited: boolean }) => f.isEdited).map((f: { path: string }) => f.path),
+      };
+    },
+    minPsnr: 40,
+  },
+  {
+    // edits removed: the edited files go, a video gets its thumbnails queued again.
+    name: "edits-undo",
+    queues: ["editor"],
+    prepare: async () => {
+      const [image] = await sql`select id, "ownerId" from asset where id in ${sql(sampleIds)} and type = 'IMAGE' order by id limit 1`;
+      const [video] = await sql`select id, "ownerId" from asset where id in ${sql(sampleIds)} and type = 'VIDEO' order by id limit 1`;
+      editCase = { images: [image.id], video: video?.id };
+      await sql`delete from asset_edit where "assetId" in ${sql(sampleIds)}`;
+      for (const asset of [image, video].filter(Boolean)) {
+        for (const type of ["thumbnail", "preview"]) {
+          const path = join(media, "thumbs", asset.ownerId, "xx", "xx", `${asset.id}_${type}_edited.jpeg`);
+          await sql`insert into asset_file ("assetId", type, path, "isEdited") values (${asset.id}, ${type}, ${path}, true) on conflict ("assetId", type, "isEdited") do update set path = excluded.path`;
+        }
+      }
+      if (video) {
+        const path = join(media, "encoded-video", video.ownerId, `${video.id}_edited.mp4`);
+        await sql`insert into asset_file ("assetId", type, path, "isEdited") values (${video.id}, 'encoded_video', ${path}, true) on conflict ("assetId", type, "isEdited") do update set path = excluded.path`;
+      }
+    },
+    jobs: () => [...editCase.images, editCase.video].filter(Boolean).map((id) => ({ name: "AssetEditThumbnailGeneration", data: { id } })),
+    capture: async () => {
+      const ids = [...editCase.images, editCase.video].filter(Boolean);
+      const files = await sql`select "assetId", type, path, "isEdited" from asset_file where "assetId" in ${sql(ids)} order by "assetId", type, "isEdited"`;
+      const assets = await sql`select id, thumbhash, width, height from asset where id in ${sql(ids)} order by id`;
+      return { rows: { asset_file: stable(files), asset: stable(assets) }, files: [] };
+    },
+  },
+  {
     // the album invite, album update and welcome jobs, through to the mails the smtp sink receives.
     name: "notify",
     queues: ["notifications"],
@@ -1098,8 +1306,37 @@ const jobFlows: JobFlow[] = [
   },
 ];
 
+const urls: Record<Who, string> = { gallery, imora: "http://127.0.0.1:2286" };
+async function ready(who: Who) {
+  for (let i = 0; i < 120; i++) {
+    if (await fetch(`${urls[who]}/api/server/ping`).then((r) => r.ok).catch(() => false)) return;
+    await Bun.sleep(500);
+  }
+  throw new Error(`${who} did not come back`);
+}
+
+// what the hls flow played, read back by its capture.
+let hlsCase: { responses: unknown[]; files: string[] } = { responses: [], files: [] };
+const hlsOut = "/opt/imora-parity/hls-capture";
+
+// what the face repair flow saw, read back by its capture.
+let repairCase: { scan: string; responses: unknown[]; misfiled: string[]; source: string; target: string } = { scan: "", responses: [], misfiled: [], source: "", target: "" };
+
+// faces grouped by nearest neighbours within `max`, like a recognition run would.
+async function clusterFaces(max: number) {
+  const faces = await sql`select f.id from asset_face f where f."assetId" in ${sql(sampleIds)} order by f.id`;
+  const parent = new Map<string, string>(faces.map((f: any) => [f.id, f.id]));
+  const find = (id: string): string => (parent.get(id) === id ? id : find(parent.get(id)!));
+  const pairs = await sql`select a."faceId" as a, b."faceId" as b from face_search a join face_search b on a."faceId" < b."faceId" and (a.embedding <=> b.embedding) <= ${max}`;
+  for (const { a, b } of pairs) parent.set(find(a), find(b));
+  const clusters = new Map<string, string[]>();
+  for (const { id } of faces) clusters.set(find(id), [...(clusters.get(find(id)) ?? []), id]);
+  return [...clusters.values()].sort((x, y) => y.length - x.length || x[0].localeCompare(y[0]));
+}
+
 // what the notify flow set up, read back by its capture.
 let notifyCase: any = {};
+let editCase: { images: string[]; video?: string } = { images: [] };
 const sink = "http://127.0.0.1:9999/smtp/messages";
 // what the trash flow set up, read back by its capture.
 let trashCase: any = {};
@@ -1112,8 +1349,19 @@ async function runJob(flow: JobFlow, who: Who): Promise<Capture> {
   await pauseAll();
   await flow.prepare();
   const started = Date.now();
+  if (flow.drive) {
+    const other: Who = who === "gallery" ? "imora" : "gallery";
+    Bun.spawnSync(["systemctl", "stop", `imora-parity-${other}`]);
+    try {
+      await flow.drive(who);
+    } finally {
+      Bun.spawnSync(["systemctl", "start", `imora-parity-${other}`]);
+      await ready(other);
+    }
+  }
   await queue(who, flow.queues[0]).addBulk(flow.jobs().map((job) => ({ ...job, opts: { removeOnComplete: true } })));
   await work(who, flow.queues);
+  await flow.after?.(who);
   const { rows, files, keys } = await flow.capture();
   await flow.cleanup?.();
   const rename = (value: Record<string, unknown[]>) => {
@@ -1149,7 +1397,7 @@ await setup();
 await ensureThumbs();
 if (!filter || ["duplicates", "classification"].some((name) => name.includes(filter) || filter.includes(name))) await ensureEmbeddings();
 if (!filter || "pet-recognition".includes(filter)) await ensurePets();
-if (!filter || ["face-detection", "recognition", "identity-backfill", "suggestions"].some((name) => name.includes(filter) || filter.includes(name))) await ensureFaces();
+if (!filter || ["face-detection", "recognition", "identity-backfill", "suggestions", "face-repair"].some((name) => name.includes(filter) || filter.includes(name))) await ensureFaces();
 let differing = 0;
 for (const flow of jobFlows) {
   if (filter && !flow.name.includes(filter)) continue;
@@ -1195,6 +1443,7 @@ for (const flow of jobFlows) {
   console.log(`${problems.length ? "FAIL" : "ok  "} ${flow.name}${summary}`);
   // VERBOSE shows what the flow captured, to tell real work apart from two servers doing nothing.
   if (process.env.VERBOSE) console.log(JSON.stringify(i.rows, null, 1).slice(0, 4000));
+  if (process.env.VERBOSE) console.log("queued", JSON.stringify({ gallery: g.queued, imora: i.queued }));
   if (problems.length > 20) {
     // where the differences are, then the full list on disk.
     const counts = new Map<string, number>();

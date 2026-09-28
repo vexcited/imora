@@ -2171,3 +2171,66 @@ ALTER TABLE ONLY public.storage_migration_log
     ADD CONSTRAINT storage_migration_log_pkey PRIMARY KEY (id);
 CREATE INDEX "IDX_storage_migration_log_batchId" ON public.storage_migration_log USING btree ("batchId");
 CREATE INDEX "IDX_storage_migration_log_entityId" ON public.storage_migration_log USING btree ("entityId");
+
+-- gallery's real time hls sessions.
+CREATE TABLE public.video_stream_session (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "assetId" uuid NOT NULL,
+    "expiresAt" timestamp with time zone NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+ALTER TABLE ONLY public.video_stream_session
+    ADD CONSTRAINT video_stream_session_pkey PRIMARY KEY (id);
+CREATE INDEX "video_stream_session_assetId_idx" ON public.video_stream_session USING btree ("assetId");
+CREATE INDEX "video_stream_session_expiresAt_idx" ON public.video_stream_session USING btree ("expiresAt");
+ALTER TABLE ONLY public.video_stream_session
+    ADD CONSTRAINT "video_stream_session_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES public.asset(id) ON DELETE CASCADE;
+
+-- gallery's admin face repair.
+CREATE TABLE public.face_repair_scan (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    "requestedBy" uuid,
+    params jsonb,
+    totals jsonb,
+    persons jsonb DEFAULT '[]'::jsonb NOT NULL,
+    progress jsonb,
+    error text,
+    "startedAt" timestamp with time zone,
+    "finishedAt" timestamp with time zone,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE TABLE public.face_repair_scan_flagged_face (
+    id uuid DEFAULT public.immich_uuid_v7() NOT NULL,
+    "scanId" uuid NOT NULL,
+    "assetFaceId" uuid NOT NULL,
+    "personGroupId" uuid NOT NULL,
+    "suspectedOwnerId" uuid NOT NULL
+);
+ALTER TABLE ONLY public.face_repair_scan_flagged_face
+    ADD CONSTRAINT face_repair_scan_flagged_face_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.face_repair_scan
+    ADD CONSTRAINT face_repair_scan_pkey PRIMARY KEY (id);
+CREATE INDEX "face_repair_scan_flagged_face_scanId_personGroupId_idx" ON public.face_repair_scan_flagged_face USING btree ("scanId", "personGroupId");
+CREATE UNIQUE INDEX face_repair_scan_in_flight_uq ON public.face_repair_scan USING btree ((true)) WHERE ((status)::text = ANY ((ARRAY['pending'::character varying, 'running'::character varying])::text[]));
+ALTER TABLE ONLY public.face_repair_scan_flagged_face
+    ADD CONSTRAINT "face_repair_scan_flagged_face_scanId_fkey" FOREIGN KEY ("scanId") REFERENCES public.face_repair_scan(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.face_repair_scan
+    ADD CONSTRAINT "face_repair_scan_requestedBy_fkey" FOREIGN KEY ("requestedBy") REFERENCES public."user"(id) ON DELETE SET NULL;
+
+-- `isEdited` follows the asset's edits, like production.
+CREATE OR REPLACE FUNCTION public.asset_edit_insert() RETURNS trigger LANGUAGE plpgsql AS $function$
+    BEGIN
+      UPDATE asset SET "isEdited" = true FROM inserted_edit WHERE asset.id = inserted_edit."assetId" AND NOT asset."isEdited";
+      RETURN NULL;
+    END
+  $function$;
+CREATE OR REPLACE FUNCTION public.asset_edit_delete() RETURNS trigger LANGUAGE plpgsql AS $function$
+    BEGIN
+      UPDATE asset SET "isEdited" = false FROM deleted_edit
+      WHERE asset.id = deleted_edit."assetId" AND asset."isEdited" AND NOT EXISTS (SELECT FROM asset_edit edit WHERE edit."assetId" = asset.id);
+      RETURN NULL;
+    END
+  $function$;
+CREATE TRIGGER asset_edit_insert AFTER INSERT ON public.asset_edit REFERENCING NEW TABLE AS inserted_edit FOR EACH STATEMENT EXECUTE FUNCTION asset_edit_insert();
+CREATE TRIGGER asset_edit_delete AFTER DELETE ON public.asset_edit REFERENCING OLD TABLE AS deleted_edit FOR EACH STATEMENT WHEN ((pg_trigger_depth() = 0)) EXECUTE FUNCTION asset_edit_delete();
