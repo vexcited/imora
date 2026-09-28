@@ -353,8 +353,12 @@ fn nullable(sql: &mut Sql, value: Option<impl ToString>, cast: &str) -> String {
 }
 
 /// `lockedProperties` after appending `columns`, as kysely writes `distinctLocked`.
-fn distinct_locked(sql: &mut Sql, columns: &[&str]) -> String {
-    let list = sql.param(format!("{{{}}}", columns.join(",")));
+///
+/// the list is a constant in the sql: a text parameter cast to an array hides its length from the
+/// planner, which then orders the distinct values differently from gallery's typed parameter.
+pub(crate) fn distinct_locked(_sql: &mut Sql, columns: &[&str]) -> String {
+    assert!(columns.iter().all(|c| c.chars().all(|ch| ch.is_ascii_alphabetic())), "locked property names are fixed");
+    let list = format!("'{{{}}}'", columns.join(","));
     format!(
         r#"nullif(array(select distinct unnest("asset_exif"."lockedProperties" || {list}::character varying[])), '{{}}')"#
     )
@@ -455,7 +459,7 @@ async fn update_exif(db: &mut toasty::Db, id: Uuid, fields: &UpdateFields) -> Ap
     Ok(true)
 }
 
-async fn queue(state: &AppState, items: Vec<JobItem>) -> ApiResult<()> {
+pub(crate) async fn queue(state: &AppState, items: Vec<JobItem>) -> ApiResult<()> {
     state.jobs.queue_all(items).await.map_err(ApiError::internal)
 }
 
@@ -527,7 +531,11 @@ async fn visibilities(db: &mut toasty::Db, ids: &[Uuid]) -> ApiResult<HashMap<Uu
 }
 
 /// sets asset columns, `assetRepository.update` for one asset or `updateAll` for many.
-async fn set_assets(db: &mut toasty::Db, ids: &[Uuid], sets: &[(&str, Option<String>, &str)]) -> ApiResult<()> {
+pub(crate) async fn set_assets(
+    db: &mut toasty::Db,
+    ids: &[Uuid],
+    sets: &[(&str, Option<String>, &str)],
+) -> ApiResult<()> {
     if ids.is_empty() || sets.is_empty() {
         return Ok(());
     }
@@ -767,16 +775,8 @@ pub async fn restore(state: &AppState, auth: &AuthContext, ids: Vec<Uuid>) -> Ap
 pub async fn ocr(db: &mut toasty::Db, auth: &AuthContext, id: Uuid) -> ApiResult<String> {
     access::require(db, auth, Permission::AssetRead, &[id]).await?;
 
-    let mut sql = Sql::default();
-    let asset = sql.param(id);
-    sql.push(&format!(
-        r#"select (select count(*) from "asset_edit" where "asset_edit"."assetId" = "asset"."id")::text from "asset"
-        inner join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where "asset"."id" = {asset}::uuid"#
-    ));
-    let edits = sql.text(db).await?.ok_or_else(|| ApiError::bad_request("Asset not found"))?;
-    if edits != "0" {
-        return Err(unsupported("text recognition on edited assets"));
-    }
+    let (edits, size) =
+        crate::transform::edits_and_size(db, id).await?.ok_or_else(|| ApiError::bad_request("Asset not found"))?;
 
     let mut sql = Sql::default();
     let asset = sql.param(id);
@@ -788,7 +788,18 @@ pub async fn ocr(db: &mut toasty::Db, auth: &AuthContext, id: Uuid) -> ApiResult
         ) as t"#,
         iso(r#""asset_ocr"."updatedAt""#)
     ));
-    Ok(sql.text(db).await?.unwrap_or_else(|| "[]".into()))
+    let text = sql.text(db).await?.unwrap_or_else(|| "[]".into());
+    if edits.is_empty() {
+        return Ok(text);
+    }
+    // the boxes follow the photo through its edits, like `transformOcrBoundingBox`.
+    let mut rows: Vec<Value> = serde_json::from_str(&text).map_err(ApiError::internal)?;
+    for row in &mut rows {
+        if let Some(item) = row.as_object_mut() {
+            crate::transform::ocr_box(item, &crate::transform::Edits(&edits), size);
+        }
+    }
+    Ok(Value::Array(rows).to_string())
 }
 
 #[cfg(test)]
