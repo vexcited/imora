@@ -1,7 +1,7 @@
 //! people and faces, gallery's `PersonService` and the face identity reads behind its people page.
 //!
 //! gallery queues jobs after several of these writes (person thumbnails, space metadata backfills,
-//! suggestion scans, file deletes). imora runs no jobs, so it writes what the request itself writes.
+//! suggestion scans, file deletes), so these take the job queue and queue the same ones.
 
 pub mod edit;
 pub mod list;

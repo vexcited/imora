@@ -119,7 +119,12 @@ pub async fn list(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: Sugges
 }
 
 /// `confirmFaceSuggestion`: claim the queue row, then place the face on the person in one transaction.
-pub async fn confirm(db: &mut toasty::Db, auth: &AuthContext, params: SuggestionParams) -> ApiResult<Value> {
+pub async fn confirm(
+    db: &mut toasty::Db,
+    jobs: &crate::jobs::Jobs,
+    auth: &AuthContext,
+    params: SuggestionParams,
+) -> ApiResult<Value> {
     let config = SystemConfig::load(db).await?.machine_learning.facial_recognition;
     if !config.suggestions_enabled() {
         return Ok(json!({ "acted": false }));
@@ -182,14 +187,16 @@ pub async fn confirm(db: &mut toasty::Db, auth: &AuthContext, params: Suggestion
     tx.commit().await?;
 
     if person["faceAssetId"].is_null() {
-        edit::new_feature_photo(db, &[(person["ownerId"].clone(), id)]).await?;
+        let items = edit::new_feature_photo(db, &[(person["ownerId"].clone(), id)]).await?;
+        edit::queue(jobs, items).await?;
     }
     let other = &row["person"];
     if other.is_object()
         && other["faceAssetId"].as_str() == Some(&face.to_string())
         && let Some(group) = uuid_of(&other["personGroupId"])
     {
-        edit::new_feature_photo(db, &[(other["ownerId"].clone(), group)]).await?;
+        let items = edit::new_feature_photo(db, &[(other["ownerId"].clone(), group)]).await?;
+        edit::queue(jobs, items).await?;
     }
     Ok(json!({ "acted": true }))
 }

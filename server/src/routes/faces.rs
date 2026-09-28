@@ -24,7 +24,7 @@ async fn create(
     auth: Auth<perm::FaceCreate>,
     Body(dto): Body<FaceCreate>,
 ) -> ApiResult<StatusCode> {
-    edit::create_face(&mut state.db(), &auth, dto).await?;
+    edit::create_face(&mut state.db(), &state.jobs, &auth, dto).await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -42,7 +42,7 @@ async fn reassign(
     Id(id): Id,
     Body(dto): Body<FaceId>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(edit::reassign_by_id(&mut state.db(), &auth, id, dto).await?))
+    Ok(Json(edit::reassign_by_id(&mut state.db(), &state.jobs, &auth, id, dto).await?))
 }
 
 async fn delete(

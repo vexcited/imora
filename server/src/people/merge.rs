@@ -16,6 +16,7 @@ use crate::{
     db::raw::Sql,
     error::{ApiError, ApiResult},
     http::{Dto, Validator},
+    jobs::{JobItem, Jobs},
 };
 
 /// `MergePersonDto`.
@@ -233,12 +234,19 @@ async fn build_plan(
 
 /// `mergePersonProfile`: the source's faces and verdicts move to the target, blank fields are
 /// filled in from the source, then the source is deleted with its empty group.
-async fn merge_profile(tx: &mut dyn toasty::Executor, source: Uuid, target: Uuid, identity: Uuid) -> ApiResult<bool> {
+/// `mergePersonProfile`: whether the target needs a new feature face, and the source's thumbnail.
+async fn merge_profile(
+    tx: &mut dyn toasty::Executor,
+    source: Uuid,
+    target: Uuid,
+    identity: Uuid,
+) -> ApiResult<(bool, Option<String>)> {
     let mut sql = Sql::default();
     let ids = sql.uuids(&[source, target]);
     sql.push(&format!(
         r#"select json_build_object('id', "personGroupId", 'name', "name", 'birthDate', to_char("birthDate", 'YYYY-MM-DD'),
-          'color', "color", 'species', "species", 'faceAssetId', "faceAssetId")::text from "person" where "personGroupId" = any({ids})"#
+          'color', "color", 'species', "species", 'faceAssetId', "faceAssetId", 'thumbnailPath', "thumbnailPath")::text
+        from "person" where "personGroupId" = any({ids})"#
     ));
     let rows = json_rows(sql, tx).await?;
     let row = |id: Uuid| rows.iter().find(|r| uuid_of(&r["id"]) == Some(id)).cloned();
@@ -333,7 +341,8 @@ async fn merge_profile(tx: &mut dyn toasty::Executor, source: Uuid, target: Uuid
         target,
     )
     .await?;
-    Ok(needs_repair)
+    let thumbnail = source_row["thumbnailPath"].as_str().filter(|path| !path.is_empty()).map(str::to_string);
+    Ok((needs_repair, thumbnail))
 }
 
 /// runs `statement` with `$S` and `$T` bound to the source and target people.
@@ -464,8 +473,16 @@ async fn merge_identities(tx: &mut dyn toasty::Executor, target: Uuid, sources: 
     Ok(())
 }
 
+/// what a merge queues once it committed, `ExecutedPlanFollowUps`.
+#[derive(Default)]
+struct FollowUps {
+    deleted_thumbnails: Vec<String>,
+    feature_face_jobs: Vec<JobItem>,
+}
+
 /// locks the plan's identities and people, then merges, `executePlanInTransaction`.
-async fn execute_plan(tx: &mut dyn toasty::Executor, plan: &Plan) -> ApiResult<()> {
+async fn execute_plan(tx: &mut dyn toasty::Executor, plan: &Plan) -> ApiResult<FollowUps> {
+    let mut follow_ups = FollowUps::default();
     let mut identities: Vec<Uuid> = vec![plan.target_identity];
     identities.extend(&plan.source_identities);
     let mut unique: Vec<String> = identities.iter().map(Uuid::to_string).collect::<HashSet<_>>().into_iter().collect();
@@ -481,11 +498,14 @@ async fn execute_plan(tx: &mut dyn toasty::Executor, plan: &Plan) -> ApiResult<(
     for (target, sources) in &plan.merges {
         let mut repair = false;
         for source in sources {
-            repair |= merge_profile(tx, *source, *target, plan.target_identity).await?;
+            let (needs_repair, thumbnail) = merge_profile(tx, *source, *target, plan.target_identity).await?;
+            repair |= needs_repair;
+            follow_ups.deleted_thumbnails.extend(thumbnail);
         }
         link_person_faces(tx, *target, plan.target_identity).await?;
         if repair && let Some(person) = find(tx, *target).await? {
-            edit::new_feature_photo(tx, &[(person["ownerId"].clone(), *target)]).await?;
+            let jobs = edit::new_feature_photo(tx, &[(person["ownerId"].clone(), *target)]).await?;
+            follow_ups.feature_face_jobs.extend(jobs);
         }
     }
     for person in &plan.repoints {
@@ -494,11 +514,43 @@ async fn execute_plan(tx: &mut dyn toasty::Executor, plan: &Plan) -> ApiResult<(
         sql.push(&format!(r#"update "person" set "identityId" = {identity}::uuid where "personGroupId" = {id}::uuid"#));
         sql.try_execute(tx).await.map_err(ApiError::internal)?;
     }
-    merge_identities(tx, plan.target_identity, &plan.source_identities).await
+    merge_identities(tx, plan.target_identity, &plan.source_identities).await?;
+    Ok(follow_ups)
+}
+
+/// `queueFollowUpsBestEffort`: the space metadata backfill, feature face thumbnails and the source
+/// thumbnails' `FileDelete`, deduplicated. the merge already committed, so a failure is only logged.
+async fn queue_follow_ups(jobs: &Jobs, plan: &Plan, follow_ups: FollowUps) {
+    let mut items =
+        vec![JobItem::new("SharedSpacePersonMetadataBackfill", json!({ "identityId": plan.target_identity }))];
+    let mut seen = HashSet::new();
+    items.extend(follow_ups.feature_face_jobs);
+    items.retain(|item| seen.insert(format!("{}:{}", item.name, item.data)));
+    let mut files: Vec<String> = Vec::new();
+    for file in follow_ups.deleted_thumbnails {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    if !files.is_empty() {
+        items.push(JobItem::new("FileDelete", json!({ "files": files })));
+    }
+    for item in items {
+        if let Err(error) = jobs.queue(item).await {
+            tracing::error!("Failed to queue merge propagation follow-up jobs: {error}");
+            return;
+        }
+    }
 }
 
 /// `mergePersonalPeople`, run in one transaction.
-async fn merge_personal(db: &mut toasty::Db, actor: Uuid, target: Uuid, sources: &[Uuid]) -> ApiResult<()> {
+async fn merge_personal(
+    db: &mut toasty::Db,
+    jobs: &Jobs,
+    actor: Uuid,
+    target: Uuid,
+    sources: &[Uuid],
+) -> ApiResult<()> {
     let mut tx = db.transaction().await?;
     advisory_lock(&mut tx, None).await?;
     let mut source_ids: Vec<Uuid> = Vec::new();
@@ -527,9 +579,9 @@ async fn merge_personal(db: &mut toasty::Db, actor: Uuid, target: Uuid, sources:
     }
     let (target_profile, source_profiles) = ensure_identities(&mut tx, target_profile, source_profiles).await?;
     let plan = build_plan(&mut tx, actor, &target_profile, &source_profiles).await?;
-    execute_plan(&mut tx, &plan).await?;
+    let follow_ups = execute_plan(&mut tx, &plan).await?;
     tx.commit().await?;
-    // gallery queues the space metadata backfill, thumbnail and file delete jobs here.
+    queue_follow_ups(jobs, &plan, follow_ups).await;
     Ok(())
 }
 
@@ -548,7 +600,13 @@ async fn ensure_identities(
 }
 
 /// `PersonService.mergePerson`, the legacy `POST /people/:id/merge`.
-pub async fn merge_into(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: MergePerson) -> ApiResult<Value> {
+pub async fn merge_into(
+    db: &mut toasty::Db,
+    jobs: &Jobs,
+    auth: &AuthContext,
+    id: Uuid,
+    dto: MergePerson,
+) -> ApiResult<Value> {
     if dto.ids.is_empty() {
         return Err(ApiError::bad_request("No people selected for merge"));
     }
@@ -573,12 +631,12 @@ pub async fn merge_into(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: 
     if !failures.is_empty() {
         return Ok(Value::Array(failures));
     }
-    merge_personal(db, auth.user.id, id, &dto.ids).await?;
+    merge_personal(db, jobs, auth.user.id, id, &dto.ids).await?;
     Ok(Value::Array(dto.ids.iter().map(|id| json!({ "id": id, "success": true })).collect()))
 }
 
 /// `PersonService.mergePeople`, the first id survives.
-pub async fn merge(db: &mut toasty::Db, auth: &AuthContext, dto: MergePerson) -> ApiResult<Value> {
+pub async fn merge(db: &mut toasty::Db, jobs: &Jobs, auth: &AuthContext, dto: MergePerson) -> ApiResult<Value> {
     if dto.ids.len() < 2 {
         return Err(ApiError::bad_request("At least two people are required for merging"));
     }
@@ -586,11 +644,11 @@ pub async fn merge(db: &mut toasty::Db, auth: &AuthContext, dto: MergePerson) ->
         return Err(ApiError::bad_request("Cannot merge a person into themselves"));
     }
     let (id, rest) = (dto.ids[0], dto.ids[1..].to_vec());
-    merge_into(db, auth, id, MergePerson { ids: rest }).await
+    merge_into(db, jobs, auth, id, MergePerson { ids: rest }).await
 }
 
 /// `mergeScopedProfiles`, `POST /people/same-person`.
-pub async fn merge_scoped(db: &mut toasty::Db, auth: &AuthContext, dto: MergeScoped) -> ApiResult<()> {
+pub async fn merge_scoped(db: &mut toasty::Db, jobs: &Jobs, auth: &AuthContext, dto: MergeScoped) -> ApiResult<()> {
     let actor = auth.user.id;
     let refs: Vec<&ProfileRef> = std::iter::once(&dto.target).chain(dto.sources.iter()).collect();
     if refs.iter().any(|r| r.kind == "space-person") {
@@ -622,8 +680,9 @@ pub async fn merge_scoped(db: &mut toasty::Db, auth: &AuthContext, dto: MergeSco
     lock_people(&mut tx, &people).await?;
     let (target, sources) = ensure_identities(&mut tx, target, sources).await?;
     let plan = build_plan(&mut tx, actor, &target, &sources).await?;
-    execute_plan(&mut tx, &plan).await?;
+    let follow_ups = execute_plan(&mut tx, &plan).await?;
     tx.commit().await?;
+    queue_follow_ups(jobs, &plan, follow_ups).await;
     Ok(())
 }
 
@@ -635,7 +694,7 @@ fn not_accessible() -> ApiError {
 }
 
 /// `detachScopedPerson`: the person leaves its identity for a fresh one.
-pub async fn detach(db: &mut toasty::Db, auth: &AuthContext, dto: Detach) -> ApiResult<()> {
+pub async fn detach(db: &mut toasty::Db, jobs: &Jobs, auth: &AuthContext, dto: Detach) -> ApiResult<()> {
     let actor = auth.user.id;
     let not_found = || ApiError::bad_request("Person was not found or is not accessible");
     if dto.profile.kind == "space-person" {
@@ -734,8 +793,7 @@ pub async fn detach(db: &mut toasty::Db, auth: &AuthContext, dto: Detach) -> Api
         }
     }
     tx.commit().await?;
-    // gallery queues the space metadata backfill here.
-    Ok(())
+    edit::queue(jobs, vec![JobItem::new("SharedSpacePersonMetadataBackfill", json!({}))]).await
 }
 
 async fn face_ids(db: &mut dyn toasty::Executor, person: Uuid) -> ApiResult<Vec<Uuid>> {

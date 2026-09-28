@@ -70,7 +70,7 @@ async fn update_all(
     auth: Auth<perm::PersonUpdate>,
     Body(dto): Body<PeopleUpdate>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(edit::update_all(&mut state.db(), &auth, dto).await?))
+    Ok(Json(edit::update_all(&mut state.db(), &state.jobs, &auth, dto).await?))
 }
 
 async fn delete_all(
@@ -78,7 +78,7 @@ async fn delete_all(
     auth: Auth<perm::PersonDelete>,
     Body(dto): Body<BulkIds>,
 ) -> ApiResult<StatusCode> {
-    edit::delete_all(&mut state.db(), &auth, dto.ids).await?;
+    edit::delete_all(&mut state.db(), &state.jobs, &auth, dto.ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -87,7 +87,7 @@ async fn same_person(
     auth: Auth<perm::PersonMerge>,
     Body(dto): Body<MergeScoped>,
 ) -> ApiResult<StatusCode> {
-    merge::merge_scoped(&mut state.db(), &auth, dto).await?;
+    merge::merge_scoped(&mut state.db(), &state.jobs, &auth, dto).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -96,7 +96,7 @@ async fn detach(
     auth: Auth<perm::PersonMerge>,
     Body(dto): Body<Detach>,
 ) -> ApiResult<StatusCode> {
-    merge::detach(&mut state.db(), &auth, dto).await?;
+    merge::detach(&mut state.db(), &state.jobs, &auth, dto).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -121,7 +121,7 @@ async fn merge_people(
     auth: Auth<perm::PersonMerge>,
     Body(dto): Body<MergePerson>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(merge::merge(&mut state.db(), &auth, dto).await?))
+    Ok(Json(merge::merge(&mut state.db(), &state.jobs, &auth, dto).await?))
 }
 
 async fn get_one(State(state): State<AppState>, auth: Auth<perm::PersonRead>, Id(id): Id) -> ApiResult<Json<Value>> {
@@ -134,7 +134,7 @@ async fn update(
     Id(id): Id,
     Body(dto): Body<PersonUpdate>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(edit::update(&mut state.db(), &auth, id, dto).await?))
+    Ok(Json(edit::update(&mut state.db(), &state.jobs, &auth, id, dto).await?))
 }
 
 async fn delete_one(
@@ -142,7 +142,7 @@ async fn delete_one(
     auth: Auth<perm::PersonDelete>,
     Id(id): Id,
 ) -> ApiResult<StatusCode> {
-    edit::delete_all(&mut state.db(), &auth, vec![id]).await?;
+    edit::delete_all(&mut state.db(), &state.jobs, &auth, vec![id]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -173,7 +173,7 @@ async fn representative_face(
     Id(id): Id,
     Body(dto): Body<RepresentativeFace>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(edit::representative_face(&mut state.db(), &auth, id, dto).await?))
+    Ok(Json(edit::representative_face(&mut state.db(), &state.jobs, &auth, id, dto).await?))
 }
 
 async fn person_statistics(
@@ -190,7 +190,7 @@ async fn reassign(
     Id(id): Id,
     Body(dto): Body<FaceUpdate>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(edit::reassign(&mut state.db(), &auth, id, dto).await?))
+    Ok(Json(edit::reassign(&mut state.db(), &state.jobs, &auth, id, dto).await?))
 }
 
 async fn merge_into(
@@ -199,7 +199,7 @@ async fn merge_into(
     Id(id): Id,
     Body(dto): Body<MergePerson>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(merge::merge_into(&mut state.db(), &auth, id, dto).await?))
+    Ok(Json(merge::merge_into(&mut state.db(), &state.jobs, &auth, id, dto).await?))
 }
 
 async fn face_suggestions(
@@ -216,7 +216,7 @@ async fn confirm_suggestion(
     auth: Auth<perm::PersonUpdate>,
     Params(params): Params<SuggestionParams>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(suggestions::confirm(&mut state.db(), &auth, params).await?))
+    Ok(Json(suggestions::confirm(&mut state.db(), &state.jobs, &auth, params).await?))
 }
 
 async fn reject_suggestion(

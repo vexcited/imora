@@ -12,6 +12,7 @@ use crate::{
     db::raw::Sql,
     error::{ApiError, ApiResult},
     http::{Dto, Validator},
+    jobs::{JobItem, Jobs},
 };
 
 /// the fields `PersonCreateDto` and `PersonUpdateDto` share, in schema order.
@@ -242,7 +243,13 @@ pub async fn create(db: &mut toasty::Db, auth: &AuthContext, dto: PersonCreate) 
 }
 
 /// `PersonService.update`.
-pub async fn update(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: PersonUpdate) -> ApiResult<Value> {
+pub async fn update(
+    db: &mut toasty::Db,
+    jobs: &Jobs,
+    auth: &AuthContext,
+    id: Uuid,
+    dto: PersonUpdate,
+) -> ApiResult<Value> {
     access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
     let person = find_or_fail(db, id).await?;
     let mut face = None;
@@ -264,18 +271,33 @@ pub async fn update(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: Pers
         );
     }
     let updated = update_row(db, &person["ownerId"], id, face, &dto.fields).await?;
-    // gallery queues the thumbnail, space metadata and suggestion scan jobs here.
+    if face.is_some() {
+        queue(jobs, vec![thumbnail_job(&person["ownerId"], id)]).await?;
+    }
+    if let Some(identity) = uuid_of(&updated["identityId"])
+        && (dto.fields.name.is_some() || dto.fields.birth_date.is_some())
+    {
+        let job = JobItem::new("SharedSpacePersonMetadataBackfill", json!({ "identityId": identity }));
+        queue(jobs, vec![job]).await?;
+    }
+    let recognition = crate::system_config::SystemConfig::load(db).await?.machine_learning.facial_recognition;
+    let scannable = updated["name"].as_str().is_some_and(|name| !name.is_empty())
+        && updated["isHidden"] != json!(true)
+        && updated["type"] == json!("person");
+    if recognition.suggestions_enabled() && scannable && person["name"] != updated["name"] {
+        queue(jobs, vec![JobItem::new("PersonSuggestionScan", json!({ "id": id }))]).await?;
+    }
     Ok(map(&updated))
 }
 
 /// `PersonService.updateAll`, which reports each failure as unknown.
-pub async fn update_all(db: &mut toasty::Db, auth: &AuthContext, dto: PeopleUpdate) -> ApiResult<Value> {
+pub async fn update_all(db: &mut toasty::Db, jobs: &Jobs, auth: &AuthContext, dto: PeopleUpdate) -> ApiResult<Value> {
     let mut results = Vec::new();
     for (id, person) in dto.people {
         // the bulk path leaves `color` out.
         let fields = PersonFields { color: None, ..person.fields };
         let update = PersonUpdate { fields, feature_face_asset_id: person.feature_face_asset_id };
-        match self::update(db, auth, id, update).await {
+        match self::update(db, jobs, auth, id, update).await {
             Ok(_) => results.push(json!({ "id": id, "success": true })),
             Err(error) => {
                 tracing::error!("Unable to update {id} : {}", error.message);
@@ -287,19 +309,23 @@ pub async fn update_all(db: &mut toasty::Db, auth: &AuthContext, dto: PeopleUpda
 }
 
 /// `PersonService.deleteAll`.
-pub async fn delete_all(db: &mut toasty::Db, auth: &AuthContext, ids: Vec<Uuid>) -> ApiResult<()> {
+pub async fn delete_all(db: &mut toasty::Db, jobs: &Jobs, auth: &AuthContext, ids: Vec<Uuid>) -> ApiResult<()> {
     access::require(db, auth, Permission::PersonDelete, &ids).await?;
     if ids.is_empty() {
         return Ok(());
     }
+    // `removeAllPersonGroups`: the thumbnails go through a `FileDelete` job.
     let mut sql = Sql::default();
     let (owner, list) = (sql.param(auth.user.id), sql.uuids(&ids));
     sql.push(&format!(
-        r#"delete from "person" where "ownerId" = {owner}::uuid and "person"."personGroupId" = any({list})"#
+        r#"delete from "person" where "ownerId" = {owner}::uuid and "person"."personGroupId" = any({list})
+        returning "thumbnailPath""#
     ));
-    sql.try_execute(db).await.map_err(ApiError::internal)?;
-    // gallery queues a `FileDelete` for the thumbnails, imora leaves the files.
-    delete_empty_groups(db).await
+    let files: Vec<String> =
+        sql.text_rows(db).await?.into_iter().map(|row| row.into_iter().next().flatten().unwrap_or_default()).collect();
+    queue(jobs, vec![JobItem::new("FileDelete", json!({ "files": files }))]).await?;
+    delete_empty_groups(db).await?;
+    queue(jobs, vec![JobItem::new("SharedSpacePersonMetadataBackfill", json!({}))]).await
 }
 
 pub async fn delete_empty_groups(db: &mut dyn toasty::Executor) -> ApiResult<()> {
@@ -396,9 +422,10 @@ async fn reassign_face(db: &mut toasty::Db, face: Uuid, person: Uuid) -> ApiResu
     Ok(())
 }
 
-/// `createNewFeaturePhoto`: the first face left becomes the representative, gallery then queues
-/// the thumbnail job.
-pub async fn new_feature_photo(db: &mut dyn toasty::Executor, people: &[(Value, Uuid)]) -> ApiResult<()> {
+/// `createNewFeaturePhoto`: the first face left becomes the representative. returns the thumbnail
+/// jobs to queue, after the commit when it runs in a transaction.
+pub async fn new_feature_photo(db: &mut dyn toasty::Executor, people: &[(Value, Uuid)]) -> ApiResult<Vec<JobItem>> {
+    let mut jobs = Vec::new();
     for (owner, group) in people {
         let mut sql = Sql::default();
         let id = sql.param(group);
@@ -408,9 +435,20 @@ pub async fn new_feature_photo(db: &mut dyn toasty::Executor, people: &[(Value, 
         ));
         if let Some(face) = sql.uuids_column(db).await?.into_iter().next() {
             update_row(db, owner, *group, Some(face), &PersonFields::default()).await?;
+            jobs.push(thumbnail_job(owner, *group));
         }
     }
-    Ok(())
+    Ok(jobs)
+}
+
+/// `PersonGenerateThumbnail` for one person.
+pub fn thumbnail_job(owner: &Value, group: Uuid) -> JobItem {
+    JobItem::new("PersonGenerateThumbnail", json!({ "ownerId": owner, "personGroupId": group }))
+}
+
+/// `jobRepository.queueAll`, turned into an api error when redis refuses it.
+pub async fn queue(jobs: &Jobs, items: Vec<JobItem>) -> ApiResult<()> {
+    jobs.queue_all(items).await.map_err(ApiError::internal)
 }
 
 /// `getFaces` and `getFacesByIds`, the face row with the person gallery picks for the viewer.
@@ -427,7 +465,13 @@ fn faces_with_person(sql: &mut Sql, viewer: Uuid, filter: &str) -> String {
 }
 
 /// `PersonService.reassignFaces`.
-pub async fn reassign(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: FaceUpdate) -> ApiResult<Value> {
+pub async fn reassign(
+    db: &mut toasty::Db,
+    jobs: &Jobs,
+    auth: &AuthContext,
+    id: Uuid,
+    dto: FaceUpdate,
+) -> ApiResult<Value> {
     access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
     let person = find_or_fail(db, id).await?;
     let mut result = Vec::new();
@@ -470,13 +514,20 @@ pub async fn reassign(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: Fa
     }
     let people: Vec<(Value, Uuid)> = feature.into_iter().map(|(_, p)| p).collect();
     if !people.is_empty() {
-        new_feature_photo(db, &people).await?;
+        let items = new_feature_photo(db, &people).await?;
+        queue(jobs, items).await?;
     }
     Ok(Value::Array(result))
 }
 
 /// `PersonService.reassignFacesById`, `PUT /faces/:id` moves one face onto the person `id`.
-pub async fn reassign_by_id(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto: FaceId) -> ApiResult<Value> {
+pub async fn reassign_by_id(
+    db: &mut toasty::Db,
+    jobs: &Jobs,
+    auth: &AuthContext,
+    id: Uuid,
+    dto: FaceId,
+) -> ApiResult<Value> {
     access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
     access::require(db, auth, Permission::PersonCreate, &[dto.id]).await?;
     let mut sql = Sql::default();
@@ -489,14 +540,16 @@ pub async fn reassign_by_id(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, d
 
     reassign_face(db, dto.id, id).await?;
     if person["faceAssetId"].is_null() {
-        new_feature_photo(db, &[(person["ownerId"].clone(), id)]).await?;
+        let items = new_feature_photo(db, &[(person["ownerId"].clone(), id)]).await?;
+        queue(jobs, items).await?;
     }
     let other = &row["person"];
     if other.is_object()
         && other["faceAssetId"] == row["face"]["id"]
         && let Some(group) = uuid_of(&other["personGroupId"])
     {
-        new_feature_photo(db, &[(other["ownerId"].clone(), group)]).await?;
+        let items = new_feature_photo(db, &[(other["ownerId"].clone(), group)]).await?;
+        queue(jobs, items).await?;
     }
     Ok(map(&find_or_fail(db, id).await?))
 }
@@ -578,7 +631,7 @@ fn map_face(face: &Value, person: &Value) -> Value {
 }
 
 /// `PersonService.createFace`, a face drawn by hand.
-pub async fn create_face(db: &mut toasty::Db, auth: &AuthContext, dto: FaceCreate) -> ApiResult<()> {
+pub async fn create_face(db: &mut toasty::Db, jobs: &Jobs, auth: &AuthContext, dto: FaceCreate) -> ApiResult<()> {
     access::require(db, auth, Permission::AssetUpdate, &[dto.asset_id]).await?;
     access::require(db, auth, Permission::PersonRead, &[dto.person_id]).await?;
 
@@ -636,7 +689,8 @@ pub async fn create_face(db: &mut toasty::Db, auth: &AuthContext, dto: FaceCreat
     let face = sql.uuids_column(db).await?.into_iter().next().ok_or_else(|| ApiError::internal("no result"))?;
     place_face(db, dto.person_id, face).await?;
     if person["faceAssetId"].is_null() {
-        new_feature_photo(db, &[(person["ownerId"].clone(), dto.person_id)]).await?;
+        let items = new_feature_photo(db, &[(person["ownerId"].clone(), dto.person_id)]).await?;
+        queue(jobs, items).await?;
     }
     Ok(())
 }
@@ -666,6 +720,7 @@ pub async fn delete_face(db: &mut toasty::Db, auth: &AuthContext, id: Uuid, dto:
 /// `PersonService.updateRepresentativeFace`.
 pub async fn representative_face(
     db: &mut toasty::Db,
+    jobs: &Jobs,
     auth: &AuthContext,
     id: Uuid,
     dto: RepresentativeFace,
@@ -700,6 +755,6 @@ pub async fn representative_face(
         sql.try_execute(db).await.map_err(ApiError::internal)?;
         replace_face_identity(db, dto.asset_face_id, identity, "manual").await?;
     }
-    // gallery queues the person thumbnail job here.
+    queue(jobs, vec![thumbnail_job(&current["ownerId"], id)]).await?;
     Ok(map(&person))
 }
