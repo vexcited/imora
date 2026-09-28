@@ -11,7 +11,7 @@ import IconStack from "~icons/tabler/stack-2";
 
 import Spinner from "../components/Spinner";
 import { batched, on } from "../realtime";
-import type { Asset } from "../viewer/api";
+import { assets as assetApi, type Asset } from "../viewer/api";
 import {
   getBucket,
   getBuckets,
@@ -184,6 +184,8 @@ export type TimelineController = {
   find: (id: string) => TimelineAsset | undefined;
   /** scrolls until the asset is on screen. */
   reveal: (id: string) => void;
+  /** gallery's `?at=`: loads the asset's month, scrolls to it and marks it for a moment. */
+  show: (id: string) => Promise<void>;
   /** drops assets that left this timeline, like trashed or archived ones. */
   remove: (ids: string[]) => void;
   /** fetches every loaded month again, after changes like stacking that reshape them. */
@@ -394,6 +396,22 @@ export default function Timeline(props: TimelineProps) {
     return assets;
   };
 
+  function reveal(id: string) {
+    const { sections } = anchored();
+    for (const section of sections) {
+      for (const day of section.days) {
+        for (const row of day.rows) {
+          if (!row.tiles.some((tile) => tile.asset.id === id)) continue;
+          const top = gridTop() + section.top + day.top + row.top;
+          if (top < scroller.scrollTop || top + row.height > scroller.scrollTop + viewport()) {
+            scroller.scrollTop = top - (viewport() - row.height) / 2;
+          }
+          return;
+        }
+      }
+    }
+  }
+
   untrack(() => props.controller)?.({
     async neighbor(id, step, month) {
       const list = buckets() ?? (await listed.catch(() => []));
@@ -423,23 +441,26 @@ export default function Timeline(props: TimelineProps) {
         if (found) return found;
       }
     },
-    reveal(id) {
-      const { sections } = anchored();
-      for (const section of sections) {
-        for (const day of section.days) {
-          for (const row of day.rows) {
-            if (!row.tiles.some((tile) => tile.asset.id === id)) continue;
-            const top = gridTop() + section.top + day.top + row.top;
-            if (top < scroller.scrollTop || top + row.height > scroller.scrollTop + viewport()) {
-              scroller.scrollTop = top - (viewport() - row.height) / 2;
-            }
-            return;
-          }
-        }
-      }
-    },
+    reveal,
     remove: removeAssets,
     refresh: () => void applyChanges([{ kind: "refresh" }]),
+    async show(id) {
+      const asset = await assetApi.get(id).catch(() => undefined);
+      const month = asset && monthOf(asset);
+      const list = buckets() ?? (await listed.catch(() => []));
+      if (!month || !list.some((bucket) => bucket.timeBucket === month)) return;
+      await fetchBucket(month);
+      // the month is laid out on the next frames.
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      reveal(id);
+      await new Promise((done) => requestAnimationFrame(done));
+      scroller
+        .querySelector(`[data-asset="${id}"]`)
+        ?.animate([{ boxShadow: "inset 0 0 0 3px #ab73f2" }, { boxShadow: "inset 0 0 0 3px transparent" }], {
+          duration: 1800,
+          easing: "ease-out",
+        });
+    },
   });
 
   // gallery's live updates: removals apply to every timeline, changed assets are refreshed where

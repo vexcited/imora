@@ -9,7 +9,9 @@ import type { ViewerProps } from "./Viewer";
 
 export function createViewerRoute(base: () => string) {
   const navigate = useNavigate();
-  const at = (id: string) => (base() === "/photos" ? `/photos/${id}` : `${base()}/photos/${id}`);
+  // the page's own params, gallery's filters say, stay on while the viewer is open.
+  const at = (id: string) =>
+    (base() === "/photos" ? `/photos/${id}` : `${base()}/photos/${id}`) + window.location.search;
   let controller: TimelineController | undefined;
   // opened from the grid, closing goes back instead of stacking another history entry.
   let opened = false;
@@ -21,7 +23,7 @@ export function createViewerRoute(base: () => string) {
       if (opened) {
         opened = false;
         history.back();
-      } else navigate(base(), { replace: true });
+      } else navigate(base() + window.location.search, { replace: true });
       requestAnimationFrame(() => controller?.reveal(id));
     },
     onRemoved: (ids) => controller?.remove(ids),

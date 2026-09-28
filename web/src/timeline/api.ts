@@ -2,7 +2,7 @@
 
 import { api } from "../api";
 
-export type TimelineOptions = Record<string, string | boolean | undefined>;
+export type TimelineOptions = Record<string, string | string[] | number | boolean | undefined>;
 
 export type Bucket = { timeBucket: string; count: number };
 
@@ -49,7 +49,9 @@ const utc = (timestamp: string) => Date.parse(`${timestamp.replace(/(\.\d{3})\d+
 function query(options: TimelineOptions, extra: Record<string, string> = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...options, ...extra })) {
-    if (value !== undefined) params.set(key, String(value));
+    // lists repeat their key, like gallery's sdk.
+    if (Array.isArray(value)) for (const item of value) params.append(key, item);
+    else if (value !== undefined) params.set(key, String(value));
   }
   return params.toString();
 }

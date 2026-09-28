@@ -3,8 +3,9 @@
 
 import { Title } from "@solidjs/meta";
 import { useNavigate, useParams, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import IconFilter from "~icons/tabler/adjustments-horizontal";
+import IconInfo from "~icons/tabler/info-circle";
 import IconX from "~icons/tabler/x";
 
 import { toast } from "../components/Toast";
@@ -13,6 +14,7 @@ import MapView from "../map/MapView";
 import { getFeatures, getMe } from "../queries";
 import { search, type Filters, type SearchTerms } from "../search/api";
 import FilterPanel from "../search/FilterPanel";
+import { hasGalleryParams, readGalleryParams } from "../search/gallery-params";
 import { resolveNames } from "../search/names";
 import { chips, readTerms } from "../search/terms";
 import Timeline from "../timeline/Timeline";
@@ -22,7 +24,7 @@ import { isDark } from "../theme";
 export default function MapPage() {
   const navigate = useNavigate();
   const params = useParams<{ assetId?: string }>();
-  const [searchParams, setSearchParams] = useSearchParams<{ query?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams<{ query?: string; q?: string }>();
   const user = createMemo(() => getMe());
   const features = createMemo(() => getFeatures());
   const terms = createMemo(() => readTerms(searchParams.query));
@@ -39,26 +41,73 @@ export default function MapPage() {
     if (flags && !flags.map) navigate("/photos", { replace: true });
   });
 
+  // gallery's map links carry their filters as plain params, `/map?city=Paris#12/48.8/2.3`: they are
+  // folded into the terms once, `q` stays its own param like on gallery.
+  onSettled(() => {
+    const url = new URLSearchParams(location.search);
+    url.delete("q");
+    if (!hasGalleryParams(url)) return;
+    const { terms: linked } = readGalleryParams(url);
+    const next = { ...readTerms(url.get("query") ?? undefined), ...linked };
+    navigate(
+      `/map?${new URLSearchParams({
+        ...(Object.keys(next).length && { query: JSON.stringify(next) }),
+        ...(searchParams.q && { q: searchParams.q }),
+      })}${location.hash}`,
+      { replace: true },
+    );
+  });
+
+  const smartQuery = () => searchParams.q?.trim() || undefined;
+  // gallery only narrows the markers to a smart search when it has a distance cutoff, otherwise its
+  // ranking covers every photo and the map says so.
+  const unapplied = () => !!smartQuery() && !features()?.smartSearchHasCutoff;
+
+  /** the markers among the smart search's results, paged until each marker is placed. */
+  async function narrowed(list: MapMarker[], current: SearchTerms, query: string, alive: () => boolean) {
+    const unmatched = new Set(list.map((marker) => marker.id));
+    const matching = new Set<string>();
+    let page: string | null = "1";
+    while (page !== null && unmatched.size && alive()) {
+      const result = await search.page({ ...current, query }, Number(page));
+      for (const asset of result.items) {
+        matching.add(asset.id);
+        unmatched.delete(asset.id);
+      }
+      page = result.nextPage;
+    }
+    return list.filter((marker) => matching.has(marker.id));
+  }
+
   // markers follow the filters, a newer answer wins over an older one.
   let token = 0;
-  createEffect(terms, (current) => {
-    const mine = ++token;
-    filteredMarkers(current).then(
-      (list) => mine === token && setMarkers(list),
-      (error: Error) => {
-        if (mine !== token) return;
-        setMarkers([]);
-        toast(error.message);
-      },
-    );
-    search.filters(current).then(setFilters, () => undefined);
-    resolveNames(current).then(setNames);
-  });
+  createEffect(
+    () => [terms(), smartQuery(), !!features()?.smartSearchHasCutoff] as const,
+    ([current, query, cutoff]) => {
+      const mine = ++token;
+      filteredMarkers(current)
+        .then((list) => (query && cutoff && list.length ? narrowed(list, current, query, () => mine === token) : list))
+        .then(
+          (list) => mine === token && setMarkers(list),
+          (error: Error) => {
+            if (mine !== token) return;
+            setMarkers([]);
+            toast(error.message);
+          },
+        );
+      search.filters(current).then(setFilters, () => undefined);
+      resolveNames(current).then(setNames);
+    },
+  );
 
   const update = (next: SearchTerms) =>
     setSearchParams({ query: Object.keys(next).length ? JSON.stringify(next) : undefined }, { replace: true });
 
-  const active = createMemo(() => chips(terms(), names()));
+  const active = createMemo(() => {
+    const list = chips(terms(), names());
+    const query = smartQuery();
+    return query ? [{ key: "q", label: `"${query}"`, remove: (t: SearchTerms) => t }, ...list] : list;
+  });
 
   // `buildMapTimeBucketOptions`, the filters the timeline takes, within the chosen bounds.
   const panelOptions = createMemo(() => {
@@ -101,7 +150,11 @@ export default function MapPage() {
                   <button
                     class="grid size-5 place-items-center rounded-full transition hover:bg-amethyst/20"
                     aria-label={`Remove ${chip().label}`}
-                    onClick={() => update(chip().remove(terms()))}
+                    onClick={() =>
+                      chip().key === "q"
+                        ? setSearchParams({ q: undefined }, { replace: true })
+                        : update(chip().remove(terms()))
+                    }
                   >
                     <IconX class="size-3.5" />
                   </button>
@@ -129,6 +182,12 @@ export default function MapPage() {
                   writeMapSettings(next);
                 }}
               />
+            </Show>
+            <Show when={unapplied()}>
+              <p class="absolute left-1/2 top-3 z-10 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-white/92 px-3 py-2 text-[13px] shadow-sm dark:bg-black/75">
+                <IconInfo class="size-4 shrink-0 muted" />
+                Smart search isn't applied on the map. The map shows every photo matching your other filters.
+              </p>
             </Show>
             <Show when={markers() && !markers()!.length && active().length}>
               <div class="pointer-events-none absolute inset-0 grid place-items-center">
@@ -170,7 +229,7 @@ export default function MapPage() {
           neighbor={async () => undefined}
           onNavigate={(id) => navigate(`/map/photos/${id}${location.search}${location.hash}`, { replace: true })}
           onClose={closeViewer}
-          onRemoved={() => setSearchParams({ query: searchParams.query })}
+          onRemoved={() => setSearchParams({ query: searchParams.query, q: searchParams.q })}
         />
       </Show>
     </>

@@ -10,6 +10,7 @@ export default function RecentlyAdded() {
       base="/recently-added"
       stacking
       locating
+      filterable
       byAdded
       options={(userId) => ({
         userId,

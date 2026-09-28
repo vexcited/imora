@@ -46,6 +46,8 @@ export type ServerFeatures = {
   passwordLogin: boolean;
   sidecar: boolean;
   smartSearch: boolean;
+  /** smart search has a distance cutoff, so its results are a set the map can narrow to. */
+  smartSearchHasCutoff?: boolean;
   duplicateDetection: boolean;
   facialRecognition: boolean;
   ocr: boolean;

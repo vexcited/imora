@@ -1,7 +1,7 @@
 import { Title } from "@solidjs/meta";
-import { useNavigate, useParams } from "@solidjs/router";
+import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import IconDownload from "~icons/tabler/download";
 import IconAlbum from "~icons/tabler/library-photo";
 import IconLink from "~icons/tabler/link";
@@ -13,6 +13,7 @@ import IconLocation from "~icons/tabler/map-pin";
 import IconUnstack from "~icons/tabler/stack-pop";
 import IconTrash from "~icons/tabler/trash";
 import IconTrashX from "~icons/tabler/trash-x";
+import IconX from "~icons/tabler/x";
 
 import AlbumPicker from "../albums/AlbumPicker";
 import { albums, type Album } from "../albums/api";
@@ -23,7 +24,10 @@ import { downloadArchive, formatBytes, sharedLinks } from "../sharing/api";
 import LinkDialog from "../sharing/LinkDialog";
 import MoveDialog, { type Move } from "../locked/MoveDialog";
 import LocationPicker, { type Point } from "../map/LocationPicker";
-import { api } from "../api";
+import { api, type User } from "../api";
+import { readGalleryParams, timelineFilters, writeGalleryParams } from "../search/gallery-params";
+import { resolveNames } from "../search/names";
+import { chips, searchUrl } from "../search/terms";
 import { getFeatures, getMe } from "../queries";
 import { assetCount as plural, deletePrompt } from "../trash";
 import type { TimelineOptions } from "./api";
@@ -52,12 +56,15 @@ type LibraryPageProps = {
   stacking?: boolean;
   /** offers change location, gallery's pages that edit metadata. */
   locating?: boolean;
+  /** reads gallery's filter params, `?city=` and friends, `?sort=` and `?q=`, like its photos page. */
+  filterable?: boolean;
 };
 
 /** the owner's timeline with selection actions and the viewer, photos and recently added. */
 export default function LibraryPage(props: LibraryPageProps) {
   const navigate = useNavigate();
   const params = useParams<{ assetId?: string }>();
+  const location = useLocation();
   const viewer = createViewerRoute(() => props.base);
   const user = createMemo(() => getMe());
   const features = createMemo(() => getFeatures());
@@ -202,6 +209,77 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
   };
 
+  // gallery's filter params. a smart search `q` is its search results, which is imora's search page.
+  const linked = createMemo(() =>
+    props.filterable ? readGalleryParams(new URLSearchParams(location.search)) : { terms: {} },
+  );
+  createEffect(
+    () => linked().query,
+    (query) => {
+      if (query) navigate(searchUrl({ ...untrack(linked).terms, query }), { replace: true });
+    },
+  );
+  // the timeline is built again when the filters change, not when `at` or the viewer does.
+  const timelineKey = createMemo(() => JSON.stringify(timelineFilters(props.options(user()?.id ?? ""), linked())));
+  const [names, setNames] = createSignal<Record<string, string>>({});
+  createEffect(
+    () => linked(),
+    (current) => {
+      resolveNames(current.terms).then((resolved) => {
+        const owner = current.ownerId;
+        if (!owner) return setNames(resolved);
+        api<User>("GET", `/users/${owner}`).then(
+          (found) => setNames({ ...resolved, [owner]: found.name }),
+          () => setNames(resolved),
+        );
+      });
+    },
+  );
+  const active = createMemo(() => {
+    const current = linked();
+    const list = chips(current.terms, names()).map((chip) => ({
+      key: chip.key,
+      label: chip.label,
+      without: () => ({ ...current, terms: chip.remove(current.terms) }),
+    }));
+    if (current.ownerId)
+      list.push({
+        key: "owner",
+        label: `Owner: ${names()[current.ownerId] ?? "someone"}`,
+        without: () => ({ ...current, ownerId: undefined }),
+      });
+    if (current.sort === "asc")
+      list.push({ key: "sort", label: "Oldest first", without: () => ({ ...current, sort: undefined }) });
+    return list;
+  });
+  const refilter = (next: ReturnType<typeof linked>) => {
+    const search = writeGalleryParams(next).toString();
+    navigate(`${location.pathname}${search ? `?${search}` : ""}`, { replace: true });
+  };
+  const filterBar = () => (
+    <Show when={active().length}>
+      <div class="flex flex-wrap items-center gap-1.5 px-3 pb-1 pt-4 sm:px-7">
+        <For each={active()} keyed={(chip) => chip.key}>
+          {(chip) => (
+            <span class="inline-flex items-center gap-1 rounded-full bg-amethyst/12 py-0.5 pl-3 pr-1 text-[13px] font-medium text-grape dark:(bg-wisteria/15 text-wisteria)">
+              {chip().label}
+              <button
+                class="grid size-5 place-items-center rounded-full transition hover:bg-amethyst/20"
+                aria-label={`Remove ${chip().label}`}
+                onClick={() => refilter(chip().without())}
+              >
+                <IconX class="size-3.5" />
+              </button>
+            </span>
+          )}
+        </For>
+        <button class="btn-quiet h-7 px-2.5 text-[13px]" onClick={() => refilter({ terms: {} })}>
+          Clear all
+        </button>
+      </div>
+    </Show>
+  );
+
   const createWith = async (name: string) => {
     setPicking(false);
     const album = await albums.create(name, picked.ids());
@@ -216,14 +294,30 @@ export default function LibraryPage(props: LibraryPageProps) {
         {(user) => (
           <>
             <div class="stage">
-              <Timeline
-                selection={picked.selection}
-                onOpen={viewer.open}
-                controller={viewer.bind}
-                heading={props.heading}
-                empty={props.empty}
-                options={props.options(user().id)}
-              />
+              <Show when={timelineKey()} keyed>
+                {(key) => (
+                  <Timeline
+                    selection={picked.selection}
+                    onOpen={viewer.open}
+                    controller={(controller) => {
+                      viewer.bind(controller);
+                      // gallery's `?at=<id>` scrolls the grid to an asset.
+                      const at = new URLSearchParams(window.location.search).get("at");
+                      if (at) void controller.show(at);
+                    }}
+                    header={filterBar()}
+                    heading={props.heading}
+                    empty={
+                      active().length ? (
+                        <p class="p-10 text-center muted">No photos match these filters.</p>
+                      ) : (
+                        props.empty
+                      )
+                    }
+                    options={JSON.parse(key)}
+                  />
+                )}
+              </Show>
             </div>
             <SelectionBar count={picked.count()} onClear={picked.clear}>
               <Switch
