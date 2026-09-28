@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 use super::{
     classification, duplicates, faces, files, identity, metadata, migration, ocr, pets, recognition, sidecar,
-    smart_search, storage_template, suggestions, thumbnails, transcode, trash, worker::Handler,
+    smart_search, storage_template, suggestions, thumbnails, transcode, trash, users, worker::Handler,
 };
 
 pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(|| {
@@ -66,6 +66,26 @@ pub static HANDLERS: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(||
     handlers.insert("FaceRepairScan", |state, data| Box::pin(crate::face_repair::scan_job(state, data)));
     handlers.insert("HlsSessionCleanup", |state, data| Box::pin(crate::hls::cleanup_job(state, data)));
     handlers.insert("AssetEmptyTrash", |state, data| Box::pin(trash::empty(state, data)));
+    handlers.insert("IntegrityUntrackedFilesQueueAll", |state, data| {
+        Box::pin(crate::integrity::untracked_queue_all(state, data))
+    });
+    handlers.insert("IntegrityUntrackedFiles", |state, data| Box::pin(crate::integrity::untracked(state, data)));
+    handlers
+        .insert("IntegrityUntrackedRefresh", |state, data| Box::pin(crate::integrity::untracked_refresh(state, data)));
+    handlers.insert("IntegrityMissingFilesQueueAll", |state, data| {
+        Box::pin(crate::integrity::missing_queue_all(state, data))
+    });
+    handlers.insert("IntegrityMissingFiles", |state, data| Box::pin(crate::integrity::missing(state, data)));
+    handlers
+        .insert("IntegrityMissingFilesRefresh", |state, data| Box::pin(crate::integrity::missing_refresh(state, data)));
+    handlers.insert("IntegrityChecksumFiles", |state, data| Box::pin(crate::integrity::checksum(state, data)));
+    handlers.insert("IntegrityChecksumFilesRefresh", |state, data| {
+        Box::pin(crate::integrity::checksum_refresh(state, data))
+    });
+    handlers.insert("IntegrityDeleteReportType", |state, data| Box::pin(crate::integrity::delete_type(state, data)));
+    handlers.insert("IntegrityDeleteReports", |state, data| Box::pin(crate::integrity::delete_reports(state, data)));
+    handlers.insert("UserDeleteCheck", |state, data| Box::pin(users::check(state, data)));
+    handlers.insert("UserDelete", |state, data| Box::pin(users::delete(state, data)));
     handlers.insert("AssetDeleteCheck", |state, data| Box::pin(trash::check(state, data)));
     handlers.insert("AssetDelete", |state, data| Box::pin(trash::delete(state, data)));
     handlers

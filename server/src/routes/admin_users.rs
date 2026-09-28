@@ -61,7 +61,13 @@ async fn delete(
     Id(id): Id,
     Body(dto): Body<UserDelete>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(admin_users::delete(&mut state.db(), &auth, id, dto).await?))
+    let force = dto.force == Some(true);
+    let user = admin_users::delete(&mut state.db(), &auth, id, dto).await?;
+    if force {
+        let job = crate::jobs::JobItem::new("UserDelete", serde_json::json!({ "id": user["id"], "force": true }));
+        state.jobs.queue(job).await.map_err(|e| crate::error::ApiError::internal(&e.to_string()))?;
+    }
+    Ok(Json(user))
 }
 
 async fn restore(State(state): State<AppState>, _: Auth<perm::AdminUserDelete>, Id(id): Id) -> ApiResult<Json<Value>> {

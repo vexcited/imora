@@ -1,8 +1,8 @@
 //! `/admin/users` and the account routes of `/users/me`, gallery's `UserAdminService` and
 //! `UserService.updateMe`.
 //!
-//! a user created with `notify` gets gallery's welcome email job. gallery also queues a job that
-//! erases a user deleted with `force`, imora does not, a forced delete waits for the nightly clean up.
+//! a user created with `notify` gets gallery's welcome email job, and a user deleted with `force`
+//! gets its `UserDelete` right away.
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -123,7 +123,7 @@ impl Dto for UpdateMe {
 
 /// `UserAdminDeleteDto`.
 pub struct UserDelete {
-    force: Option<bool>,
+    pub force: Option<bool>,
 }
 
 impl Dto for UserDelete {

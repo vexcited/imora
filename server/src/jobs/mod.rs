@@ -29,6 +29,7 @@ mod tags;
 pub mod thumbnails;
 mod transcode;
 mod trash;
+mod users;
 pub mod version;
 pub mod worker;
 
