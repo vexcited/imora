@@ -1,4 +1,5 @@
 import { Title } from "@solidjs/meta";
+import { useNavigate } from "@solidjs/router";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import IconInfinity from "~icons/tabler/infinity";
 import IconLockCog from "~icons/tabler/lock-cog";
@@ -25,11 +26,20 @@ export default function AdminUsers() {
       (list) => setUsers(list),
       (error) => toast(errorMessage(error)),
     );
-  const actions = createUserActions(async () => {
-    await load();
-  });
+  const navigate = useNavigate();
+  // gallery's `/admin/users/new` is the create dialog over the list.
+  const creating = window.location.pathname === "/admin/users/new";
+  const actions = createUserActions(
+    async () => {
+      await load();
+    },
+    () => {
+      if (window.location.pathname === "/admin/users/new") navigate("/admin/users", { replace: true });
+    },
+  );
 
   onSettled(() => {
+    if (creating) actions.edit("new");
     void load();
     const off = on("on_user_delete", () => void load());
     systemConfig.get().then(

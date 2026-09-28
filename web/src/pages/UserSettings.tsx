@@ -1,5 +1,7 @@
 import { Title } from "@solidjs/meta";
 import { revalidate, useNavigate, useParams } from "@solidjs/router";
+
+import { userSettingsFor } from "../legacy";
 import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show, untrack } from "solid-js";
 import IconCamera from "~icons/tabler/camera";
 import IconCheck from "~icons/tabler/check";
@@ -828,6 +830,10 @@ function PreferencesSection() {
 
 export default function UserSettings() {
   const params = useParams<{ section?: string }>();
+  const navigate = useNavigate();
+  // gallery's `?isOpen=notifications` and friends open the matching section.
+  const opened = userSettingsFor(new URLSearchParams(window.location.search));
+  if (!untrack(() => params.section) && opened) navigate(opened, { replace: true });
   const user = createMemo(() => getMe());
   const section = () => params.section ?? "account";
   const current = () =>

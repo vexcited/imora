@@ -88,6 +88,7 @@ export default function AdminUser() {
       ]);
       if (params.id !== id) return;
       setDetails({ user, statistics, preferences, sessions });
+      if (editPath()) actions.edit(user);
       // deleted users have no heatmap, gallery refuses it for them.
       adminUsers.heatmap(id, heatmapRange()).then(
         (data) => params.id === id && setHeatmap(data),
@@ -99,7 +100,14 @@ export default function AdminUser() {
     }
   };
 
-  const actions = createUserActions(() => load(untrack(() => params.id)));
+  // gallery's `/admin/users/<id>/edit` is the edit dialog over the user's page.
+  const editPath = () => window.location.pathname.endsWith("/edit");
+  const actions = createUserActions(
+    () => load(untrack(() => params.id)),
+    () => {
+      if (editPath()) navigate(`/admin/users/${untrack(() => params.id)}`, { replace: true });
+    },
+  );
 
   createEffect(
     () => params.id,

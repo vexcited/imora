@@ -1,4 +1,5 @@
 import { Title } from "@solidjs/meta";
+import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import IconEye from "~icons/tabler/eye";
 import IconEyeOff from "~icons/tabler/eye-off";
@@ -92,7 +93,9 @@ export default function People() {
   const [hasMore, setHasMore] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [filter, setFilter] = createSignal<Filter>("all");
-  const [managing, setManaging] = createSignal(false);
+  const navigate = useNavigate();
+  // gallery's `/people/manage` page is this page in its show and hide mode.
+  const [managing, setManaging] = createSignal(window.location.pathname === "/people/manage");
   const [query, setQuery] = createSignal("");
   const [results, setResults] = createSignal<Person[]>();
   const [error, setError] = createSignal<string>();
@@ -182,7 +185,11 @@ export default function People() {
         <button
           class={managing() ? "btn-primary py-2.5" : "btn-secondary py-2.5"}
           aria-pressed={managing() ? "true" : "false"}
-          onClick={() => setManaging((v) => !v)}
+          onClick={() => {
+            const next = !managing();
+            setManaging(next);
+            navigate(next ? "/people/manage" : "/people", { replace: true });
+          }}
         >
           <IconEyeOff class="size-4.5" />
           {managing() ? "Done" : "Show and hide people"}

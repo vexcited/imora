@@ -82,7 +82,7 @@ socket
   .on("on_new_release", setRelease)
   .on("AppRestartV1", setRestarting)
   // the session is gone, as after signing out from another device.
-  .on("on_session_delete", () => location.assign("/auth/login"))
+  .on("on_session_delete", () => location.assign("/auth/logout"))
   .on("on_config_update", () => {
     revalidate(getServerConfig.key);
     revalidate(getFeatures.key);

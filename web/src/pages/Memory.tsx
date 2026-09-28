@@ -26,7 +26,7 @@ import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
 import { hideAssets, loadMemory, type Memory, memories, memoryList, updateMemory } from "../memories/api";
 import { memoryTitle } from "../memories/format";
-import { memoryHref } from "../memories/MemoryCard";
+import { memoriesHref, memoryHref } from "../memories/MemoryCard";
 import { getMe, getPreferences } from "../queries";
 import { toTile } from "../search/api";
 import ResultsGrid, { type ResultsController } from "../search/ResultsGrid";
@@ -109,9 +109,9 @@ export default function MemoryPage() {
       untrack(() => {
         loadMemory(id)
           .then((memory) => {
-            if (!memory) navigate("/memories", { replace: true });
+            if (!memory) navigate(memoriesHref(), { replace: true });
           })
-          .catch(() => navigate("/memories", { replace: true }));
+          .catch(() => navigate(memoriesHref(), { replace: true }));
       }),
   );
 
@@ -241,7 +241,7 @@ export default function MemoryPage() {
     else if (event.key === "ArrowLeft" || event.key === "a") go(hrefs().previous);
     else if (event.key === "Escape") {
       if (picked.count()) picked.clear();
-      else navigate("/memories");
+      else navigate(memoriesHref());
     } else if (event.key === " ") {
       event.preventDefault();
       setPaused((value) => !value);
@@ -289,7 +289,7 @@ export default function MemoryPage() {
     setMenu(false);
     const state = current();
     if (!state) return;
-    const target = hrefs().nextMemory ?? hrefs().previousMemory ?? "/memories";
+    const target = hrefs().nextMemory ?? hrefs().previousMemory ?? memoriesHref();
     navigate(target, { replace: true });
     try {
       await memories.remove(state.memory.id);
@@ -306,7 +306,7 @@ export default function MemoryPage() {
     if (!state?.asset) return;
     if (state.memory.assets.length === 1) return removeMemory();
     const { memory, asset } = state;
-    navigate(hrefs().next ?? hrefs().previous ?? "/memories", { replace: true });
+    navigate(hrefs().next ?? hrefs().previous ?? memoriesHref(), { replace: true });
     try {
       await memories.removeAssets(memory.id, [asset.id]);
       updateMemory(memory.id, (m) => ({ ...m, assets: m.assets.filter((a) => a.id !== asset.id) }));
@@ -322,9 +322,16 @@ export default function MemoryPage() {
     if (!state) return [];
     return [...(state.previous?.assets ?? []), ...state.memory.assets, ...(state.next?.assets ?? [])].map(toTile);
   });
-  const storyUrl = () => `/memories/${params.id}${assetId() ? `?${new URLSearchParams({ assetId: assetId()! })}` : ""}`;
-  const viewerUrl = (id: string) =>
-    `/memories/${params.id}/photos/${id}${assetId() ? `?${new URLSearchParams({ assetId: assetId()! })}` : ""}`;
+  // gallery keeps the story's photo, and `isSaved`, in the query of both urls.
+  const storyQuery = () => {
+    const query = new URLSearchParams({
+      ...(assetId() && { assetId: assetId()! }),
+      ...(new URLSearchParams(window.location.search).get("isSaved") === "true" && { isSaved: "true" }),
+    }).toString();
+    return query ? `?${query}` : "";
+  };
+  const storyUrl = () => `/memories/${params.id}${storyQuery()}`;
+  const viewerUrl = (id: string) => `/memories/${params.id}/photos/${id}${storyQuery()}`;
 
   const neighbor = async (id: string, step: 1 | -1) => {
     const list = viewerAssets();
@@ -373,7 +380,7 @@ export default function MemoryPage() {
               <div class="flex min-w-0 items-center gap-2">
                 <a
                   class="btn-quiet size-10 shrink-0 px-0 text-white hover:bg-white/10"
-                  href="/memories"
+                  href={memoriesHref()}
                   aria-label="Close"
                 >
                   <IconX class="size-5" />

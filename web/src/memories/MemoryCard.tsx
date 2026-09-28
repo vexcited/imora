@@ -3,11 +3,20 @@ import IconHeart from "~icons/tabler/heart-filled";
 
 import { placeholder } from "../timeline/Timeline";
 import { mediaUrl } from "../viewer/api";
-import type { Memory } from "./api";
+import { preferences, type Memory } from "./api";
 import { memorySubtitle, memoryTitle } from "./format";
 
+// gallery's `?isSaved=true`, carried between the memories list and the viewer when only favorites show.
+const savedInUrl = () => new URLSearchParams(window.location.search).get("isSaved") === "true";
+
+/** the memories list, keeping gallery's `isSaved` param. */
+export const memoriesHref = () => (savedInUrl() ? "/memories?isSaved=true" : "/memories");
+
 export const memoryHref = (memory: Memory, assetId = memory.assets[0]?.id) =>
-  `/memories/${memory.id}?${new URLSearchParams({ assetId })}`;
+  `/memories/${memory.id}?${new URLSearchParams({
+    assetId,
+    ...((savedInUrl() || preferences().onlyFavorites) && { isSaved: "true" }),
+  })}`;
 
 /** a memory's cover with its title, the card of the memories page and the explore row. */
 export default function MemoryCard(props: { memory: Memory; class?: string }) {

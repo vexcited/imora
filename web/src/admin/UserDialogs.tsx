@@ -80,7 +80,11 @@ function Input(props: {
 type Confirm = { title: string; body: string; action: string; danger?: boolean; run: () => Promise<void> };
 
 /** the user actions and the dialogs they open, `onChanged` runs after anything was saved. */
-export function createUserActions(onChanged: (user?: User) => void | Promise<void>) {
+export function createUserActions(
+  onChanged: (user?: User) => void | Promise<void>,
+  /** the create or edit dialog closed, gallery's `/admin/users/new` and `/edit` pages go back. */
+  onEditClosed?: () => void,
+) {
   const me = createMemo(() => getMe());
   const features = createMemo(() => getFeatures());
   const [editing, setEditing] = createSignal<User | "new">();
@@ -160,7 +164,10 @@ export function createUserActions(onChanged: (user?: User) => void | Promise<voi
       },
       target === "new" ? `Created ${d.name}` : `Saved ${d.name}`,
     );
-    if (ok) setEditing(undefined);
+    if (ok) {
+      setEditing(undefined);
+      onEditClosed?.();
+    }
   };
 
   const remove = async () => {
@@ -219,7 +226,10 @@ export function createUserActions(onChanged: (user?: User) => void | Promise<voi
         <Dialog
           open={!!editing()}
           title={editing() === "new" ? "New user" : "Edit user"}
-          onClose={() => setEditing(undefined)}
+          onClose={() => {
+            setEditing(undefined);
+            onEditClosed?.();
+          }}
           footer={
             <button class="btn-primary py-2.5" type="submit" form="user-form" disabled={busy()}>
               {editing() === "new" ? "Create" : "Save"}

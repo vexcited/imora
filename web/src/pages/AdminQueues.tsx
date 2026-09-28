@@ -23,6 +23,7 @@ import {
   queueTitle,
   refreshQueues,
   VISIBLE_QUEUES,
+  queueHref,
 } from "../admin/queues";
 import { errorMessage } from "../admin/UserDialogs";
 import Dialog from "../components/Dialog";
@@ -76,7 +77,7 @@ function QueueCard(props: {
       <div class="flex min-w-0 flex-1 flex-col gap-3 px-6 py-5 sm:px-8 sm:py-7">
         <div class="flex flex-wrap items-center gap-2">
           <a
-            href={`/admin/queues/${props.queue.name}`}
+            href={queueHref(props.queue.name)}
             class="flex items-center gap-2 text-lg font-semibold text-grape hover:underline dark:text-wisteria"
           >
             {queueTitle(props.queue.name)}

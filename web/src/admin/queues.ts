@@ -59,6 +59,14 @@ export const QUEUE_INFO: Partial<Record<QueueName, QueueInfo>> = {
 
 export const queueTitle = (name: QueueName) => QUEUE_INFO[name]?.title ?? name;
 
+/** gallery's queue pages, `/admin/queues/thumbnail-generation` for `thumbnailGeneration`. */
+export const queueHref = (name: QueueName) =>
+  `/admin/queues/${name.replaceAll(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+
+/** the queue a page's slug names, `fromQueueSlug`; the camel case name works too. */
+export const queueFromSlug = (slug: string) =>
+  slug.replaceAll(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()) as QueueName;
+
 /** the buttons of an idle queue: gallery's `QueuePanel`, `all` forces every asset, `missing` only new ones. */
 export type QueueButtons = { all?: string; refresh?: string; missing: string; confirmAll?: string };
 

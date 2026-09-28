@@ -21,7 +21,9 @@ const sorters: Record<Sort, (a: Album, b: Album) => number> = {
   oldest: (a, b) => (a.startDate ?? "￿").localeCompare(b.startDate ?? "￿"),
 };
 
-function AlbumCard(props: { album: Album }) {
+/** an album's cover, name and dates. `showOwner` names the owner, like gallery's sharing page. */
+export function AlbumCard(props: { album: Album; showOwner?: boolean }) {
+  const owner = () => props.album.albumUsers.find((member) => member.role === "owner")?.user.name;
   return (
     <a class="group flex flex-col gap-2.5" href={`/albums/${props.album.id}`}>
       <span class="relative block aspect-square overflow-hidden rounded-[22px] bg-well ring-1 ring-black/5 dark:(bg-panel-raised ring-white/8)">
@@ -54,6 +56,9 @@ function AlbumCard(props: { album: Album }) {
           {props.album.assetCount} {props.album.assetCount === 1 ? "item" : "items"}
           {albumDates(props.album) ? ` · ${albumDates(props.album)}` : ""}
         </span>
+        <Show when={props.showOwner && owner()}>
+          <span class="block truncate text-[13px] muted">Shared by {owner()}</span>
+        </Show>
       </span>
     </a>
   );

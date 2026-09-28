@@ -1,5 +1,7 @@
 import { Title } from "@solidjs/meta";
 import { revalidate, useNavigate, useParams } from "@solidjs/router";
+
+import { adminSettingsFor } from "../legacy";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
 
@@ -658,11 +660,11 @@ export default function AdminSettings() {
     );
   });
 
-  // `/admin/settings` opens the first section.
+  // `/admin/settings` opens the first section, or the one gallery's `?isOpen=` names.
   createEffect(
     () => params.section,
     (section) => {
-      if (!section) navigate(ADMIN_SETTINGS[0].href, { replace: true });
+      if (!section) navigate(adminSettingsFor(new URLSearchParams(window.location.search)), { replace: true });
     },
   );
 

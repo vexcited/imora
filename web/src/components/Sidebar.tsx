@@ -15,6 +15,7 @@ import IconCompass from "~icons/tabler/compass";
 import IconHeart from "~icons/tabler/heart";
 import IconAlbum from "~icons/tabler/library-photo";
 import IconLink from "~icons/tabler/link";
+import IconShare from "~icons/tabler/users-group";
 import IconMap from "~icons/tabler/map-2";
 import IconTools from "~icons/tabler/tool";
 import IconPhoto from "~icons/tabler/photo";
@@ -216,6 +217,7 @@ export default function Sidebar(props: { user: User; open: boolean; onClose: () 
     if (p.people.enabled && p.people.sidebarWeb) items.push({ href: "/people", label: "People", icon: IconUsers });
     if (p.sharedLinks.enabled && p.sharedLinks.sidebarWeb)
       items.push({ href: "/shared-links", label: "Shared links", icon: IconLink });
+    items.push({ href: "/sharing", label: "Sharing", icon: IconShare });
     return items;
   });
 

@@ -1,4 +1,5 @@
 import { Title } from "@solidjs/meta";
+import { useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import IconExternal from "~icons/tabler/external-link";
 import IconLink from "~icons/tabler/link";
@@ -57,10 +58,33 @@ function LinkCard(props: { link: SharedLink; onEdit: () => void; onDelete: () =>
   );
 }
 
+const TABS = [
+  ["all", "All"],
+  ["album", "Albums"],
+  ["individual", "Individual shares"],
+] as const;
+type Tab = (typeof TABS)[number][0];
+
 export default function SharedLinks() {
+  const navigate = useNavigate();
+  // gallery's `/shared-links/<id>/edit` opens the edit dialog over the list, `?filter=` picks a tab.
+  const params = useParams<{ id?: string }>();
+  const [search, setSearch] = useSearchParams<{ filter?: string }>();
   const [links, setLinks] = createSignal<SharedLink[]>();
   const [error, setError] = createSignal<string>();
-  const [editing, setEditing] = createSignal<SharedLink>();
+  const tab = (): Tab => (search.filter === "album" || search.filter === "individual" ? search.filter : "all");
+  const shown = createMemo(() =>
+    (links() ?? []).filter(
+      (link) =>
+        tab() === "all" ||
+        (link.type === "ALBUM" && tab() === "album") ||
+        (link.type === "INDIVIDUAL" && tab() === "individual"),
+    ),
+  );
+  const editing = createMemo(() => (params.id ? links()?.find((link) => link.id === params.id) : undefined));
+  const listUrl = () => `/shared-links${search.filter ? `?${new URLSearchParams({ filter: search.filter })}` : ""}`;
+  const setEditing = (link: SharedLink | undefined) =>
+    navigate(link ? `/shared-links/${link.id}/edit${window.location.search}` : listUrl());
 
   const load = () =>
     sharedLinks
@@ -93,6 +117,23 @@ export default function SharedLinks() {
           <h1 class="display text-4xl sm:text-5xl">Shared links</h1>
           <p class="pt-2 text-[15px] muted">Albums and photos anyone with the link can open.</p>
         </div>
+        <div class="flex w-fit rounded-full bg-well p-1 dark:bg-panel-raised" role="tablist">
+          <For each={TABS}>
+            {([value, label]) => (
+              <button
+                role="tab"
+                aria-selected={tab() === value ? "true" : "false"}
+                class={[
+                  "rounded-full px-4 py-1.5 text-[13px] font-medium transition",
+                  tab() === value ? "bg-card shadow-sm dark:bg-panel" : "muted hover:text-ink dark:hover:text-snow",
+                ]}
+                onClick={() => setSearch({ filter: value })}
+              >
+                {label}
+              </button>
+            )}
+          </For>
+        </div>
         <Show when={error()}>{(message) => <Alert message={message()} />}</Show>
         <Show
           when={links()}
@@ -104,25 +145,21 @@ export default function SharedLinks() {
             </Show>
           }
         >
-          {(list) => (
-            <Show
-              when={list().length > 0}
-              fallback={
-                <div class="flex flex-col items-center gap-3 py-20 text-center muted">
-                  <IconLink class="size-12" />
-                  <p class="text-[15px]">Nothing is shared yet. Share an album or select photos to make a link.</p>
-                </div>
-              }
-            >
-              <div class="flex flex-col gap-3">
-                <For each={list()} keyed={(link) => link.id}>
-                  {(link) => (
-                    <LinkCard link={link()} onEdit={() => setEditing(link())} onDelete={() => remove(link())} />
-                  )}
-                </For>
+          <Show
+            when={shown().length > 0}
+            fallback={
+              <div class="flex flex-col items-center gap-3 py-20 text-center muted">
+                <IconLink class="size-12" />
+                <p class="text-[15px]">Nothing is shared yet. Share an album or select photos to make a link.</p>
               </div>
-            </Show>
-          )}
+            }
+          >
+            <div class="flex flex-col gap-3">
+              <For each={shown()} keyed={(link) => link.id}>
+                {(link) => <LinkCard link={link()} onEdit={() => setEditing(link())} onDelete={() => remove(link())} />}
+              </For>
+            </div>
+          </Show>
         </Show>
       </div>
       <LinkDialog

@@ -16,6 +16,7 @@ import IconUserMinus from "~icons/tabler/user-minus";
 import IconUserCircle from "~icons/tabler/user-circle";
 import IconX from "~icons/tabler/x";
 
+import { continueUrl } from "../api";
 import Alert from "../components/Alert";
 import Dialog from "../components/Dialog";
 import SelectionBar from "../components/SelectionBar";
@@ -236,6 +237,8 @@ function SuggestionReview(props: {
 
 function PersonHeader(props: {
   person: PersonData;
+  /** gallery's `previousRoute`, where the back link leads. */
+  back: string;
   /** a face picked as the portrait this visit, shown until gallery renders the new portrait. */
   portraitFace?: string;
   photos: number | undefined;
@@ -247,9 +250,9 @@ function PersonHeader(props: {
 }) {
   return (
     <div class="flex max-w-4xl flex-col gap-4 px-3 pb-6 pt-8 sm:px-7">
-      <a class="btn-quiet -ml-3.5 w-fit pr-12" href="/people">
+      <a class="btn-quiet -ml-3.5 w-fit pr-12" href={props.back}>
         <IconArrowLeft class="size-4" />
-        People
+        {props.back === "/people" ? "People" : "Back"}
       </a>
       <div class="flex items-center gap-5">
         <button
@@ -333,6 +336,12 @@ export default function Person() {
   const [portraitFace, setPortraitFace] = createSignal<string>();
   const picked = createSelection();
   const viewer = createViewerRoute(() => `/people/${params.id}`);
+  // gallery's `?previousRoute=` for the back link, and `?action=merge` opening the merge picker.
+  const linked = new URLSearchParams(window.location.search);
+  const back = continueUrl(linked.get("previousRoute"), "/people");
+  onSettled(() => {
+    if (linked.get("action") === "merge") setMerging(true);
+  });
 
   const load = async () => {
     try {
@@ -471,6 +480,7 @@ export default function Person() {
                 header={
                   <PersonHeader
                     person={person()!}
+                    back={back}
                     portraitFace={portraitFace()}
                     photos={photos()}
                     suggestions={suggestions()}

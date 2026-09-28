@@ -23,9 +23,8 @@ const PAGE = 48;
  * a person's faces under review. the guided review starts from the faces the scan flagged, each going
  * to its suggested owner; the manual one lists every face and keeps them unless an action is chosen.
  */
-// gallery's scan page lives on the overview here, and gallery sends its old declined page to resolutions.
+// gallery sends its old declined page to resolutions.
 const MOVED: Record<string, string> = {
-  "/admin/face-cleanup/scan": "/admin/face-cleanup",
   "/admin/face-cleanup/declined": "/admin/face-cleanup/resolutions",
 };
 

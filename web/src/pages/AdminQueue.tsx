@@ -9,7 +9,15 @@ import IconTrash from "~icons/tabler/trash";
 import IconX from "~icons/tabler/x";
 
 import { type QueueName, queues as api } from "../admin/api";
-import { latestQueues, listenQueues, QUEUE_INFO, queueSnapshots, queueTitle, refreshQueues } from "../admin/queues";
+import {
+  latestQueues,
+  listenQueues,
+  QUEUE_INFO,
+  queueFromSlug,
+  queueSnapshots,
+  queueTitle,
+  refreshQueues,
+} from "../admin/queues";
 import { errorMessage } from "../admin/UserDialogs";
 import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
@@ -134,11 +142,11 @@ function QueueGraph(props: { name: QueueName }) {
 export default function AdminQueue() {
   const params = useParams<{ name: string }>();
   const navigate = useNavigate();
-  const name = () => params.name as QueueName;
+  const name = () => queueFromSlug(params.name);
   const queue = createMemo(() => latestQueues()?.find((q) => q.name === name()));
 
   onSettled(() => {
-    if (!QUEUE_INFO[params.name as QueueName]) {
+    if (!QUEUE_INFO[name()]) {
       navigate("/admin/queues", { replace: true });
       return;
     }
