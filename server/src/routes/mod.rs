@@ -2,10 +2,14 @@ mod activities;
 mod admin_users;
 mod albums;
 mod api_keys;
+mod asset_files;
 pub(crate) mod assets;
 mod auth;
 mod download;
+mod duplicates;
+mod face_repair;
 mod faces;
+mod map;
 mod memories;
 mod notifications;
 mod oauth;
@@ -42,12 +46,15 @@ pub fn api() -> Router<AppState> {
         .nest("/api-keys", api_keys::router())
         .nest("/timeline", timeline::router())
         .nest("/assets", assets::router())
+        .nest("/admin/face-repair", face_repair::router())
         .nest("/albums", albums::router())
         .nest("/activities", activities::router())
         .nest("/shared-links", shared_links::router())
         .nest("/download", download::router())
         .nest("/trash", trash::router())
         .nest("/stacks", stacks::router())
+        .nest("/duplicates", duplicates::router())
+        .nest("/asset-files", asset_files::router())
         .nest("/people", people::router())
         .nest("/faces", faces::router())
         .nest("/search", search::router())
@@ -59,6 +66,7 @@ pub fn api() -> Router<AppState> {
         .nest("/queues", queues::queues())
         .nest("/storage-migration", storage_migration::router())
         .nest("/jobs", queues::jobs())
+        .merge(map::router())
         // a panic in a handler is an unexpected error, answered like gallery's `Failed to <handler>`.
         .route_layer(tower_http::catch_panic::CatchPanicLayer::custom(|_| {
             axum::response::IntoResponse::into_response(crate::error::ApiError::internal("handler panicked"))
@@ -168,10 +176,56 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("DELETE", "/assets") => "deleteAssets",
         ("GET", "/assets/{id}/ocr") => "getAssetOcr",
         ("GET", "/assets/{id}/video/playback") => "playAssetVideo",
+        ("POST", "/admin/face-repair") => "runFaceRepair",
+        ("POST", "/admin/face-repair/scan") => "triggerScan",
+        ("GET", "/admin/face-repair/scan/latest") => "getLatestScan",
+        ("GET", "/admin/face-repair/scan/defaults") => "getFaceRepairScanDefaults",
+        ("GET", "/admin/face-repair/scan/person/{personId}") => "getFaceRepairPersonFaces",
+        ("POST", "/admin/face-repair/scan/person/{personId}/cluster-faces") => "getFaceRepairClusterFaces",
+        ("GET", "/admin/face-repair/person/{personId}") => "getFaceRepairPersonMetadata",
+        ("POST", "/admin/face-repair/resolve") => "resolveFaces",
+        ("POST", "/admin/face-repair/decline") => "declineFaceRepair",
+        ("GET", "/admin/face-repair/decline") => "getFaceRepairDeclines",
+        ("DELETE", "/admin/face-repair/decline") => "removeFaceRepairDeclines",
+        ("GET", "/admin/face-repair/resolutions") => "getFaceRepairResolutions",
+        ("POST", "/admin/face-repair/resolutions/remove") => "removeFaceRepairResolutions",
+        ("POST", "/admin/face-repair/unconfirm") => "unconfirmFaceRepairFaces",
+        ("GET", "/admin/face-repair/owner/{ownerId}/people") => "getFaceRepairOwnerPeople",
+        ("POST", "/admin/face-repair/owner/{ownerId}/people") => "createFaceRepairOwnerPerson",
+        ("GET", "/admin/face-repair/faces/{assetFaceId}/thumbnail") => "getFaceRepairFaceThumbnail",
+        ("GET", "/admin/face-repair/faces/{assetFaceId}/preview") => "getFaceRepairFacePreview",
+        ("GET", "/assets/{id}/video/stream/main.m3u8") => "getMainPlaylist",
+        ("GET", "/assets/{id}/video/stream/{sessionId}/{variantIndex}/playlist.m3u8") => "getMediaPlaylist",
+        ("GET", "/assets/{id}/video/stream/{sessionId}/{variantIndex}/{filename}") => "getSegment",
+        ("DELETE", "/assets/{id}/video/stream/{sessionId}") => "endSession",
+        ("DELETE", "/assets/{id}/video/stream/main.m3u8") => "endSession",
         ("POST", "/trash/empty") => "emptyTrash",
         ("POST", "/trash/restore") => "restoreTrash",
         ("POST", "/trash/restore/assets") => "restoreAssets",
         ("GET", "/stacks") => "searchStacks",
+        ("GET", "/map/markers") => "getMapMarkers",
+        ("GET", "/duplicates") => "getAssetDuplicates",
+        ("GET", "/asset-files") => "searchAssetFiles",
+        ("POST", "/assets/jobs") => "runAssetJobs",
+        ("GET", "/assets/{id}/edits") => "getAssetEdits",
+        ("PUT", "/assets/{id}/edits") => "editAsset",
+        ("DELETE", "/assets/{id}/edits") => "removeAssetEdits",
+        ("PUT", "/assets/copy") => "copyAsset",
+        ("PUT", "/assets/metadata") => "updateBulkAssetMetadata",
+        ("DELETE", "/assets/metadata") => "deleteBulkAssetMetadata",
+        ("GET", "/assets/{id}/metadata") => "getAssetMetadata",
+        ("PUT", "/assets/{id}/metadata") => "updateAssetMetadata",
+        ("GET", "/assets/{id}/metadata/{key}") => "getAssetMetadataByKey",
+        ("DELETE", "/assets/{id}/metadata/{key}") => "deleteAssetMetadata",
+        ("GET", "/asset-files/{id}") => "getAssetFile",
+        ("DELETE", "/asset-files/{id}") => "deleteAssetFile",
+        ("GET", "/asset-files/{id}/download") => "downloadAssetFile",
+        ("DELETE", "/duplicates") => "deleteDuplicates",
+        ("DELETE", "/duplicates/{id}") => "deleteDuplicate",
+        ("POST", "/duplicates/resolve") => "resolveDuplicates",
+        ("GET", "/map/reverse-geocode") => "reverseGeocode",
+        ("GET", "/gallery/map/markers") => "getFilteredMapMarkers",
+        ("GET", "/server/ml-health") => "getMlHealth",
         ("POST", "/stacks") => "createStack",
         ("DELETE", "/stacks") => "deleteStacks",
         ("GET", "/stacks/{id}") => "getStack",

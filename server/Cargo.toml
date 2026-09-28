@@ -15,7 +15,6 @@ axum-extra = { version = "0.12", features = ["cookie", "typed-header"] }
 base64 = "0.23"
 bcrypt = "0.19"
 dotenvy = "0.15"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 jiff = { version = "0.2", features = ["serde"] }
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 rand = "0.10"

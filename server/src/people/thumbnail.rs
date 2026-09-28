@@ -1,13 +1,10 @@
 //! a face cropped out of its photo, `getFaceThumbnail`, made on request like gallery does.
 
-use std::io::Cursor;
-
 use axum::{
     body::Body,
     http::header,
     response::{IntoResponse, Response},
 };
-use image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use uuid::Uuid;
 
 use super::{json_row, list, uuid_of};
@@ -18,7 +15,6 @@ use crate::{
     error::{ApiError, ApiResult},
     media::PRIVATE_WITH_CACHE,
     routes::assets::find_thumbnail,
-    system_config::SystemConfig,
 };
 
 const SIZE: u32 = 250;
@@ -69,17 +65,47 @@ fn crop(old: (f64, f64), new: (u32, u32), (x1, y1, x2, y2): (f64, f64, f64, f64)
     if crop.x >= 0 && crop.y >= 0 && crop.width > 0 && crop.height > 0 { crop } else { centered(new.0, new.1) }
 }
 
-fn render(bytes: &[u8], face: (f64, f64, f64, f64, f64, f64), quality: u8) -> anyhow::Result<Vec<u8>> {
-    let image = image::load_from_memory(bytes)?;
-    let (width, height) = (image.width(), image.height());
-    let area = crop((face.0, face.1), (width, height), (face.2, face.3, face.4, face.5));
-    let cropped = image.crop_imm(area.x as u32, area.y as u32, area.width as u32, area.height as u32);
-    let side = cropped.width().min(cropped.height());
-    let resized = if side > SIZE { cropped.resize_to_fill(SIZE, SIZE, FilterType::Lanczos3) } else { cropped };
-    let mut out = Vec::new();
-    JpegEncoder::new_with_quality(Cursor::new(&mut out), quality)
-        .encode_image(&DynamicImage::ImageRgb8(resized.to_rgb8()))?;
-    Ok(out)
+/// `generateFaceThumbnailResponse`: the source decoded like sharp, then the face cropped out and
+/// written as a jpeg, the same pipeline gallery runs.
+pub fn render(
+    source: &std::path::Path,
+    face: (f64, f64, f64, f64, f64, f64),
+    quality: i32,
+    colorspace: &str,
+) -> anyhow::Result<Vec<u8>> {
+    use crate::media::sharp::{self, Colorspace, Format, Input, Options};
+    let colorspace = Colorspace::parse(colorspace);
+    let decode = Options {
+        colorspace: Some(colorspace),
+        process_invalid_images: crate::jobs::thumbnails::process_invalid_images(),
+        ..Options::default()
+    };
+    let raw = sharp::decode(Input::File(source), &decode)?;
+    let area = crop((face.0, face.1), (raw.width as u32, raw.height as u32), (face.2, face.3, face.4, face.5));
+    let options = Options {
+        colorspace: Some(colorspace),
+        size: Some(SIZE as i32),
+        crop: Some(sharp::Crop {
+            x: area.x as f64,
+            y: area.y as f64,
+            width: area.width as f64,
+            height: area.height as f64,
+        }),
+        ..Options::default()
+    };
+    let dir = tempfile_dir()?;
+    let output = dir.join("thumbnail.jpeg");
+    let result = sharp::thumbnail(Input::Raw(&raw), &options, Format::Jpeg, quality, false, &output)
+        .and_then(|()| Ok(std::fs::read(&output)?));
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// `mkdtemp(join(tmpdir(), 'gallery-face-thumbnail-'))`.
+fn tempfile_dir() -> anyhow::Result<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("gallery-face-thumbnail-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 pub async fn face(db: &mut toasty::Db, auth: &AuthContext, person: Uuid, face: Uuid) -> ApiResult<Response> {
@@ -102,11 +128,12 @@ pub async fn face(db: &mut toasty::Db, auth: &AuthContext, person: Uuid, face: U
     }
     let source = source.ok_or_else(ApiError::not_found)?;
 
-    let quality = SystemConfig::load(db).await?.image.thumbnail.quality;
+    let config = crate::system_config::load_value(db).await?;
+    let quality = config["image"]["thumbnail"]["quality"].as_i64().unwrap_or(80) as i32;
+    let colorspace = config["image"]["colorspace"].as_str().unwrap_or("p3").to_string();
     let number = |key: &str| row[key].as_f64().unwrap_or(0.0);
     let bounds = (number("imageWidth"), number("imageHeight"), number("x1"), number("y1"), number("x2"), number("y2"));
-    let bytes = tokio::fs::read(&source).await.map_err(ApiError::internal)?;
-    let jpeg = tokio::task::spawn_blocking(move || render(&bytes, bounds, quality))
+    let jpeg = tokio::task::spawn_blocking(move || render(std::path::Path::new(&source), bounds, quality, &colorspace))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;
