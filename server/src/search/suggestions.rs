@@ -63,6 +63,7 @@ fn visibility_condition(sql: &mut Sql, visibility: &Option<Visibility>) -> Optio
     visibility.as_ref().map(|visibility| match visibility {
         Visibility::NotLocked => r#""asset"."visibility" != 'locked'"#.to_string(),
         Visibility::Exact(value) => format!(r#""asset"."visibility" = {}::asset_visibility_enum"#, sql.param(value)),
+        Visibility::TimelineOrArchive => r#""asset"."visibility" in ('archive', 'timeline')"#.to_string(),
     })
 }
 

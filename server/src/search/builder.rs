@@ -11,6 +11,8 @@ use crate::db::raw::Sql;
 pub enum Visibility {
     NotLocked,
     Exact(String),
+    /// `timeline-or-archive`, what `withDefaultVisibility` admits.
+    TimelineOrArchive,
 }
 
 /// `AssetSearchBuilderOptions`, outer options mean presence where gallery tells `undefined` apart.
@@ -19,6 +21,8 @@ pub struct Options {
     pub visibility: Option<Visibility>,
     pub force_empty: bool,
     pub album_ids: Vec<Uuid>,
+    /// `albumAccessIsBoundary`, album access alone scopes an album query.
+    pub album_access_is_boundary: bool,
     pub user_ids: Option<Vec<Uuid>>,
     pub person_ids: Vec<Uuid>,
     pub identity_ids: Vec<Uuid>,
@@ -257,6 +261,7 @@ pub fn build(sql: &mut Sql, options: &Options) -> Built {
             Visibility::Exact(value) => {
                 format!(r#""asset"."visibility" = {}"#, typed(sql, value, "asset_visibility_enum"))
             }
+            Visibility::TimelineOrArchive => r#""asset"."visibility" in ('archive', 'timeline')"#.into(),
         });
     }
     if o.force_empty {
@@ -266,7 +271,7 @@ pub fn build(sql: &mut Sql, options: &Options) -> Built {
         let join = in_albums(sql, &o.album_ids);
         b.join(join);
     }
-    if !o.album_ids.is_empty() && o.user_ids.is_none() {
+    if !o.album_ids.is_empty() && o.user_ids.is_none() && !o.album_access_is_boundary {
         b.conditions.push(ALBUM_SHARED_SPACE_SCOPE.into());
     }
     if !o.person_ids.is_empty() {

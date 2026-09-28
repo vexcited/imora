@@ -228,13 +228,19 @@ async fn checks(db: &mut toasty::Db, auth: &AuthContext, dto: &mut TimeBucketQue
 }
 
 pub async fn partner_ids(db: &mut toasty::Db, user: Uuid) -> ApiResult<Vec<Uuid>> {
+    sharing_partners(db, user, true).await
+}
+
+/// `getMyPartnerIds`: the users sharing with `user`, only those shown on the timeline when asked.
+pub async fn sharing_partners(db: &mut toasty::Db, user: Uuid, timeline_only: bool) -> ApiResult<Vec<Uuid>> {
     let mut sql = Sql::default();
     let user = sql.param(user);
+    let timeline = if timeline_only { r#" and partner."inTimeline" = true"# } else { "" };
     sql.push(&format!(
         r#"select distinct partner."sharedById" from partner
         inner join "user" as "sharedBy" on partner."sharedById" = "sharedBy".id and "sharedBy"."deletedAt" is null
         inner join "user" as "sharedWith" on partner."sharedWithId" = "sharedWith".id and "sharedWith"."deletedAt" is null
-        where partner."sharedWithId" = {user}::uuid and partner."inTimeline" = true"#
+        where partner."sharedWithId" = {user}::uuid{timeline}"#
     ));
     sql.uuids_column(db).await
 }
