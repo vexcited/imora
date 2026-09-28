@@ -13,54 +13,56 @@ features read from Gallery's SvelteKit source, from whole pages down to single s
 Each one was checked against Imora's web and server code by reading it, so a few calls may be off by a shade between
 `[~]` and `[x]`. Sections end with an "Imora only" list for things Imora does that Gallery does not.
 
+Some of Gallery's features will not come to Imora: external libraries, database backups, shared spaces, workflows,
+Google Takeout and iCloud imports, licensing and payments, folders, tags, partners and user groups. Their
+108 API operations and 491 web items are listed under "Not planned" at the end and left out of the counts,
+so the web lists below hold the remaining 1,737 features.
+
 ## Summary
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 178 | | 193 |
-| Route map | 10 | 11 | 21 |
-| App shell | 44 | 43 | 97 |
-| Auth | 9 | 5 | 16 |
-| User settings | 13 | 22 | 41 |
-| Timeline and timeline pages | 51 | 55 | 144 |
-| Asset viewer | 25 | 62 | 134 |
+| Server API operations | 184 | | 79 |
+| Route map | 10 | 11 | 14 |
+| App shell | 44 | 44 | 78 |
+| Auth | 9 | 5 | 15 |
+| User settings | 13 | 22 | 25 |
+| Timeline and timeline pages | 55 | 55 | 113 |
+| Asset viewer | 34 | 60 | 121 |
 | Memories | 21 | 6 | 2 |
-| Albums | 21 | 30 | 57 |
+| Albums | 21 | 30 | 50 |
 | Explore | 3 | 5 | 0 |
-| Sharing | 22 | 22 | 43 |
-| People and faces | 24 | 35 | 45 |
-| Search | 9 | 23 | 14 |
-| Command palette | 5 | 26 | 82 |
+| Sharing | 22 | 22 | 20 |
+| People and faces | 24 | 35 | 40 |
+| Search | 9 | 21 | 14 |
+| Command palette | 5 | 25 | 71 |
 | Utilities | 0 | 1 | 44 |
-| Shared spaces | 0 | 0 | 187 |
-| Workflows and plugins | 0 | 1 | 64 |
-| Import (Google Takeout) | 0 | 0 | 45 |
-| Fork concepts | 4 | 13 | 44 |
-| Administration | 124 | 148 | 255 |
-| **Web total** | **385** | **508** | **1,335** |
+| Fork concepts | 4 | 13 | 19 |
+| Administration | 124 | 141 | 217 |
+| **Web total** | **398** | **496** | **843** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
 - **Background jobs are ported.** Imora works Gallery's queues with the thumbnail, metadata, sidecar, smart
   search, duplicate, face, people identity, OCR, pet, classification, transcoding, storage template and file
   migration jobs, each compared against Gallery on real samples, and runs them in production in place of Gallery.
-  The notification jobs send Gallery's emails, and the nightly scheduler queues Gallery's nightly jobs. External
-  libraries, backups, integrity checks and memory generation are not ported,
-  and the web app has no admin pages for queues, libraries, machine learning, video transcoding, images, storage
-  template, backups or maintenance yet.
+  The notification jobs send Gallery's emails, and the nightly scheduler queues Gallery's nightly jobs. Integrity
+  checks and memory generation are not ported yet, and the web app has admin pages for users, queues, server stats
+  and storage migration, but none yet for machine learning, video transcoding, images, the storage template or
+  maintenance.
 - **Upload is done.** The file picker, drag and drop, paste, the upload panel, album and shared link uploads and
-  profile pictures work like Gallery's; the Takeout import is still missing.
-- **Shared spaces** (187 items, all missing) is the largest fork feature. Imora's queries follow Gallery's rules for
-  spaces where they meet them, but refuse requests that would reach a space, and the production instance has none.
+  profile pictures work like Gallery's.
+- **Shared spaces are not planned.** Imora's queries still follow Gallery's rules for spaces where they meet them,
+  and refuse requests that would reach a space; the production instance has none.
 - **Bulk actions.** Most `[~]` lines in the timeline, viewer and albums are selection bars that offer add to album,
-  share and download, while Gallery also offers favorite, archive, trash, stack, rotate, date, location, tag and more.
+  share and download, while Gallery also offers favorite, archive, trash, stack, rotate, date, location and more.
 - **Admin settings.** Most `[~]` lines in Administration are settings the API already accepts and validates like
   Gallery, but that Imora's settings page does not show.
 
 ## Server API
 
-178 of Gallery's 371 operations are implemented. Every implemented route answers like Gallery byte for byte:
-status, body, key order, headers, cookies, validation messages and database writes. That is checked by 71 flows in
+184 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
+status, body, key order, headers, cookies, validation messages and database writes. That is checked by 73 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
 
@@ -79,7 +81,6 @@ Gallery's OpenAPI schemas.
   Gallery's and come out byte for byte the same.
 - [~] `/server/about` leaves out the versions of tools Imora does not run (Node.js, FFmpeg, ImageMagick, libvips,
   ExifTool).
-- [~] Requests that would reach a shared space return an error instead of Gallery's answer.
 - [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
 - [ ] The admin face cleanup routes are left out, since they run as background scans.
 
@@ -103,7 +104,7 @@ Gallery's OpenAPI schemas.
 - [x] `on_server_version` and `on_new_release` on connect, with Gallery's version check rules.
 - [x] `on_session_delete` after sign out, OAuth back channel logout and session removal, half a second later like
   Gallery.
-- [x] `on_asset_trash`, `on_asset_restore`, `on_album_update`, `on_notification` and `on_config_update` for every
+- [x] `on_asset_trash`, `on_asset_restore`, `on_asset_stack_update`, `on_album_update`, `on_notification` and `on_config_update` for every
   action Imora performs that emits them in Gallery.
 - [x] Imora joins Gallery's Redis adapter cluster, so events Gallery's workers emit (`on_upload_success`,
   `on_asset_update`, `on_person_thumbnail`, `on_asset_delete`, `on_user_delete`, `on_asset_stack_update`,
@@ -112,8 +113,8 @@ Gallery's OpenAPI schemas.
   Imora answers Gallery's `AppRestart` cluster request.
 - [x] Imora's workers emit the events Gallery's jobs do: `on_upload_success`, `AssetUploadReadyV2`,
   `on_asset_update`, `on_asset_hidden` and `on_person_thumbnail`.
-- [ ] Imora never emits the events of features it does not have: `on_asset_delete`, `on_asset_stack_update`,
-  `on_user_delete`, `AssetEditReadyV2`, `AppRestartV1`.
+- [ ] Imora never emits the events of features it does not have: `on_asset_delete`, `on_user_delete`,
+  `AssetEditReadyV2`, `AppRestartV1`.
 
 ### Operations
 
@@ -231,14 +232,6 @@ Gallery's OpenAPI schemas.
 - [ ] `GET /config` getUserConfig
 - [ ] `GET /config/defaults` getUserConfigDefaults
 
-#### Database Backups (admin) (0 of 5)
-
-- [ ] `DELETE /admin/database-backups` deleteDatabaseBackup
-- [ ] `GET /admin/database-backups` listDatabaseBackups
-- [ ] `POST /admin/database-backups/start-restore` startDatabaseRestoreFlow
-- [ ] `POST /admin/database-backups/upload` uploadDatabaseBackup
-- [ ] `GET /admin/database-backups/{filename}` downloadDatabaseBackup
-
 #### Download (2 of 2)
 
 - [x] `POST /download/archive` downloadArchive
@@ -286,18 +279,7 @@ Gallery's OpenAPI schemas.
 - [x] `POST /jobs` createJob
 - [x] `PUT /jobs/{name}` runQueueCommandLegacy, deprecated
 
-#### Libraries (0 of 8)
-
-- [ ] `GET /libraries` getAllLibraries
-- [ ] `POST /libraries` createLibrary
-- [ ] `DELETE /libraries/{id}` deleteLibrary
-- [ ] `GET /libraries/{id}` getLibrary
-- [ ] `PUT /libraries/{id}` updateLibrary, deprecated
-- [ ] `POST /libraries/{id}/scan` scanLibrary
-- [ ] `GET /libraries/{id}/statistics` getLibraryStatistics
-- [ ] `POST /libraries/{id}/validate` validate
-
-#### Maintenance (admin) (0 of 9)
+#### Maintenance (admin) (0 of 8)
 
 - [ ] `GET /admin/integrity/report` getIntegrityReport
 - [ ] `DELETE /admin/integrity/report/{id}` deleteIntegrityReport
@@ -305,7 +287,6 @@ Gallery's OpenAPI schemas.
 - [ ] `GET /admin/integrity/report/{type}/csv` getIntegrityReportCsv
 - [ ] `GET /admin/integrity/summary` getIntegrityReportSummary
 - [ ] `POST /admin/maintenance` setMaintenanceMode
-- [ ] `GET /admin/maintenance/detect-install` detectPriorInstall
 - [ ] `POST /admin/maintenance/login` maintenanceLogin
 - [ ] `GET /admin/maintenance/status` getMaintenanceStatus
 
@@ -340,14 +321,6 @@ Gallery's OpenAPI schemas.
 - [x] `POST /admin/notifications/templates/{name}` getNotificationTemplateAdmin
 - [x] `POST /admin/notifications/test-email` sendTestEmailAdmin
 
-#### Partners (0 of 5)
-
-- [ ] `GET /partners` getPartners
-- [ ] `POST /partners` createPartner
-- [ ] `DELETE /partners/{id}` removePartner
-- [ ] `POST /partners/{id}` createPartnerDeprecated, deprecated
-- [ ] `PUT /partners/{id}` updatePartner
-
 #### People (24 of 24)
 
 - [x] `DELETE /people` deletePeople
@@ -375,13 +348,6 @@ Gallery's OpenAPI schemas.
 - [x] `GET /people/{id}/statistics` getPersonStatistics
 - [x] `GET /people/{id}/thumbnail` getPersonThumbnail
 
-#### Plugins (0 of 4)
-
-- [ ] `GET /plugins` searchPlugins
-- [ ] `GET /plugins/methods` searchPluginMethods
-- [ ] `GET /plugins/templates` searchPluginTemplates
-- [ ] `GET /plugins/{id}` getPlugin
-
 #### Queues (5 of 5)
 
 - [x] `GET /queues` getQueues
@@ -406,15 +372,12 @@ Gallery's OpenAPI schemas.
 - [x] `GET /search/suggestions/filters` getFilterSuggestions
 - [x] `GET /search/suggestions/tags` getTagSuggestions
 
-#### Server (8 of 15)
+#### Server (8 of 12)
 
 - [x] `GET /server/about` getAboutInfo
 - [ ] `GET /server/apk-links` getApkLinks
 - [x] `GET /server/config` getServerConfig, deprecated
 - [x] `GET /server/features` getServerFeatures, deprecated
-- [ ] `DELETE /server/license` deleteServerLicense
-- [ ] `GET /server/license` getServerLicense
-- [ ] `PUT /server/license` setServerLicense
 - [x] `GET /server/media-types` getSupportedMediaTypes
 - [ ] `GET /server/ml-health` getMlHealth
 - [x] `GET /server/ping` pingServer
@@ -433,63 +396,6 @@ Gallery's OpenAPI schemas.
 - [x] `PUT /sessions/{id}` updateSession, deprecated
 - [x] `POST /sessions/{id}/lock` lockSession
 
-#### Shared Spaces (0 of 54)
-
-- [ ] `GET /shared-spaces` getAllSpaces
-- [ ] `POST /shared-spaces` createSpace
-- [ ] `DELETE /shared-spaces/{id}` removeSpace
-- [ ] `GET /shared-spaces/{id}` getSpace
-- [ ] `PATCH /shared-spaces/{id}` updateSpace
-- [ ] `GET /shared-spaces/{id}/activities` getSpaceActivities
-- [ ] `GET /shared-spaces/{id}/album-folders` getSharedSpaceAlbumFolders
-- [ ] `POST /shared-spaces/{id}/album-folders` createSharedSpaceAlbumFolder
-- [ ] `DELETE /shared-spaces/{id}/album-folders/{folderId}` deleteSharedSpaceAlbumFolder
-- [ ] `PATCH /shared-spaces/{id}/album-folders/{folderId}` updateSharedSpaceAlbumFolder
-- [ ] `GET /shared-spaces/{id}/albums` getSharedSpaceAlbums
-- [ ] `DELETE /shared-spaces/{id}/albums/{albumId}` unlinkAlbum
-- [ ] `PATCH /shared-spaces/{id}/albums/{albumId}` updateSharedSpaceAlbum
-- [ ] `PUT /shared-spaces/{id}/albums/{albumId}` linkAlbum
-- [ ] `PUT /shared-spaces/{id}/albums/{albumId}/folder` setSharedSpaceAlbumFolder
-- [ ] `PATCH /shared-spaces/{id}/albums/{albumId}/me/timeline` updateAlbumTimelineForMember
-- [ ] `GET /shared-spaces/{id}/albums/{albumId}/timeline-hide-preview` getAlbumTimelineHidePreview
-- [ ] `DELETE /shared-spaces/{id}/assets` removeAssets
-- [ ] `POST /shared-spaces/{id}/assets` addAssets
-- [ ] `POST /shared-spaces/{id}/assets/bulk-add` bulkAddAssets
-- [ ] `POST /shared-spaces/{id}/assets/linked-albums` getSharedSpaceAssetLinkedAlbums
-- [ ] `PUT /shared-spaces/{id}/libraries` linkLibrary
-- [ ] `DELETE /shared-spaces/{id}/libraries/{libraryId}` unlinkLibrary
-- [ ] `GET /shared-spaces/{id}/map-markers` getSpaceMapMarkers
-- [ ] `GET /shared-spaces/{id}/members` getMembers
-- [ ] `POST /shared-spaces/{id}/members` addMember
-- [ ] `PATCH /shared-spaces/{id}/members/me/preferences` updateMemberPreferences
-- [ ] `PATCH /shared-spaces/{id}/members/me/timeline` updateMemberTimeline
-- [ ] `DELETE /shared-spaces/{id}/members/{userId}` removeMember
-- [ ] `PATCH /shared-spaces/{id}/members/{userId}` updateMember
-- [ ] `PATCH /shared-spaces/{id}/members/{userId}/metadata-contribution` updateMemberMetadataContribution
-- [ ] `GET /shared-spaces/{id}/people` getSpacePeople
-- [ ] `POST /shared-spaces/{id}/people/deduplicate` deduplicateSpacePeople
-- [ ] `GET /shared-spaces/{id}/people/face-statistics` getSpacePeopleFaceStatistics
-- [ ] `GET /shared-spaces/{id}/people/statistics` getSpacePeopleStatistics
-- [ ] `DELETE /shared-spaces/{id}/people/{personId}` deleteSpacePerson
-- [ ] `GET /shared-spaces/{id}/people/{personId}` getSpacePerson
-- [ ] `PUT /shared-spaces/{id}/people/{personId}` updateSpacePerson
-- [ ] `DELETE /shared-spaces/{id}/people/{personId}/alias` deleteSpacePersonAlias
-- [ ] `PUT /shared-spaces/{id}/people/{personId}/alias` setSpacePersonAlias
-- [ ] `GET /shared-spaces/{id}/people/{personId}/assets` getSpacePersonAssets
-- [ ] `GET /shared-spaces/{id}/people/{personId}/face-suggestions` getSpacePersonFaceSuggestions
-- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/confirm` confirmSpacePersonFaceSuggestion
-- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/dismiss` dismissSpacePersonFaceSuggestion
-- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/ignore` ignoreSpacePersonFaceSuggestion
-- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/reject` rejectSpacePersonFaceSuggestion
-- [ ] `GET /shared-spaces/{id}/people/{personId}/faces` getSpacePersonFaces
-- [ ] `GET /shared-spaces/{id}/people/{personId}/faces/{faceId}/thumbnail` getSpacePersonFaceThumbnail
-- [ ] `POST /shared-spaces/{id}/people/{personId}/merge` mergeSpacePeople
-- [ ] `PUT /shared-spaces/{id}/people/{personId}/representative-face` updateSpacePersonRepresentativeFace
-- [ ] `GET /shared-spaces/{id}/people/{personId}/statistics` getSpacePersonStatistics
-- [ ] `GET /shared-spaces/{id}/people/{personId}/thumbnail` getSpacePersonThumbnail
-- [ ] `GET /shared-spaces/{id}/timeline-hide-preview` getTimelineHidePreview
-- [ ] `PATCH /shared-spaces/{id}/view` markSpaceViewed
-
 #### Shared links (9 of 9)
 
 - [x] `GET /shared-links` getAllSharedLinks
@@ -502,15 +408,15 @@ Gallery's OpenAPI schemas.
 - [x] `DELETE /shared-links/{id}/assets` removeSharedLinkAssets
 - [x] `PUT /shared-links/{id}/assets` addSharedLinkAssets
 
-#### Stacks (1 of 7)
+#### Stacks (7 of 7)
 
-- [ ] `DELETE /stacks` deleteStacks
-- [ ] `GET /stacks` searchStacks
-- [ ] `POST /stacks` createStack
-- [ ] `DELETE /stacks/{id}` deleteStack
+- [x] `DELETE /stacks` deleteStacks
+- [x] `GET /stacks` searchStacks
+- [x] `POST /stacks` createStack
+- [x] `DELETE /stacks/{id}` deleteStack
 - [x] `GET /stacks/{id}` getStack
-- [ ] `PUT /stacks/{id}` updateStack, deprecated
-- [ ] `DELETE /stacks/{id}/assets/{assetId}` removeAssetFromStack
+- [x] `PUT /stacks/{id}` updateStack, deprecated
+- [x] `DELETE /stacks/{id}/assets/{assetId}` removeAssetFromStack
 
 #### Storage Migration (admin) (4 of 4)
 
@@ -540,18 +446,6 @@ Gallery's OpenAPI schemas.
 - [ ] `GET /system-metadata/reverse-geocoding-state` getReverseGeocodingState
 - [ ] `GET /system-metadata/version-check-state` getVersionCheckState
 
-#### Tags (0 of 9)
-
-- [ ] `GET /tags` getAllTags
-- [ ] `POST /tags` createTag
-- [ ] `PUT /tags` upsertTags
-- [ ] `PUT /tags/assets` bulkTagAssets
-- [ ] `DELETE /tags/{id}` deleteTag
-- [ ] `GET /tags/{id}` getTagById
-- [ ] `PUT /tags/{id}` updateTag, deprecated
-- [ ] `DELETE /tags/{id}/assets` untagAssets
-- [ ] `PUT /tags/{id}/assets` tagAssets
-
 #### Timeline (3 of 3)
 
 - [x] `GET /timeline/bucket` getTimeBucket
@@ -564,24 +458,12 @@ Gallery's OpenAPI schemas.
 - [x] `POST /trash/restore` restoreTrash
 - [x] `POST /trash/restore/assets` restoreAssets
 
-#### User Groups (0 of 6)
-
-- [ ] `GET /user-groups` getAllGroups
-- [ ] `POST /user-groups` createGroup
-- [ ] `DELETE /user-groups/{id}` removeGroup
-- [ ] `GET /user-groups/{id}` getGroup
-- [ ] `PATCH /user-groups/{id}` updateGroup
-- [ ] `PUT /user-groups/{id}/members` setMembers
-
-#### Users (9 of 16)
+#### Users (9 of 13)
 
 - [x] `GET /users` searchUsers
 - [x] `GET /users/me` getMyUser
 - [x] `PUT /users/me` updateMyUser, deprecated
 - [x] `GET /users/me/calendar-heatmap` getMyCalendarHeatmap
-- [ ] `DELETE /users/me/license` deleteUserLicense
-- [ ] `GET /users/me/license` getUserLicense
-- [ ] `PUT /users/me/license` setUserLicense
 - [ ] `DELETE /users/me/onboarding` deleteUserOnboarding
 - [ ] `GET /users/me/onboarding` getUserOnboarding
 - [ ] `PUT /users/me/onboarding` setUserOnboarding
@@ -606,22 +488,6 @@ Gallery's OpenAPI schemas.
 - [x] `POST /admin/users/{id}/restore` restoreUserAdmin
 - [x] `GET /admin/users/{id}/sessions` getUserSessionsAdmin
 - [x] `GET /admin/users/{id}/statistics` getUserStatisticsAdmin
-
-#### Views (0 of 2)
-
-- [ ] `GET /view/folder` getAssetsByOriginalPath
-- [ ] `GET /view/folder/unique-paths` getUniqueOriginalPaths
-
-#### Workflows (0 of 8)
-
-- [ ] `GET /workflows` searchWorkflows
-- [ ] `POST /workflows` createWorkflow
-- [ ] `GET /workflows/triggers` getWorkflowTriggers
-- [ ] `DELETE /workflows/{id}` deleteWorkflow
-- [ ] `GET /workflows/{id}` getWorkflow
-- [ ] `PUT /workflows/{id}` updateWorkflow, deprecated
-- [ ] `GET /workflows/{id}/logs` getWorkflowLogs
-- [ ] `GET /workflows/{id}/share` getWorkflowForShare
 
 # Web app
 
@@ -656,22 +522,15 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] `/albums` and `/albums/<albumId>`
 - [ ] `/sharing`; `/sharing/sharedlinks` redirects to /shared-links
 - [~] `/shared-links` with `?filter=`, and `/shared-links/<id>/edit`. Imora: `/shared-links` without a filter param; links are edited in a dialog
-- [ ] `/partners/<userId>`
-- [ ] `/spaces`, `/spaces/<id>` with `?at=`, plus `activity`, `albums` with `?folder=`, `albums/<albumId>`, `libraries`, `members`, `people`, `people/<personId>` [fork]
 - [x] `/favorites`, `/archive`, `/trash`, `/locked`
-- [ ] `/folders` with `?path=`
-- [ ] `/tags` with `?path=`
 - [x] `/search` with `?query=<json>`
 - [ ] `/utilities`, `/utilities/duplicates` with `?index=`, `/utilities/large-files`, `/utilities/geolocation`; `/utilities/geolocation/photos/<id>` redirects to the asset
-- [ ] `/workflows` and `/workflows/<id>`
-- [ ] `/import` Google Takeout import [fork]
 - [~] `/user-settings` with `?isOpen=oauth|notifications|sharing|user-purchase-settings|...`. Imora: sections are paths, `/user-settings/<section>` for account, security, devices, api-keys and preferences
 - [ ] `/buy` and `/install`
 
 ### Admin area
 - [ ] `/admin` redirects to system settings; `/admin/user-management` redirects to /admin/users; `/admin/jobs-status` redirects to /admin/queues
 - [~] `/admin/users`, `/admin/users/new`, `/admin/users/<id>`, `/admin/users/<id>/edit`. Imora: `/admin/users` and `/admin/users/<id>`, creating and editing are dialogs
-- [ ] `/admin/library-management`, `/new`, `/<id>`, `/<id>/edit`
 - [~] `/admin/queues` and `/admin/queues/<kebab-queue-name>`. Imora: `/admin/queues/<queueName>` with the camel case queue name
 - [~] `/admin/system-settings` with `?isOpen=`. Imora: `/admin/settings/<section>` with a subset of sections
 - [x] `/admin/server-status`
@@ -681,7 +540,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Imora only
 - [x] Settings sections are addressable paths (`/user-settings/security`, `/admin/settings/memories` and so on) instead of accordion query params
-
 
 ## 1. App shell
 
@@ -727,9 +585,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] General: Ctrl+Shift+k is listed as "Open the search filters", but no handler for it exists in the source
 - [~] Actions: f favorites or unfavorites a photo. Imora: works in the viewer, not documented
 - [~] Actions: i shows or hides info. Imora: works in the viewer, not documented
-- [ ] Actions: s stacks the selected photos
+- [~] Actions: s stacks the selected photos. Imora: works on Photos and Recently added, not documented
 - [ ] Actions: l adds to album
-- [ ] Actions: t tags assets
 - [ ] Actions: p tags people
 - [ ] Actions: Shift+a archives or unarchives a photo
 - [ ] Actions: Shift+d downloads
@@ -737,14 +594,12 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Actions: Del trashes or deletes an asset, with a tooltip saying to hold Shift to delete permanently. Imora: Del trashes, or deletes after confirmation when the photo is trashed or locked or the trash is off, Shift+Del always deletes after confirmation
 - [ ] Actions: 1 to 5 rate an asset and 0 clears the rating, listed only when the Ratings feature is enabled
 - [ ] Scope prefix `@` searches people [fork]. Imora: the palette matches people as you type, without a prefix
-- [ ] Scope prefix `#` searches tags [fork]. Imora: tags are matched without a prefix
 - [ ] Scope prefix `/` searches albums and spaces [fork]. Imora: albums are matched without a prefix
 - [ ] Scope prefix `>` jumps to pages [fork]
 - [ ] The modal can be opened from the user settings header action, the command palette, the global search footer, the duplicates page, and Shift+?
 
 ### Welcome, error and link routes
 - [ ] The welcome page on an uninitialized server shows "Welcome to Noodle Gallery" with a "Getting Started" button that goes to admin registration
-- [ ] The welcome page has a "Restore From Backup" button that switches the server into maintenance restore mode
 - [~] The root route redirects to /photos when logged in, to /login when initialized, or to maintenance mode. Imora: always to /photos, then to login when signed out
 - [ ] The error page shows the message, HTTP code and stack trace. Imora: only a not found page
 - [ ] The error page has a copy-error button that copies message, code and stack to the clipboard
@@ -753,7 +608,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] `/link?target=home` redirects to /photos
 - [ ] `/link?target=unsubscribe` opens user settings with the Notifications section expanded
 - [ ] `/link?target=view_asset&id=` opens that asset
-- [ ] `/link?target=activate_license&licenseKey=&activationKey=` forwards to /buy with the keys
 
 ### Drag and drop upload
 - [x] Dragging files over the app shows a full-screen "Drop files to upload" overlay with a bouncing logo
@@ -812,7 +666,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Sidebar (user)
 - [x] Photos entry
-- [ ] Spaces entry, highlighted on an exact match, with a collapsible recent-spaces subtree [fork]
 - [~] Explore entry, shown only when the search feature flag is on. Imora: always shown, no feature flag check
 - [ ] Map entry, shown only when the map feature flag is on
 - [x] Memories entry, when memories are enabled and set to show in the sidebar
@@ -822,21 +675,14 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] "Library" group heading, drawn as a divider line in rail mode [fork]. Imora: the heading exists, no rail mode
 - [x] Favorites entry
 - [x] Albums entry with a collapsible recent albums subtree
-- [ ] Tags entry, when tags are enabled and set to show in the sidebar
 - [x] Recently added entry, when enabled in the sidebar [fork]
-- [ ] Folders entry, when folders are enabled and set to show in the sidebar
 - [ ] Utilities entry
-- [ ] Import entry [fork]
 - [x] Archive entry
 - [x] Locked folder entry
 - [x] Trash entry, shown only when the trash feature flag is on
 - [~] The active entry is highlighted with a filled icon variant. Imora: highlighted, same outline icon
 - [~] The subtree expand chevron is hidden on small screens and in rail mode; expanded state is persisted. Imora: state persisted in localStorage, the chevron always shows
 - [~] Recent albums: the 3 most recently updated albums with a thumbnail and name. Imora: names only, no thumbnail
-- [ ] Recent spaces: the 3 spaces with pinned spaces first, then sorted by last activity [fork]
-- [ ] Each recent space has its own chevron that expands up to 3 of its albums, persisted per space [fork]
-- [ ] "See all (N)" link to the space albums page when a space has more than 3 albums [fork]
-- [ ] An opened space album highlights its own row instead of the parent space [fork]
 
 ### Sidebar layouts (rail, expanded, overlay) [fork]
 - [ ] Sidebar mode setting: Automatic, Always expanded or Always compact, persisted in localStorage [fork]
@@ -851,7 +697,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Sidebar bottom info
 - [~] Storage meter showing used of available, using the user quota when one is set and server disk otherwise. Imora: a meter against the quota; without a quota only the used size, no server disk (`GET /server/storage` is missing)
 - [~] The storage meter turns warning color at 80% and danger at 95%. Imora: danger color above 90%, no warning step
-- [ ] A supporter badge shows when purchased and badge display is on; clicking it opens the purchase settings
 - [ ] "Support Noodle Gallery" button for accounts older than 14 days opens the fork Discord [fork]
 - [ ] Hovering the support button opens a "Support the project" panel with a Join Discord button [fork]
 - [ ] The support panel has "Never show again" and "Remind me in 30 days" buttons, stored in user preferences
@@ -887,13 +732,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] RTL languages switch the document direction, and onboarding arrows flip
 - [ ] A list of about 130 regional locales is available for date and number formatting. Imora: dates and numbers follow the browser locale, no choice
 
-### Purchase and support pages
-- [ ] /buy page shows the support content
-- [ ] Support content: a "Want to support Noodle Gallery?" card with a Join our Discord button, and a "Star us on GitHub" card [fork]
-- [ ] Purchase modal wraps the same support content
-- [ ] The purchase activation success screen has a "Show supporter badge" toggle
-- [ ] The $25 individual and $100 server option cards remain in the code but nothing renders them
-
 ### Mobile app download modals
 - [ ] App download modal links to GitHub releases, Google Play (de.opennoodle.gallery) and the App Store [fork]
 - [ ] Obtainium configurator: pick an APK variant (arm64-v8a, armeabi-v7a, universal, x86_64), server URL and API key
@@ -910,7 +748,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] "You" and "Administration" sidebar groups list every user settings section and, for admins, Users and each system settings section
 - [x] The account menu has a Shared links entry
 - [x] The restart overlay says "Entering maintenance" instead of "Server restarting" when the restart is into maintenance mode
-
 
 ## 2. Auth
 
@@ -948,13 +785,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Server privacy step (admin): toggles for map and for the new version check
 - [ ] User privacy step: Google Cast toggle, saved on leave
 - [ ] Storage template step (admin): minified storage template editor, saved on close
-- [ ] Backup step (admin): 3-2-1 backup explanation with links
 - [ ] Mobile app step: "App stores" and "Obtainium configurator" buttons
 - [ ] Finishing marks the admin and user as onboarded, then goes to /photos
 
 ### Imora only
 - [x] A failed OAuth callback clears the used code from the address bar and turns auto launch off for the retry
-
 
 ## 3. User settings
 
@@ -1013,13 +848,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Feature settings
 - [x] Albums: default asset sort order, oldest or newest first
-- [ ] Folders: enable, plus show in sidebar
 - [x] Memories: enable, show in sidebar, and duration in seconds
 - [~] Memories: per-type toggles for types the server offers (on this day, this month, birthdays, favorite moments, place, people together, person throwback, recent trips, season recap, themes, trip anniversaries, video moments) [fork]. Imora: a fixed list of all twelve types, not filtered by what the server offers
 - [~] People: enable, show in sidebar, and minimum faces [fork]. Imora: sidebar and minimum faces, no enable toggle
 - [ ] Ratings: enable
 - [~] Shared links: enable, plus show in sidebar. Imora: sidebar toggle only
-- [ ] Tags: enable, plus show in sidebar
 - [ ] Cast: Google Cast toggle
 - [x] Recently added: show in sidebar [fork]
 
@@ -1037,26 +870,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] PIN change: current, new and confirm PIN, with Clear and Save. Imora: current and new PIN only, no confirmation or Clear
 - [~] "Forgot PIN?" opens a reset modal, protected by password when password login is on and explanation only otherwise. Imora: "Remove PIN code" needs the current PIN, no password based reset
 
-### User groups [fork]
-- [ ] List groups with color dot, name, member count and up to 5 member avatars plus an overflow count [fork]. Imora: user groups API is missing
-- [ ] Empty state: "Create groups to quickly select multiple people when sharing" [fork]
-- [ ] Create or edit a group: name, color picker, searchable member picker, removable member chips [fork]
-- [ ] Delete a group after confirmation [fork]
-
-### Purchase settings
-- [ ] When purchased: "Show supporter badge" toggle
-- [ ] Server or individual product key card with activation date
-- [ ] Remove product key after confirmation; removing a server key is admin only
-- [ ] When not purchased: the support content with Discord and GitHub buttons [fork]
-
-### Sharing (partners)
-- [ ] Partner cards with avatar, name and email. Imora: partners API is missing
-- [ ] "Shared with partner" block listing what the partner can access (assets, location)
-- [ ] Stop sharing with a partner (X button) after confirmation
-- [ ] "Shared from partner" block with a "Show in timeline" toggle
-- [ ] Add partner modal: multi-select users not already partners, or "shared with all users" when none remain
-- [ ] Upstream's cluster-group half of this page is removed [fork]. Imora: has no sharing settings at all
-
 ### Client-side preferences (localStorage)
 - [ ] Browser-persisted keys: locale, lang, map settings, video volume and mute, album, people and places view settings
 - [~] Browser-persisted flags: delete confirmation, load originals, hover play, loop, autoplay, crop faces, recent albums and spaces open state. Imora: only the open state of sidebar subtrees, recent albums included
@@ -1066,7 +879,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Each settings section has its own URL and shows up as a subtree of the Settings sidebar entry
 - [x] The password card tells accounts without a password that they sign in through their identity provider
 - [x] The search palette remembers its mode and the last six searches in the browser
-
 
 ## 4. Timeline and timeline-style pages
 
@@ -1086,7 +898,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Live updates over websocket: uploaded, trashed, updated and deleted assets are applied without a reload. Imora: batched every 2.5s; upload and update events only come from Gallery's workers through the shared redis cluster
 - [x] Live-inserted assets are skipped on scoped timelines (album, person, space) and on other users' timelines
 - [x] Unarchive and asset-update events are reflected in the timeline right away
-- [ ] Remounting the Photos timeline after adding to a space you hid from your timeline makes those assets disappear [fork]. Imora: no shared spaces
 
 ### Grouping and zoom levels [fork]
 - [ ] Years / Months / All pill control switches timeline grouping [fork]
@@ -1099,7 +910,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] On mobile, a floating grouping control sits at the bottom, hidden during selection or when viewing an asset [fork]
 - [ ] Route grouping bar on Archive, Favorites, Trash, Locked, Partners, Tags and the map panel, hidden when empty or while selecting [fork]
 - [ ] Route grouping bar shows temporal filter chips and an "Add all N to..." button where supported [fork]
-- [ ] GalleryViewer offers the same Years/Months/All grouping with bucket cards when enabled, used on Folders [fork]
 
 ### Scrubber
 - [x] Vertical scrubber on the right: 60px on desktop, 20px on touch devices where it only appears while scrolling
@@ -1163,10 +973,9 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] `Delete` with a selection trashes it, or permanently deletes if any selected asset is already trashed or trash is disabled
 - [ ] `Shift+Delete` with a selection permanently deletes, with confirmation
 - [ ] `Ctrl+D` with a selection deselects all
-- [ ] `S` with a selection stacks the selected assets
+- [x] `S` with a selection stacks the selected assets
 - [ ] `Shift+A` with a selection toggles archive
 - [ ] `Shift+D` downloads the selection whenever the Download action is mounted
-- [ ] `T` opens the tag modal whenever the Tag action is mounted
 - [ ] `L` opens "Add to album or space"
 - [ ] `Delete` removes assets from a shared link on shared link selection bars
 - [ ] On a focused thumbnail: `Enter` opens it, `x` toggles selection, and `Escape` moves focus out of the grid
@@ -1179,15 +988,14 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Selection bar actions (per-action behavior)
 - [~] Share: creates a shared link from the owned subset, and the modal reports how many were excluded. Imora: creates the link from every selected asset, no owned filtering or excluded count
 - [ ] Share: warns with a toast when none of the selected assets are owned
-- [ ] Share on a space for an Owner or Editor shares the whole selection through the space, with a consent warning for contributed photos [fork]. Imora: no shared spaces
 - [~] Add to album or space opens the collection picker. Imora: opens an album picker, no spaces
 - [ ] Favorite / Unfavorite applies to owned assets only, with a count toast; the label flips when all are favorites
 - [~] Download: a single asset downloads the file directly (edited version). Imora: a single asset is still downloaded as a zip
 - [x] Download: multiple assets download as a zip archive
 - [ ] Archive / Unarchive applies to owned assets only; archiving shows an Undo toast. Imora: archive only from the viewer
 - [x] Move to locked folder, and Move out of locked folder, with a confirmation dialog
-- [ ] Stack: needs 2 or more selected; the toast has a "View stack" button. Imora: stack editing API not implemented
-- [ ] Unstack: needs exactly 1 selected asset that is a stack
+- [x] Stack: needs 2 or more selected; the toast has a "View stack" button
+- [x] Unstack: needs exactly 1 selected asset that is a stack
 - [ ] Link motion video: needs exactly 1 image + 1 video, all owned
 - [ ] Unlink motion video: needs 1 selected live photo
 - [ ] Rotate right, rotate left and rotate 180 in bulk on owned images through non-destructive edits, with a success/failed count toast. Imora: asset edits API not implemented
@@ -1196,31 +1004,22 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Change description: bulk-sets the description on owned assets. Imora: description editing only in the viewer
 - [ ] Change location: pick a point on the map and bulk-set lat/lng on owned assets
 - [ ] Metadata actions skip assets you do not own and warn with a count
-- [ ] Tag: opens the tag modal for owned assets; needs the tags preference enabled. Imora: tags API not implemented
 - [x] Delete (move to trash) shows an Undo toast for 5s
 - [~] Permanently delete when trash is disabled or forced, with a confirm modal that has a "Do not show again" checkbox. Imora: a confirmation, no "Do not show again"
 - [~] Remove from album: confirmation, then reports partial success or failure per asset. Imora: removes at once with no confirmation and no per-asset report
-- [ ] Remove from space: removes direct members only, and names the linked albums that block removal [fork]
 - [~] Set as album cover, or set as space cover [fork], when exactly 1 asset is selected and you can edit. Imora: album cover only
 - [ ] Admin job menu items on owned selections: refresh thumbnails, refresh metadata, refresh encoded videos (videos only). Imora: needs background jobs, intentionally left out
 - [ ] Refresh faces job action is available through the command palette. Imora: needs background jobs, intentionally left out
 - [ ] Capability rules: favorite, metadata, tag and delete need an all-owned selection; share needs at least one owned asset. Imora: no ownership rules, the few selection actions are offered for any selection
-- [ ] Space editors may add non-owned assets, but only into albums linked to that space [fork]
 - [ ] Bulk selection actions are registered in the command palette, including add to album, add to space, add to current space, favorite, archive and delete [fork]. Imora: its palette is search only
-- [ ] Set stack primary and remove-from-stack are only available in the asset viewer opened from the timeline. Imora: the viewer shows the stack strip but cannot edit it
+- [x] Set stack primary and remove-from-stack are only available in the asset viewer opened from the timeline
 - [x] There is no "assign person" selection action; PeoplePickerModal exists but no route in this area uses it. Imora: none on timelines either, its person page can move selected photos to another person
 
 ### Add to album or space picker [fork]
 - [~] One searchable list of albums and writable spaces, with the 3 most recent at the top. Imora: searchable list of owned albums and albums shared with you as editor, no spaces and no recent section
 - [~] Create a new album or a new space inline from the search text. Imora: new album only
-- [ ] Expand a space row to list its linked albums, with an "Add to space" pool child row
 - [ ] Keyboard: arrows to move, Enter to pick, Ctrl to toggle multi-select, then an "Add to N collections" button
-- [ ] Spaces are hidden with a notice when the selection exceeds the per-request maximum
-- [ ] Restricted mode shows only the space's albums, with a notice, when the selection includes non-owned photos
 - [~] Legacy album-only picker with the same recent/search/multi-select behavior, used by the workflow album picker. Imora: its only picker is album only with search, no recents or multi-select, and there are no workflows
-
-### Tag modal
-- [ ] Combobox of existing tags that can create a new tag inline; chosen tags appear as removable pills; "Tag assets" submit. Imora: tags API not implemented
 
 ### Timeline filter panel [fork]
 - [ ] Collapsible left panel; its collapsed state is persisted, and a header filter button reopens it. Imora: no filter panel on timelines, the search page has a modal filter sheet instead
@@ -1260,14 +1059,14 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Sort order from the URL (newest, oldest, relevance)
 - [x] Empty state "Click to upload your first photo" opens the file picker
 - [~] Selection bar: share, select all, add to album or space, then for all-owned selections favorite plus the full menu. Imora: add to album, share and download only
-- [~] Full menu: download, stack/unstack, link/unlink, rotate, date, description, location, archive, tag, delete, locked folder, jobs. Imora: download and move to locked folder
+- [~] Full menu: download, stack/unstack, link/unlink, rotate, date, description, location, archive, tag, delete, locked folder, jobs. Imora: download, stack and un-stack, and move to locked folder
 - [~] With non-owned assets in the selection, only a top-level Download is offered. Imora: the same three actions are offered whatever the ownership
 
 ### Recently added page [fork]
 - [x] Timeline ordered and day-grouped by upload date, own plus partner assets only, with no shared-space assets
 - [~] Item count in the header, hidden when empty and unfiltered. Imora: shows "0 items" when empty
 - [ ] Full filter panel and smart search query mode like Photos; the date picker uses taken dates
-- [~] Selection bar like Photos without rotate. Imora: add to album, share and download
+- [~] Selection bar like Photos without rotate. Imora: add to album, share, download, stack and un-stack
 
 ### Archive page
 - [~] Timeline of archived assets, with the empty state "Archive photos and videos to hide them from your Photos view". Imora: generic "No photos yet." empty state under a heading about archived photos
@@ -1295,27 +1094,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Files dropped on the locked page upload directly as locked
 - [x] Empty state "Nothing here yet"
 
-### Partner timeline
-- [ ] Partner's timeline with stacks, a "{user}'s photos" header and a back arrow to Sharing. Imora: partners API not implemented
-- [ ] Selection bar: share, add to album or space, download
-
-### Folders page
-- [ ] Explorer tree sidebar with expand/collapse chevrons and an active folder highlight. Imora: `/view/folder` routes not implemented
-- [ ] Breadcrumbs with a root icon, clickable parents and a "to parent" button
-- [ ] Subfolder tile grid
-- [ ] Folder assets appear in a grid with file names shown and Years/Months/All grouping
-- [ ] Selection bar: share, select all, add, favorite
-- [ ] Selection menu: download, rotate, date, description, location, archive, locked folder, tag, delete, jobs
-- [ ] The asset cache is refreshed when returning to the root
-
-### Tags page
-- [ ] Tag tree sidebar and breadcrumbs, with child tag tiles. Imora: tags API not implemented
-- [ ] Timeline of the tag's assets, including shared-space assets [fork]. Imora: the timeline API accepts `tagId`, no page
-- [ ] Create tag under the current path, with a full-path preview
-- [ ] Edit tag name and color; navigates to the new path after a rename
-- [ ] Delete tag with confirmation; navigates to the parent
-- [ ] Selection bar: share, select all, add, favorite, plus a menu with metadata edits, tag, delete with undo and locked folder
-
 ### Map page
 - [ ] Gated by the map feature flag. Imora: no map page, map marker APIs not implemented
 - [ ] Clustered markers showing a count bubble (radius 35)
@@ -1330,7 +1108,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Map filter panel [fork] with all sections; on mobile it is a drawer overlay
 - [ ] Map active filters bar [fork] with the marker count and "Add all to..."
 - [ ] Smart search `?q=` narrows markers when the server has a CLIP cutoff, otherwise a notice explains it is not applied [fork]
-- [ ] Space-scoped map (`?spaceId=`) with a back button to the space [fork]
 - [ ] "No matching photos" overlay and an "unable to load map" alert
 - [ ] Cluster panel: asset count header, close, grouping bar with a temporal chip clear, and the full selection bar
 - [ ] Map settings modal: allow dark mode, only favorites, include archived, include partners, include shared albums, show asset panel, and a relative or custom date range
@@ -1376,11 +1153,10 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Viewer shell and layout
 - [~] Full-screen black viewer with a focus trap. Opening it adds an `asset-viewer-open` class to the page body. Imora: full screen black modal dialog that makes the page under it inert and stops its scrolling, no body class.
 - [~] Top bar shows only when no slideshow is running and the editor is closed. Imora: there is no slideshow or editor; the bar fades out on a touch tap instead.
-- [~] Picks a viewer by asset kind: photo, video, live photo video, 360 image, video trim area, crop area, or a hovered stack item preview. Imora: photo, video and live photo only.
+- [~] Picks a viewer by asset kind: photo, video, live photo video, 360 image, video trim area, crop area, or a hovered stack item preview. Imora: photo, video, live photo and the hovered stack item preview.
 - [~] The detail panel and the editor panel share one right-hand column: 90 wide for info, 100 wide for the editor. Imora: the detail panel is 90 wide (full screen on phones), there is no editor.
 - [~] Preloads the next and previous assets and cancels preloads that point the wrong way when you navigate. Imora: preloads both neighbour previews, never cancels them.
 - [~] Refreshes OCR data and face data every time the shown asset changes. Skipped on shared links. Imora: OCR is refetched per asset and skipped on shared links, faces are only loaded while tagging people.
-- [ ] Space-aware asset loading: `spaceId` / `resolvedSpaceId` is passed to asset info calls. [fork]
 
 ### Top bar buttons (left to right)
 - [~] Go back / close. The arrow flips for RTL languages. Hidden while in face edit mode or while the edit faces panel is open. Shortcut Escape. Imora: close arrow and Escape work, no RTL flip, stays visible while tagging people.
@@ -1412,11 +1188,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Restore from trash. Trashed, non-locked assets only. Shows a toast.
 - [~] "Add to album or space". Shortcut l. Hidden for locked or trashed assets. On a space surface, a non-owner sees only that space's albums, and space viewers do not get the item at all. [fork] Imora: "Add to album" (owned albums and albums you edit, or a new one), hidden for locked assets, no l shortcut, no spaces, not hidden for trashed assets.
 - [~] Remove from album, with a confirmation dialog. Shown when viewing inside an album, to the asset owner or the album owner. Imora: shown to album owners and editors, removes without confirmation.
-- [ ] Add upload to stack: pick files to upload and stack them with this asset. Owner only. Imora: no upload and no stack editing.
-- [ ] Unstack. Owner only, when the asset is in a stack. Closes the viewer.
-- [ ] "Keep this, delete others", with a confirmation dialog. Owner, stacked assets.
-- [ ] Set as stack primary asset. Owner, when this asset is not already the primary.
-- [ ] Remove from stack. Owner, not the primary, and the stack has more than 2 assets.
+- [x] Add upload to stack: pick files to upload and stack them with this asset. Owner only.
+- [x] Unstack. Owner only, when the asset is in a stack. Closes the viewer.
+- [x] "Keep this, delete others", with a confirmation dialog. Owner, stacked assets.
+- [x] Set as stack primary asset. Owner, when this asset is not already the primary.
+- [x] Remove from stack. Owner, not the primary, and the stack has more than 2 assets.
 - [x] Set as album cover. Shown when viewing inside an album.
 - [ ] Set as featured photo of a person. Shown when viewing from a person page. Shows a toast. Imora: the portrait is picked from a face grid on the person page instead.
 - [ ] Set as profile picture. Images that are not locked. Opens a crop modal.
@@ -1431,7 +1207,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Refresh encoded videos job. Owner, videos only. Imora: needs background jobs, intentionally left out.
 
 ### Actions reachable without a button
-- [ ] Add tag (opens the tag modal). Shortcut t. Needs tags enabled in preferences. Also in the command palette.
 - [~] Tag people (turns on face edit mode). Owner, images, not trashed. Shortcut p. Imora: a "Tag people" button in the top bar for owners on images, no p shortcut.
 - [ ] The command palette lists every viewer action, plus Close and Cast, under "Assets".
 
@@ -1439,14 +1214,13 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Escape: close the viewer, or close the editor, face editor or slideshow when one is open. Imora: closes the viewer or leaves face tagging, there is no editor or slideshow.
 - [~] ArrowLeft or a: previous asset. Imora: ArrowLeft only, ignored while zoomed.
 - [~] ArrowRight or d: next asset. Imora: ArrowRight only, ignored while zoomed.
-- [ ] ArrowUp / ArrowDown: previous / next asset inside a stack.
+- [x] ArrowUp / ArrowDown: previous / next asset inside a stack.
 - [ ] z: toggle zoom between 1x and 2x, animated.
 - [ ] s: start a slideshow.
 - [ ] Ctrl+C or Cmd+C: copy the image. Skipped when text is selected, for example OCR text.
 - [x] f: favorite or unfavorite.
 - [x] i: show or hide info.
 - [ ] l: add to album or space.
-- [ ] t: add tag.
 - [ ] p: tag people.
 - [ ] e: open the editor.
 - [ ] Shift+D: download.
@@ -1491,7 +1265,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Mute state and volume are remembered across videos.
 - [~] Plays the transcoded file by default, or the original when toggled or when "always load original video" is on. Imora: always plays `/video/playback`, no toggle or preference.
 - [~] Preview image as poster, a loading spinner, and picture-in-picture disabled. Imora: preview poster and a spinner while the asset loads, picture-in-picture left on.
-- [ ] Hovering a video in the stack strip previews it, looping.
+- [x] Hovering a video in the stack strip previews it, looping.
 
 ### Panoramas and 360
 - [ ] Equirectangular images and .insp files open in an interactive 360 viewer (Photo Sphere Viewer).
@@ -1527,9 +1301,9 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] People picker modal (single or multiple, with search). No importers found.
 
 ### Stacks
-- [~] Stack strip of thumbnails along the bottom. The current item is bordered and marked with a dot. Imora: strip with a ring on the current item, no dot.
-- [~] Hovering a stack thumbnail previews that asset. Clicking it switches to it. Imora: clicking switches, no hover preview.
-- [ ] Stack actions are in the overflow menu: add upload, unstack, keep this and delete others, set primary, remove from stack. Imora: stacks editing is not implemented.
+- [x] Stack strip of thumbnails along the bottom. The current item is bordered and marked with a dot.
+- [~] Hovering a stack thumbnail previews that asset. Clicking it switches to it. Imora: the photo previews, the top bar and details stay on the current asset.
+- [x] Stack actions are in the overflow menu: add upload, unstack, keep this and delete others, set primary, remove from stack.
 
 ### Detail (info) panel
 - [x] Close button and an "Info" header.
@@ -1557,8 +1331,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Mini map button that opens the full map view, keeping context.
 - [x] "Shared by" owner avatar and name, shown in albums with several members.
 - [~] "Appears in" list of albums with thumbnail, item count and a shared marker. Refreshes after the asset is added to an album. Imora: "In albums" with thumbnail and count, refreshed after adding, no shared marker.
-- [~] Tags shown as badges that link to the tag. The owner can remove a tag or add one. Imora: plain badges, no links, no editing.
-- [ ] Tag modal: search tags, create a new tag inline, add several tags at once.
 - [~] Whether the panel is open is remembered as a user preference. Imora: remembered in the browser's local storage.
 
 ### Contextual filters from the detail panel [fork]
@@ -1573,7 +1345,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Filter by city, state or country. [fork]
 - [ ] Filter by owner, from "Shared by". [fork]
 - [ ] Filter by album. Not offered on album pages or on a space map. [fork] Imora: albums only link to the album.
-- [ ] Filter by tag, with a separate "View tag" link. [fork]
 
 ### Activity (comments and likes) in shared albums
 - [ ] Floating like and comment counters. Shown in shared albums when activity is enabled or when comments already exist. Imora: activity exists only at album level, not in the viewer.
@@ -1646,7 +1417,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Clicking an OCR box copies its text to the clipboard.
 - [x] Renaming a face offers the people closest to that face first, with a "remove face" option in the same picker.
 
-
 ## 6. Memories
 
 ### Memories page
@@ -1685,7 +1455,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Imora only
 - [x] Swiping left or right on the memory photo steps through the story
 - [x] Space pauses or resumes the memory, and Escape clears a selection before leaving
-
 
 ## 7. Albums
 
@@ -1735,7 +1504,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The description can be edited in place by the owner ("Add a description"). Leaving the field or pressing Ctrl+Enter saves it. Others see it read-only. Imora: saves on blur only, editors can edit it too.
 - [~] The sharing row shows avatars of the owner and editors. When the album also has viewers, an extra "View all users" button appears. For the owner, a "Manage Shared links" icon appears when the album has links. Clicking the row opens the album options, read-only for anyone who is not the owner. Imora: avatars of up to 8 members of any role, not clickable, no links icon.
 - [~] The owner also gets a "Share" button in the sharing row. Imora: Share is in the top bar.
-- [ ] [fork] The owner sees a "Linked spaces" section listing the spaces the album is linked to. Each entry shows "Hidden from the space's photos" when that applies and has an "Unlink album from {space}" button that asks for confirmation.
 - [x] An empty album shows an "Add photos" prompt with a "Select photos" button that opens the photo picker.
 - [ ] An untitled, empty album is deleted automatically when you leave for a route outside albums.
 
@@ -1751,7 +1519,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Menu item "View asset owners" or "Hide asset owners" appears only when the album is shared with editors. When on, it shows owner avatars on the timeline.
 - [~] Menu item "Select album cover" appears for the owner when the album has photos. It enters a single-select cover mode with a "Select album cover" bar and a close button. Imora: no cover mode, select one photo and use "Set as cover", or use the viewer menu.
 - [~] Menu item "Options" opens the album options modal and appears for the owner when the album has photos. Imora: no options modal, display order and activity are direct menu items.
-- [ ] [fork] Menu item "Link to space" appears for the owner. It opens a space picker, links the album and shows an "album linked" toast.
 - [~] Menu item "Delete album" appears for the owner. It asks for confirmation (separate wording for untitled albums) and then returns to /albums. Imora: a browser confirm with the same wording for untitled albums.
 
 ### Album options modal (share and settings)
@@ -1768,9 +1535,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The modal lists all users who are not yet members, sorted by name, each with avatar, name and email. Imora: same list inside the share dialog, in server order.
 - [ ] A search field filters users by name.
 - [x] Clicking users selects several at once. The "Add" button is disabled until at least one user is selected.
-- [ ] [fork] User group chips (colored, with a count of eligible members) select or deselect every member of the group. A user stays selected while another active group still covers them.
 - [~] When nobody is left to invite, the modal shows "Looks like you have shared this album with all users...". Imora: the invite section simply hides.
-- [ ] [fork] User groups used by the invite modal are created, edited (name, color, members) and deleted in user settings.
 
 ### Photo picker (add photos mode)
 - [x] The picker's top bar shows "Add to album", or "{count} selected" once photos are picked, plus a close button.
@@ -1800,7 +1565,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] The Download menu item uses the album name as the file name.
 - [ ] Rotate, Change date, Change description, Change location, Archive or Unarchive, and Set visibility appear only when every selected photo is yours.
 - [x] "Set as album cover" appears for owners and editors when exactly one photo is selected.
-- [ ] Tag appears when tags are turned on in your preferences and every selected photo is yours.
 - [~] "Remove from album" appears for the album owner or when every selected photo is yours. It asks for confirmation, and the toast reports removed, partly removed or failed. Imora: shown to owners and editors, no confirmation and no toast.
 - [ ] Delete appears only when every selected photo is yours, and it can be undone.
 - [ ] The selection's bulk actions are registered as an "Assets" command palette provider.
@@ -1823,11 +1587,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The album picker modal supports ArrowUp and ArrowDown to move, Enter to choose or to create a "New album" from the typed name, and Ctrl to multi-select, with a footer hint for these keys. Imora: typing filters and the first row creates a "New album" from the typed name, no keyboard navigation or multi-select.
 - [~] The album picker shows a "Recent" section (the 3 most recently updated albums) when the search is empty, an "All albums" list and an "Add to {n} albums" button when several are chosen. Imora: one list of albums you can add to, a single album per pick.
 
-### Space related album confirmations [fork]
-- [ ] [fork] The "Hide "{name}" from your timeline?" confirmation shows the photo count and explains photos that stay visible through another path.
-- [ ] [fork] The "hide album from the space's photos" confirmation has an "Also hide it from my own timeline" checkbox, checked by default.
-
-
 ## 8. Explore
 
 - [~] The People row shows one row of person thumbnails, with a heart on favorites and a "View all" link to /people. Imora: up to eight named, visible people with a "View all" link, no favorite heart
@@ -1845,34 +1604,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ## 9. Sharing
 
 ### Sharing page (/sharing)
-- [ ] The Sharing page lists the partners who share their library with you, each with avatar, name and email. Imora: no /sharing page, needs partners
-- [ ] Clicking a partner card opens that partner's photo timeline. Imora: needs partners
-- [ ] The partners section and its divider only appear when at least one partner shares with you. Imora: needs partners
 - [~] The Albums section lists albums shared with you as covers, sorted by most recent photo, newest first, with the owner shown on each card. Imora: no /sharing page, the Albums page has a "Shared with me" filter with its own sort and a shared badge, but no owner on the cards
 - [~] With no shared albums, an empty placeholder says "no shared albums". Imora: only on the Albums page "Shared with me" filter ("Nobody shared an album with you yet.")
 - [ ] A "Create album" header action is shown. Imora: no /sharing page, albums are created from the Albums page
 - [~] A "Shared links" header action opens the shared links list. Imora: no /sharing page, the sidebar has a "Shared links" entry
 - [ ] The old URL /sharing/sharedlinks redirects to /shared-links
-
-### Partner timeline (/partners/[userId])
-- [ ] The partner timeline shows the partner's timeline photos, stacks included, under the title "{user}'s photos". Imora: needs partners
-- [ ] The back arrow returns to the sharing page. Imora: needs partners
-- [ ] [fork] A grouping bar changes the timeline grouping and keeps your scroll position. It is hidden while selecting or when the timeline is empty. Imora: needs partners
-- [ ] [fork] Clicking a time bucket zooms into a finer grouping at that date, except while selecting. Imora: needs partners
-- [ ] The selection toolbar has create link, add to album and download, and adds its bulk actions to the command palette. Imora: needs partners
-- [ ] Escape clears the selection. Imora: needs partners
-
-### Partner settings (user settings, Sharing)
-- [ ] The partner list shows every partner in either direction, with avatar, name and email. Imora: no partners API or settings section
-- [ ] For partners you share with, a "Shared with {partner}" block lists what they can see: your photos and videos except archived and deleted ones, and your location data. Imora: needs partners
-- [ ] The "Stop sharing your photos with this user" button asks for confirmation, then removes the partner. It only appears for partners you share with. Imora: needs partners
-- [ ] For partners who share with you, a "Show in timeline" switch adds their photos to your timeline. Imora: needs partners
-- [ ] The "Add partner" button opens the partner selection modal. Imora: needs partners
-- [ ] The partner selection modal lists every user except you and the people you already share with. Imora: needs partners
-- [ ] You can select several users in the modal. Clicking a selected user deselects them. Imora: needs partners
-- [ ] The "Add" button appears once at least one user is selected, and it creates a partner share for each one. Imora: needs partners
-- [ ] When nobody is left to share with, the modal says "Looks like you shared your photos with all users...". Imora: needs partners
-- [ ] [fork] The upstream cluster group settings were removed from this page, so only partner sharing remains. Imora: no sharing settings section at all
 
 ### Shared links list (/shared-links)
 - [x] The page lists every shared link you own
@@ -1898,8 +1634,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Create shared link modal and form fields
 - [~] The "Create link to share" modal explains who can see what, with separate wording for album links and individual links. Imora: the wording ("Anyone with this link can see the album / these photos") only shows once the link is made
-- [ ] [fork] A notice appears when some of the selected photos belong to other members and will be left out. Imora: needs shared spaces
-- [ ] [fork] A warning appears when a link made inside a space will make photos from other members public. Imora: needs shared spaces
 - [x] A new link starts with download on, metadata on, upload off and no expiration
 - [~] A QR code modal opens right after the link is created. Imora: a "Link ready" step shows the address with a Copy button, no QR code
 - [~] The "Custom URL" field sets the /s/{slug} address and shows a live preview. A warning appears when it contains a forward slash. Imora: the field shows the /s/ prefix, no full preview and no slash warning
@@ -1914,10 +1648,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Creating links from other pages
 - [x] The share icon in the selection toolbar creates an individual link for the selected photos
 - [ ] [fork] Outside spaces, only the photos you own are shared. If you own none of them, you get a warning toast instead. Imora: the whole selection is sent
-- [ ] [fork] In a space where you are Owner or Editor, the whole selection is shared, including photos other members added. Imora: needs shared spaces
 - [~] The asset viewer "Share" action is shown only when you are signed in, you own the photo and it is not trashed or locked. Imora: "Share link" checks sign in, ownership and locked, not trashed
 - [~] Each existing album link in the album options shows its description or the album name, the creation date and what it allows, with "View QR code", "Copy link" and "Delete link". Imora: description or slug, expiry and flags, copy field, edit and delete, no creation date and no QR code
-- [ ] [fork] The space album page has a "Create link to share" button that is limited to the space. Imora: needs shared spaces
 
 ### QR code modal
 - [ ] The modal shows a QR code for the link URL, sized to fit the modal
@@ -1956,7 +1688,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] When editing a link, the expiry list starts on "Keep" and says when the link currently expires
 - [x] Each card on the shared links page shows the full link address in a read-only field with its own Copy button
 
-
 ## 10. People and faces
 
 ### People list page
@@ -1964,7 +1695,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] [fork] The header shows how many people are visible, plus the face count when the peopleStatistics flag is on. Imora: shows the people count and the hidden count, never the face count
 - [ ] [fork] An info popover shows face statistics: detected, assigned to visible people, named, assigned to hidden people and unassigned. It closes on an outside click or Escape. Imora: API exists, no UI
 - [ ] [fork] The face statistics are hidden while a name search is active. Imora: no face statistics
-- [ ] [fork] The grid includes people from shared spaces. Imora: the list fails with a 500 for users with a space on their timeline, needs shared spaces
 - [x] More people load as you scroll, with no duplicates
 - [ ] Your scroll position and the loaded pages come back when you return to the page
 - [~] The "Search people" field searches by name or nickname. The search is stored in the URL and comes back on reload. Imora: the search is not kept in the URL
@@ -1978,7 +1708,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] [fork] Pets show a paw badge with their species: dog, cat, bird, horse, sheep, cow, elephant, bear, zebra or giraffe, falling back to "Pet". Imora: paw icon only, no species
 - [~] [fork] Clicking a tile opens the person page. A person whose main identity is a space profile opens that profile. Imora: no space profiles
 - [ ] You can type a name right on each tile. It saves when you leave the field or press Enter. Imora: names are edited on the person page
-- [ ] [fork] Renaming a person whose main identity is a space profile requires the editor role in that space. Imora: needs shared spaces
 - [ ] If the new name matches existing people, a merge suggestion opens with up to 3 of them. Imora: only when renaming on the person page
 - [ ] Clearing the name removes it. Imora: only on the person page
 - [x] Thumbnails update right away when the server finishes one
@@ -2021,7 +1750,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] "Merge people" starts merge mode, if you can edit the person
 - [ ] [fork] "Separate from grouped person" asks for confirmation, then splits this profile from its identity group. Imora: API exists, no UI
 - [x] Favorite or Unfavorite is available only for people who are not from a space
-- [ ] [fork] For space people, hiding, birth date and rename go through the space and need the editor role. Imora: needs shared spaces
 
 ### Person detail selection bar
 - [ ] The bar has Create shared link, Select all, Add to album and Favorite or Unfavorite. Imora: the bar only has "Not {name}"
@@ -2043,7 +1771,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] A search box finds people on the server, including hidden people and shared spaces. Imora: filters the loaded list by name, without hidden people
 - [ ] A "Sort people by similarity" toggle is available
 - [~] Merging asks for confirmation because it cannot be undone, then shows a "Merged N people" toast. Imora: the toast only, no confirmation
-- [ ] [fork] Merging space profiles uses the space merge. Imora: the server refuses space merges with a 500
 
 ### Cross-owner merge safeguards [fork]
 - [ ] [fork] A merge that mixes other users' people, or people in a space you cannot edit, shows a strong "Merge people across owners" warning. Imora: the server refuses these merges with a 500
@@ -2071,7 +1798,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Representative face picker [fork]
 - [~] [fork] A grid shows the person's faces, with a check on the current one and a spinner while saving. Imora: a ring marks the current face, no saving spinner
 - [x] [fork] A "Load more" button shows more faces
-- [ ] [fork] Space people can switch back with "Use inherited thumbnail". Imora: needs shared spaces
 - [~] [fork] The picker has loading, error and "No faces found" states. Imora: loading only
 
 ### Date of birth modal
@@ -2097,19 +1823,16 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] People tiles and the person picker show each person's photo count
 - [x] The person page shows the person's current age next to the birthday
 
-
 ## 11. Search
 
 ### Search results page (/search)
 - [x] Results come from a JSON `query` parameter in the URL. The page uses smart search when there is a text query or a query photo, and metadata search otherwise
 - [~] Smart search requests include your interface language. Imora: sends the browser language
 - [x] Results cover timeline photos only unless the search asks for other visibility, so archived and locked photos are left out by default
-- [~] [fork] Results include shared space photos unless the search is limited to one space. This lets "Show similar photos" work for space members. Imora: asks for them, but searches that reach a space fail with a 500
 - [~] More results load as you scroll, shown in a grid grouped by date. Imora: justified rows in ranked order, not grouped by date
 - [x] An empty search shows "No results" with the hint "Try a synonym or more general keyword", and a spinner shows while loading
 - [~] Filter chips cover dates, in archive, favorite, not in any album, in any album, media type, context, city, country, state, camera make, model, lens, people, tags, file name, path, description, query photo and OCR. Imora: no path chip
 - [~] People chips show names ("No name" when unnamed), tag chips show values ("Untagged" when empty), and the rating chip shows stars. Imora: no "Untagged"
-- [~] [fork] Chips for your own people and for space people show their names too. Imora: own people only
 - [x] The "Remove filter" button on a chip drops that filter and searches again
 - [ ] The back arrow goes to the previous page. From People it goes to Photos, and from Albums it goes to Explore
 - [x] Your scroll position comes back after closing a photo
@@ -2155,7 +1878,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Imora only
 - [x] The search page header and the filter panel show the total number of matching photos
 
-
 ## 12. Command palette (global search) [fork]
 
 ### Opening and layout
@@ -2195,7 +1917,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Prefixes
 - [ ] [fork] `@` shows only people. On its own it lists people, favorites first, then by name
-- [ ] [fork] `#` shows only tags. On its own it lists the 5 most recently updated tags
 - [ ] [fork] `/` shows only albums and spaces. On its own it lists recent albums and spaces
 - [ ] [fork] `>` shows only pages and commands. On its own it lists all of them in alphabetical order
 
@@ -2203,9 +1924,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] [fork] Photos: the top 5 results from smart or text search, shared spaces included, from the first character typed. Text modes add "See all results". Imora: no live photo results, Enter opens /search
 - [~] [fork] People: the top 5 named people, shared spaces included, after 2 characters. Imora: the top 4
 - [x] [fork] Places: the top 3 places, after 2 characters
-- [~] [fork] Tags: the top 5 matches, after 2 characters. Above 20,000 tags this section turns off with a pointer to the Tags page. Imora: the top 3 from the first character, filtered in the browser, no limit on tag count
 - [~] [fork] Albums: the top 5 of your own and shared albums, with a "Shared" badge and item count. Imora: the top 3 with item count, no "Shared" badge
-- [ ] [fork] Spaces: the top 5, with member count. Imora: needs shared spaces
 - [ ] [fork] Commands: loose matches on the name and description
 - [ ] [fork] Navigation, grouped under System Settings, Admin and Navigation
 - [~] [fork] Sections always come in this order: Top result, Photos, Albums, Spaces, People, Places, Tags, Commands, Navigation. Imora: fixed order of search row, people, places, albums, tags, without section headings
@@ -2221,16 +1940,13 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] [fork] A place adds a city filter, or centers the map on it on /map. Imora: opens /search filtered by that city
 - [~] [fork] A tag adds a tag filter to the current page. Imora: opens /search filtered by that tag
 - [~] [fork] An album opens. If it is gone, a toast says "Album no longer available" and the recent entry is removed. Imora: the album opens, albums are not kept as recents
-- [ ] [fork] A space opens. If you lost access, a toast says so and the recent entry is removed. Imora: needs shared spaces
 - [ ] [fork] A navigation entry opens its page
 
 ### Previews (lg screens and up)
 - [ ] [fork] Photo: a large image, date, city, camera, aperture and exposure, and an Open button
 - [ ] [fork] Person: their face, photo count, 4 recent photos and "Open person page"
 - [ ] [fork] Place: up to 4 photos, or "No photos here yet"
-- [ ] [fork] Tag: 6 tagged photos, or "No photos tagged yet"
 - [ ] [fork] Album: cover, item count, "Shared" label and Open
-- [ ] [fork] Space: cover, member avatars, member and photo counts, and Open
 - [ ] [fork] With nothing highlighted, the preview reads "Select a result to preview"
 
 ### Recents and quick links
@@ -2244,7 +1960,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] [fork] Toggle theme
 - [ ] [fork] Upload photos or videos. Imora: needs upload
 - [ ] [fork] New album
-- [ ] [fork] Create space. Imora: needs shared spaces
 - [ ] [fork] Sign out
 - [ ] [fork] Keyboard shortcuts
 - [~] [fork] Clear recent palette entries. Imora: a Clear button above the recents, not a command
@@ -2255,10 +1970,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] [fork] On an album page, "Download this album" is available
 - [ ] [fork] On an album page, members who are not the owner get "Leave this shared album", which needs confirmation
 - [ ] [fork] On an album page, the owner gets "Delete this album", which needs confirmation
-- [ ] [fork] On a space page, members who can add photos get "Add photos to this space". Imora: needs shared spaces
-- [ ] [fork] On a space page, the owner gets "Manage space members" and "Add a member to this space". Imora: needs shared spaces
-- [ ] [fork] On a space page, members who can add photos get "Add all my photos to this space", which needs confirmation. Imora: needs shared spaces
-- [ ] [fork] On a space page, "Leave this space" (members) and "Delete this space" (owner) both need confirmation. Imora: needs shared spaces
 - [ ] [fork] With photos selected: add to an album, add to a space, add to this space, add to favorites and archive
 - [ ] [fork] With photos selected: "Delete selected" moves them to trash, or deletes them for good after confirmation, and offers Undo. It only applies to photos you own
 - [ ] [fork] Commands that delete or remove things need a second Enter. The row turns red and reads "Press Enter again to confirm · Esc to cancel"
@@ -2289,7 +2000,6 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] [fork] A "Search filters" panel lists the problems that stop the search from running
 - [ ] [fork] When a person, tag or camera matches several entries, a "Choose filter value" panel lets you pick one
 - [ ] [fork] Typing `person:`, `tag:`, `country:` or `city:` suggests up to 5 matches with "Use as filter". Picking one fills in the filter and adds quotes when needed
-- [ ] [fork] On a space timeline, person, tag and camera filters match within that space. Elsewhere they match across everything, shared spaces included
 - [ ] [fork] A typed search opens the current page or /photos with the filters applied. Names are remembered for the session, so chips show names and the palette shows what you typed when reopened
 - [ ] [fork] While typed filters are present, commands and pages are never promoted to the top result
 
@@ -2358,404 +2068,7 @@ Notes from the Gallery inventory, not scored:
 - The Obtainium link still uses upstream's `app.alextran.immich` app id and the "Immich" name.
 - I could not always tell from the code alone whether something is fork-only. The API key "Rotate" action, the "Manage OAuth account" button, the "Crop faces from photo" setting and screencast mode are left unmarked for that reason.
 
-
-## 14. Shared spaces [fork]
-
-Every item below is fork-only. Upstream Immich has no shared spaces.
-
-### Spaces list page
-- [ ] [fork] "Spaces" page at /spaces lists every space the user belongs to. Imora: no /shared-spaces routes, and timeline, search and people requests that reach a space fail with a 500
-- [ ] [fork] "Create Space" button in the page header opens the create modal and goes to the new space afterwards
-- [ ] [fork] Empty state "No shared spaces yet. Create one to start sharing with family and friends.", which is clickable and opens the create modal
-- [ ] [fork] Toggle between card view and list view, remembered across sessions
-- [ ] [fork] Sort dropdown: Name, Last activity (default, descending), Date created, Asset count
-- [ ] [fork] Clicking the active sort option again flips ascending/descending, with an arrow showing the current direction
-- [ ] [fork] Sort and view settings are saved in localStorage "space-view-settings"
-- [ ] [fork] Pin a space to the top or unpin it, saved per browser in "pinned-space-ids"
-- [ ] [fork] Pinned spaces show first, with a divider before the rest
-- [ ] [fork] Card view: a collage of recent photos, or a color gradient when there are none
-- [ ] [fork] Card view: pin badge on pinned spaces
-- [ ] [fork] Card view: kebab menu on hover with "Pin to top" or "Unpin"
-- [ ] [fork] Card view: pulsing activity dot when the space has new photos
-- [ ] [fork] Card view: up to 4 member avatars plus a "+N" overflow chip
-- [ ] [fork] Card view: activity line "{name} added {count} new" or "{count} new photos", capped at 99+
-- [ ] [fork] Card view: photo count and member count
-- [ ] [fork] List view columns: color bar, name with collage thumbnail, your role, photos, members, new count badge, last activity as relative time
-- [ ] [fork] List view: hovering a row swaps last activity for a kebab menu with Pin/Unpin
-
-### Create and edit a space
-- [ ] [fork] Create space modal: name (required), description, color
-- [ ] [fork] Color picker with 10 swatches: primary, pink, red, yellow, blue, green, purple, orange, gray, amber
-- [ ] [fork] Edit space modal: name (max 100 characters, pre-selected on first focus), description (max 500), color
-- [ ] [fork] Edit only sends the description when it changed, and clearing it removes it
-- [ ] [fork] Save stays disabled while the name is blank or a save is running
-- [ ] [fork] Space color drives the gradients, role badges, activity accents and new-photos pill
-
-### Roles and permissions
-- [ ] [fork] Three roles: Owner, Editor, Viewer, translated through i18n keys; unknown roles show as Viewer
-- [ ] [fork] Role badge: filled for Owner, outlined in the space color for Editor, gray for Viewer
-- [ ] [fork] Owner only: add members, change roles, remove members, delete the space, show/hide pets, onboarding banner
-- [ ] [fork] Owner or Editor: add photos, edit the space, change or reposition the cover, "Add all my photos", create/link/unlink albums, manage folders, hide an album from the space's photos, remove from space, set space cover, manage people
-- [ ] [fork] Viewer: can browse, search, filter and download, toggle personal timeline and person-name sharing, and leave
-- [ ] [fork] Space Owner or Editor can share or add to albums photos they do not own through the space; the album picker then only offers albums linked to that space
-- [ ] [fork] Favorite, edit metadata, tag and delete are only offered when every selected photo is your own
-
-### Space shell: header, cover and tabs
-- [ ] [fork] Back arrow in the header returns to /spaces
-- [ ] [fork] If the space was deleted or your access was revoked (403/404), you are redirected to the spaces list
-- [ ] [fork] "Add photos" button, Editor or above; the label hides on narrow screens
-- [ ] [fork] Overflow menu, all members: "Hide all space photos from my timeline" / "Show all space photos in my timeline"
-- [ ] [fork] Overflow menu, all members: "Share person names" / "Stop sharing person names"
-- [ ] [fork] Overflow menu, Editor or above: "Edit space"
-- [ ] [fork] Overflow menu, Editor or above: "Add all my photos", after a confirm, starts a background job that adds your whole library. Imora: needs background jobs, intentionally left out
-- [ ] [fork] Overflow menu, non-owner members: "Leave space", in red, with a confirm
-- [ ] [fork] The leave confirm warns that albums you linked will be unlinked, when you have any
-- [ ] [fork] Overflow menu, Owner only, when face recognition is on and the space has pets: "Hide pets" / "Show pets"
-- [ ] [fork] Overflow menu, Owner only: "Delete space", in red, with a "cannot be undone" confirm
-- [ ] [fork] Hide from timeline asks for confirmation with the number of photos that will be hidden
-- [ ] [fork] The confirm also explains how many photos stay because another visible space holds them
-- [ ] [fork] Showing the space in your timeline again needs no confirm
-- [ ] [fork] Cover hero shows the cover photo or a color gradient, plus name, description and a photo count pill
-- [ ] [fork] Hero shows your role badge
-- [ ] [fork] Hero pencil menu, Editor or above: "Edit space", "Change cover photo", and "Reposition" (only when there is a cover)
-- [ ] [fork] "Set cover photo" button on the hero when there is no cover, Editor or above
-- [ ] [fork] Reposition mode: drag the cover up or down, with a "Drag to reposition" hint and Cancel/Save; the vertical crop is saved
-- [ ] [fork] Hero is tall on the Photos tab, collapses on scroll, and is compact on other tabs or while search results show
-- [ ] [fork] Header, hero and tabs hide during full-screen selection modes
-- [ ] [fork] Tabs: Photos (count badge), People (only when face recognition is on), Albums (count), Libraries (admins only, count), Map, Members (count), Activity
-- [ ] [fork] The Map tab opens /map scoped to the space and carries the current search and filters
-- [ ] [fork] Map page opened with a spaceId shows a back arrow to the space
-- [ ] [fork] Standalone space map link that keeps the live filters and search
-
-### Space Photos tab (timeline)
-- [ ] [fork] Timeline of the space's photos, with stacks, opened in the asset viewer
-- [ ] [fork] Opening the space marks it as viewed, which resets the "new" counts
-- [ ] [fork] A sticky "{N} new · since {date}" divider in the space color shows when there are new photos since your last visit
-- [ ] [fork] Left filter panel with every section: people (space-scoped), places (country, state, city), camera (make, model, lens), owner, album, tags, rating, media type, favorites, in album / not in album, date range and year/month, text filters
-- [ ] [fork] Filter suggestions are computed from the space's photos only
-- [ ] [fork] Filters and search are kept in the URL, so back/forward and shared links restore them
-- [ ] [fork] Active filters bar with result count, remove per chip, "clear all", clear search, and "add all to collection"
-- [ ] [fork] "Add all to collection" sends every photo matching the current filters or search to an album or space
-- [ ] [fork] Toolbar: grouping control (day/month/year), filter toggle when the panel is collapsed, and a search button that opens the search palette
-- [ ] [fork] Clicking a month or year bucket zooms into it
-- [ ] [fork] Smart search within the space (?q=): results grid with its own facets, a total and a timeline strip
-- [ ] [fork] Empty state when filters match nothing: "No photos match your filters" with a "clear all filters" link
-- [ ] [fork] Empty space state: "No photos in this space yet"
-- [ ] [fork] "Add to space" mode, Editor or above: pick from your own timeline, then press + to add
-- [ ] [fork] Adding is capped at 50,000 photos per request; above that, a warning links to the docs
-- [ ] [fork] "Set cover photo" mode: select exactly one photo to make it the cover
-- [ ] [fork] The header's "Add photos" and "Change cover" jump to the Photos tab and open the matching mode
-- [ ] [fork] Selection toolbar: share link, which is scoped to the space for Owner/Editor
-- [ ] [fork] Selection toolbar: select all, add to album or space, favorite, download
-- [ ] [fork] Selection toolbar, only when every selected photo is yours: rotate, change date, description and location, archive, locked folder, tag, delete
-- [ ] [fork] Selection toolbar: "Remove from space", Editor or above, with a confirm
-- [ ] [fork] If some photos could not be removed because they come from a linked album, a warning names that album
-- [ ] [fork] Selection menu: "Set as space cover", Editor or above, one photo selected
-- [ ] [fork] Keyboard: Esc clears the search first, then leaves add or cover mode, then clears the selection, then goes back to /spaces
-- [ ] [fork] Opening a photo from a space passes the space context, so people in the detail panel link to that space's person page
-
-### Onboarding banner
-- [ ] [fork] Owner-only setup checklist shown until all 3 steps are done: add photos, invite members, set a cover
-- [ ] [fork] Progress bar and "{completed} of {total} setup steps done"
-- [ ] [fork] Each open step is clickable and starts that action (add mode, Members tab, cover mode); finished steps are struck through
-- [ ] [fork] Collapse/expand toggle
-- [ ] [fork] Dismissing it hides it for good for that space, saved in "dismissed-onboarding-space-ids"
-
-### Members tab
-- [ ] [fork] Member list with avatar, name, email and role badge, plus a total count
-- [ ] [fork] Per member: number of photos contributed, latest contributed thumbnail, last active as relative time
-- [ ] [fork] "Add member" button, Owner only
-- [ ] [fork] Owner can use a role dropdown on each non-owner: Editor, Viewer, Remove
-- [ ] [fork] Removing a member needs a confirm
-- [ ] [fork] Add member modal lists every user not already in the space and allows multi-select
-- [ ] [fork] Add member modal: user group chips (group color plus eligible count) select or deselect all of a group's members at once
-- [ ] [fork] Deselecting a group keeps members who are also in another selected group
-- [ ] [fork] Empty state "No users available to add."; each failed add shows its own error toast
-- [ ] [fork] Members modal, from the command palette: same role dropdown and remove, with optimistic role changes rolled back on error
-
-### Albums tab
-- [ ] [fork] Linked albums shown as cover cards or a list table
-- [ ] [fork] Search box that searches albums across the whole space and shows each hit's folder path
-- [ ] [fork] Sort: Title, Item count, Last modified, Date created, Most recent photo, Oldest photo, Recently linked (default); click again to flip direction
-- [ ] [fork] Group: none, by year, by who linked, by owner; "by year" is disabled when sorting by created or modified date
-- [ ] [fork] Collapsible groups, plus expand all and collapse all buttons
-- [ ] [fork] Covers/list toggle; view, sort, group and collapsed groups are saved in "space-album-view-settings"
-- [ ] [fork] Editor or above: "New folder", "Create album" (made and linked in the current folder, then opened), "Link album"
-- [ ] [fork] Link album modal: multi-select from albums you own or edit that are not linked yet, with search, linked into the current folder
-- [ ] [fork] Empty state "No albums linked yet", with Create album, "Link an album" and New folder for editors
-- [ ] [fork] Album card and row menu, all members: "Hide this album from my timeline" / "Show this album in my timeline"
-- [ ] [fork] Hiding an album from your timeline asks for confirmation with the number of photos hidden and kept
-- [ ] [fork] Album menu, Editor or above: "Hide this album from the space's photos" / "Show this album in the space's photos"
-- [ ] [fork] Hiding an album from the space's photos needs a confirm with "Also hide it from my own timeline", checked by default
-- [ ] [fork] Album menu, Editor or above: "Move to folder" (cover view only) and "Unlink", with a confirm
-- [ ] [fork] Hidden albums show a dimmed cover and "Hidden from the space's photos" / "Hidden from your timeline" labels
-
-### Album folders
-- [ ] [fork] Nested folders within a space's albums tab; the URL keeps ?folder= and a deleted folder falls back to the root
-- [ ] [fork] Folder card with a collage of up to 4 album covers from inside it, a folder badge, and the total album count including subfolders
-- [ ] [fork] Folders sort by name only and follow the sort direction
-- [ ] [fork] Breadcrumb from the root "Albums"; past 4 levels it keeps the first and last two and elides the middle
-- [ ] [fork] Folder menu, Editor or above: Rename, Move, Delete
-- [ ] [fork] New folder / rename modal with a single name field; the name is trimmed
-- [ ] [fork] Move picker shows an indented tree with the root; a folder's own subtree is disabled; confirm with "Move here"
-- [ ] [fork] Deleting a folder moves its albums up one level and unlinks nothing
-- [ ] [fork] Drag and drop albums and folders onto folder cards or breadcrumb crumbs, Editor or above
-- [ ] [fork] Invalid drops show "no drop" and send no request; valid targets get a highlight ring; the drag preview is a small name chip
-- [ ] [fork] Moves apply immediately and roll back on error
-- [ ] [fork] Empty folder state: "No albums in this folder yet"
-- [ ] [fork] Creating a folder or linking an album during a search clears the search so the result is visible
-- [ ] [fork] List view shows folder rows (icon, link, album count) above the album rows
-
-### Album detail inside a space
-- [ ] [fork] Header shows the space name; back returns to the folder the album is in
-- [ ] [fork] Opening an album that is not linked to the space redirects to the space's albums tab
-- [ ] [fork] Album owner can edit the title and description inline; the album summary is shown
-- [ ] [fork] Add photos button for space editors or album editors
-- [ ] [fork] Add photos picker: full-screen with its own filter panel, an Upload action and Add
-- [ ] [fork] Add photos picker: "My photos" / "Space photos" source switch for space editors
-- [ ] [fork] "Create link to share" button for space Owner/Editor; the link covers what the space shows in that album
-- [ ] [fork] Filter panel, grouping control, search button, active filters bar and smart search inside the album
-- [ ] [fork] Empty states: "No photos match..." with a clear button; an empty album offers "Add photos" to managers
-- [ ] [fork] Full selection toolbar; "Set as album cover" and "Remove from album" require space editor or album editor
-
-### Libraries tab (admin only)
-- [ ] [fork] Lists linked external libraries with an "External library" subtitle
-- [ ] [fork] "Link library" modal: multi-select unlinked libraries, with search; each shows asset count and first import path
-- [ ] [fork] Unlink a library, with a confirm
-- [ ] [fork] Empty state "No libraries connected yet" with a "Link your first library" button
-
-### People tab (space-scoped)
-- [ ] [fork] Only available when the space has face recognition on; a direct link otherwise goes to Photos
-- [ ] [fork] Grid of the space's people, 100 per page with infinite load
-- [ ] [fork] Header shows the people count and face count, with a face statistics info popover when enabled
-- [ ] [fork] Search people by name; the query is kept in the URL
-- [ ] [fork] Type filter All / People / Pets, applied on the server and remembered
-- [ ] [fork] Sort by most photos or by name
-- [ ] [fork] Editor or above: rename a person inline in the grid
-- [ ] [fork] Editor or above, person card menu: Set date of birth, Hide person, Merge people
-- [ ] [fork] Merge selector, with a confirm when the merge crosses owners
-- [ ] [fork] "Show & hide people" full-screen editor, Editor or above; still reachable when a Pets filter matches nothing
-- [ ] [fork] Empty state "No people found" or "No people named {name}"
-
-### Person detail inside a space
-- [ ] [fork] Timeline of that person's photos in the space, with a sticky grouping switcher
-- [ ] [fork] Header shows thumbnail, name, photo count, face count (when enabled) and birthdate
-- [ ] [fork] Editor or above: click the name or thumbnail to rename, with suggestions of up to 5 named people in the space
-- [ ] [fork] Rename keyboard: Enter saves, Esc cancels, clicking outside saves, arrow keys move through suggestions
-- [ ] [fork] Picking a suggested name asks to merge into that person
-- [ ] [fork] Editor or above, options menu: Select representative face, Set date of birth, Hide person (when visible), Merge people, Separate from grouped person
-- [ ] [fork] Face suggestion banner with a review modal, Editor or above
-- [ ] [fork] Selection toolbar with remove from space, favorite, archive, locked folder and delete; downloads are named after the person
-- [ ] [fork] Esc or back clears the selection first, then goes back
-- [ ] [fork] Empty state when the person has no photos in the space
-
-### Activity tab
-- [ ] [fork] Activity feed, 20 per page, with "Load more"
-- [ ] [fork] Grouped by day: Today, Yesterday, then a date, with sticky day headers
-- [ ] [fork] Photos added/removed: a card with avatar and, for adds, up to 4 thumbnails plus "+N"
-- [ ] [fork] Member joined, left, removed or changed role: a row with avatar and a border in the space color
-- [ ] [fork] Smaller events as compact lines: cover changed, space renamed, color changed, album linked or unlinked, person updated, deleted or merged
-- [ ] [fork] Empty state "No activity yet"
-
-### Spaces elsewhere in the app
-- [ ] [fork] Sidebar "Spaces" item expands into the 3 most recent spaces, pinned first, each with its cover thumbnail
-- [ ] [fork] Sidebar: a chevron per space shows its 3 most recently linked albums; the expanded state is remembered
-- [ ] [fork] Sidebar rail mode shows thumbnails only
-- [ ] [fork] Photo picker "Add to album or space": writable spaces are listed as targets when adding 50,000 photos or fewer
-- [ ] [fork] Photo picker: expand a space to see its linked albums plus an "Add to space" row; multi-select with a long press
-- [ ] [fork] Photo picker: "New Space" row creates a space inline and needs a name
-- [ ] [fork] Photo viewer "Add to album or space"; on a space, non-owned photos can only go to albums linked to that space
-- [ ] [fork] Album page menu, album owner: "Link to space" opens the space picker and shows a toast "Linked to {space}"
-- [ ] [fork] Space picker modal: search box, only spaces where you are Owner or Editor, role label per row
-- [ ] [fork] Space picker keyboard: Up/Down move the highlight (with wrap), Enter picks
-- [ ] [fork] Command palette: "Create shared space"
-- [ ] [fork] Command palette, inside a space: "Add photos to this space" (Editor or above), "Manage space members" (Owner), "Add a member to this space" (Owner)
-- [ ] [fork] Command palette, inside a space: "Add all my photos to this space" (Editor or above), "Leave this space" (non-owner member), "Delete this space" (Owner)
-- [ ] [fork] Command palette with a selection: "Add selected to space..." and "Add selected to this space" (while adding photos to a space, max 50,000)
-- [ ] [fork] Command palette search has a Spaces section (top 5); opening a space records it as recent; a preview shows photo and member counts
-- [ ] [fork] Opening a space you lost access to shows the toast "You no longer have access to this space"
-- [ ] [fork] Command palette "collections" scope covers albums and spaces
-- [ ] [fork] A person's filter applies in place on their own space's timeline and otherwise goes to /photos
-- [ ] [fork] Workflow step setting: space picker that can hold one or several spaces, with removable chips and "Space unavailable" for deleted ones
-- [ ] [fork] Workflow step setting: album name inside the chosen space, typed or picked, and creatable; disabled until a space is chosen
-- [ ] [fork] Admin job "Space person metadata backfill" can be started manually. Imora: needs background jobs, intentionally left out
-
-
-## 15. Workflows and plugins
-
-Upstream Immich has been adding its own workflows and plugins, so most generic workflow bullets below are marked [fork?]. Only the space-aware pickers are clearly fork code.
-
-### Entry points
-- [ ] [fork?] "Workflows" link in the Utilities menu. Imora: no /workflows or /plugins routes
-- [ ] [fork?] "Workflows" command in the command palette, shown only when authenticated
-- [ ] [fork?] Routes `/workflows` (list) and `/workflows/{id}` (editor). An unknown workflow id redirects back to the list
-- [ ] [fork?] Plugin methods, triggers and templates are loaded once after login and cleared on logout
-- [~] [fork?] Admin Job settings list a "Workflows" queue with its own concurrency setting. Imora: API only, no UI
-- [ ] [fork?] The Workflow queue has a title and icon in the queue service, but it is left out of the admin Jobs page list of visible queues
-
-### Workflow list page
-- [ ] [fork?] Page actions: "Browse templates" and "Create workflow"
-- [ ] [fork?] Empty state "Create first workflow" with help text "Workflows automate actions on your assets based on triggers and filters". Clicking it creates a workflow
-- [ ] [fork?] "Create workflow" creates a disabled workflow with the "Asset Upload" trigger and no steps, then opens the editor
-- [ ] [fork?] Each workflow is a card showing its name (falls back to "Workflow"), its description and a flash icon. The whole card links to the editor
-- [ ] [fork?] Disabled workflows are dimmed and carry a "Disabled" badge
-- [ ] [fork?] The context menu on each card has, in order: Enable/Disable, Edit, Duplicate, Check Logs, Show schema/Hide schema, a divider, then Delete
-- [ ] [fork?] Enable/Disable toggles `enabled` in one click and shows the toast "Workflow updated successfully"
-- [ ] [fork?] "Show schema" expands the card inline with the shareable JSON in a code block with line numbers, plus a Close button
-- [ ] [fork?] Delete asks "Are you sure you want to delete this workflow?" (danger color), then shows the toast "Workflow deleted"
-- [ ] [fork?] The list updates live when workflows are created, updated or deleted
-
-### Templates
-- [ ] [fork?] The "Workflow templates" modal lists the server plugin templates with title, description and icon
-- [ ] [fork?] Templates tagged with the SmartAlbum hint show a "Smart album" badge
-- [ ] [fork?] Clicking a template selects it, clicking again deselects it, and "Use template" stays disabled until one is selected
-- [ ] [fork?] "Use template" creates a disabled workflow with the template's trigger, steps, title and description
-
-### Duplicate
-- [ ] [fork?] The "Duplicate workflow" modal has a Name field (required) and a Description field, both prefilled
-- [ ] [fork?] "Create" copies the trigger and steps as a new disabled workflow and opens it in the editor
-
-### Logs
-- [ ] [fork?] The "Logs" modal opens from "Check Logs" (list or editor)
-- [ ] [fork?] When logging is off it shows "Logging is currently disabled for this workflow." and an "Enable logging" button
-- [ ] [fork?] Striped table with Date and Result columns. Entries load 50 at a time with infinite scroll
-- [ ] [fork?] Each entry can link to the asset that triggered the run, opening in a new tab
-- [ ] [fork?] Result badges: Completed, "Halted" or "Halted on step #N", and "Error" or "Error on step #N"
-- [ ] [fork?] A filter select limits entries to Completed, Halted or Error
-- [ ] [fork?] "Disable logging" button
-
-### Editor page
-- [ ] [fork?] Top action bar with a Back button (arrow), the workflow title and description, and actions Check Logs, Duplicate, Copy JSON, Download, Delete
-- [ ] [fork?] Copy JSON copies name, description, enabled, trigger and steps to the clipboard
-- [ ] [fork?] Download saves the same JSON as `workflow.json`
-- [ ] [fork?] Deleting the workflow from the editor sends you back to the list
-- [ ] [fork?] The Save button appears only when there are unsaved changes, and shows a spinner while saving
-- [ ] [fork?] Leaving with unsaved changes asks "Are you sure you want to leave without saving your changes?"
-- [ ] [fork?] A segmented toggle switches between "Visual" and "JSON" edit modes
-- [ ] [fork?] Collapsible "Workflow info" card with an Enabled/Disabled switch (highlighted when enabled), a required Name and a Description textarea
-- [ ] [fork?] Trigger card shows the trigger name and description. Its pencil button opens the trigger picker
-- [ ] [fork?] Step cards are listed in order with a flip animation when reordered
-- [ ] [fork?] Dashed "Add step" button at the bottom appends a step
-
-### Triggers
-- [ ] [fork?] The "Trigger" picker modal lists the triggers the server offers and saves the one you select
-- [ ] [fork?] Trigger "Asset Upload": runs when a new asset is uploaded
-- [ ] [fork?] Trigger "Asset Metadata Extraction": runs when an asset's EXIF metadata is extracted
-- [ ] [fork?] Trigger "Asset Tagged": runs when a tag is added to an asset
-- [ ] [fork?] A "Person Recognized" trigger has strings but is commented out, so it does not appear
-
-### Steps
-- [ ] [fork?] Each step card shows its number, the method title and description, and an icon: a funnel for Filter methods, a magic wand for Action methods
-- [ ] [fork?] Config values show as badges. Album ids resolve to album names and tag ids to tag names, and long values are truncated
-- [ ] [fork?] Edit (pencil) and Delete (trash) buttons on each step. Delete asks "Are you sure you want to delete this step?"
-- [ ] [fork?] A hover "+" button between steps inserts a new step before that one
-- [ ] [fork?] Drag to reorder with a grab handle ("Drag to reorder"), a custom drag preview, a placeholder at the drop spot and a highlighted drop target
-- [ ] [fork?] The method picker (titled "Add step") lists the plugin methods for the current trigger and marks filter methods with a "Filter" badge, whose tooltip says it can stop later steps from running
-- [ ] [fork?] The available step types are plugin methods defined by the server. The web source has no fixed list of them
-- [ ] [fork?] The "Add step" modal opens the method picker straight away, prefills schema defaults, and lets you change the method with a pencil button
-- [ ] [fork?] The "Step details" modal edits an existing step. A "Change" button swaps the method and resets its config
-
-### Step configuration form (built from each method's JSON schema)
-- [ ] [fork?] Nested object fields are grouped under a label with an indented block, and fields follow the order the schema asks for
-- [ ] [fork?] Field types: boolean switch, number input (with min, max and step), text input, single-choice select and multi-choice select
-- [ ] [fork?] Unsupported array fields show read-only with "unsupported field type". An unknown schema is shown as a JSON code block
-- [ ] [fork?] Album fields: a "Choose" button opens the album picker and chosen albums show as removable thumbnails. Fields that take a list can hold several albums
-- [ ] [fork?] Tag fields: a searchable tag combobox ("Search tags"). Chosen tags show as removable pills
-- [ ] [fork] Space fields: "Choose" opens the space picker and each chosen space shows as a chip with a Remove button. A deleted space shows as "Space unavailable"
-- [ ] [fork] Space album name fields: a combobox of the chosen space's linked albums that also accepts a new name. Names differing only by case are listed once. The field stays disabled with "Choose a space first" until a space is chosen
-
-### JSON mode and summary
-- [ ] [fork?] The "Workflow JSON" card holds a text-mode JSON editor (dark theme aware) for name, description, enabled, trigger and steps. Valid edits sync back to the visual builder, invalid ones are ignored
-- [ ] [fork?] A floating "Workflow summary" button (hidden on phones) opens a side panel with a plain-text WHEN/THEN outline showing the trigger and each numbered FILTER or ACTION step with its settings
-- [ ] [fork?] The summary panel has "Copy to clipboard" (shows a check mark after copying) and "Close summary" buttons
-- [ ] [fork?] Keyboard shortcut: Escape closes the summary panel
-
-
-## 16. Import (Google Takeout) [fork]
-
-### Entry point and wizard
-- [ ] [fork] "Import" item in the user sidebar, linking to `/import`. Imora: no upload yet, none of the wizard exists
-- [ ] [fork] Five-step wizard with a step indicator: Source, Files, Scan, Review, Import. Finished steps show a check mark
-- [ ] [fork] Wizard state lives only in the page: files, scan result, album selection, options and progress
-
-### Step 1: Source
-- [ ] [fork] Google Photos source card, pre-selected, with the hint "Request it at takeout.google.com"
-- [ ] [fork] Apple Photos source card, disabled and marked "Coming soon"
-- [ ] [fork] Info note "You'll need your Google Takeout export. Don't have one?" with a link to takeout.google.com that opens in a new tab
-- [ ] [fork] Next button
-
-### Step 2: Files
-- [ ] [fork] Drag and drop zone for zip files or folders, highlighted while dragging over it
-- [ ] [fork] "Select Zip Files" button (.zip, several at once)
-- [ ] [fork] "Select Folder" button to pick an extracted folder
-- [ ] [fork] Selected files list with the count, each file's size and the total size
-- [ ] [fork] "Clear" button to empty the selection
-- [ ] [fork] Back and Next buttons. Next is disabled with no files and starts the scan
-
-### Step 3: Scan
-- [ ] [fork] "Scanning Your Library" screen with a progress bar across zips and the current zip name with its index
-- [ ] [fork] Shows the file currently being scanned
-- [ ] [fork] Live counters: media found so far, items with location, favorites and albums
-- [ ] [fork] Cancel button stops the scan and goes back to the Files step
-- [ ] [fork] Zips are read in the browser, and zip entries that fail to read are skipped
-- [ ] [fork] Recognized media: common photo, RAW (arw, cr2, cr3, dng, nef, orf, raf, rw2) and video (mp4, mov, mkv, mts, and others)
-- [ ] [fork] Matches Takeout JSON sidecars to media across naming variants: exact names, `(N)` duplicate numbering, `.supplemental-metadata` suffixes (including truncated ones), and files whose sidecar name is cut short
-- [ ] [fork] Edited copies (-edited, -modifié, -bearbeitet, -modificato) share the original's sidecar
-- [ ] [fork] Reads from each sidecar: date taken (or creation time), description, GPS (geoData with geoDataExif fallback), favorited and archived
-- [ ] [fork] Skips Takeout's own JSON files that are not sidecars (metadata.json, print-subscriptions.json, shared_album_comments.json, user-generated-memory-titles.json)
-- [ ] [fork] Albums come from the folders under the Google Photos root. Other Takeout services (YouTube, Drive...) are ignored, and nested folders use the innermost folder name
-- [ ] [fork] "Photos from YYYY" folders are flagged as auto-generated
-
-### Step 4: Review
-- [ ] [fork] Summary with counts of photos, videos, items with location, favorites and archived, plus the date range
-- [ ] [fork] Warning "N items missing date metadata. File dates will be used instead"
-- [ ] [fork] Album list with checkboxes and item counts, showing a "selected / total" header
-- [ ] [fork] Auto-generated "Photos from YYYY" albums are dimmed and unchecked by default. All other albums start checked
-- [ ] [fork] "Select All" and "Deselect All" album buttons
-- [ ] [fork] Option "Import favorites", on by default
-- [ ] [fork] Option "Import archived as archived", on by default: sets archive visibility
-- [ ] [fork] Option "Import descriptions", on by default
-- [ ] [fork] Option "Skip duplicates already in Noodle Gallery", on by default: SHA-1 check against the server before uploading
-- [ ] [fork] Back button and an "Import N" start button
-
-### Step 5: Import
-- [ ] [fork] Uploads one file at a time. The upload date comes from Takeout's date taken, or the file date if missing
-- [ ] [fork] After each upload, sets GPS, description, archive and original date on the asset
-- [ ] [fork] Files already on the server count as skipped but are still added to their albums
-- [ ] [fork] After all uploads, creates one album per selected Takeout album with its assets
-- [ ] [fork] "Importing Your Library" screen with a "Keep this tab open until complete" note, a progress bar and done/total count
-- [ ] [fork] Live counters for imported, skipped, errors and remaining, plus the current file name
-- [ ] [fork] Pause and Resume button
-- [ ] [fork] "Import Complete" screen with final counts: imported, skipped, errors, albums created
-- [ ] [fork] "View Photos" and "View Albums" buttons on the finish screen
-- [ ] [fork] Not built yet: the error log is recorded but never shown, and there is no cancel during import or retry of failed files. Unused strings exist for "Retry Failed" and time remaining
-
-
-## 17. Fork concepts: user groups, pets, classification, face identity
-
-### User groups
-
-#### Managing groups (Account settings)
-- [ ] [fork] "User groups" section in user settings: "Create and manage groups of users for quick sharing". Imora: no /user-groups routes
-- [ ] [fork] Group list shows each group's color dot, name and member count
-- [ ] [fork] Up to 5 member avatars per group, then a "+N" overflow badge
-- [ ] [fork] Empty state: "Create groups to quickly select multiple people when sharing."
-- [ ] [fork] "Create group" button
-- [ ] [fork] Edit (pencil) button on each group
-- [ ] [fork] Delete button asks "Delete group ...? This won't affect any albums or spaces already shared with these users."
-
-#### Group modal
-- [ ] [fork] "Create group" or "Edit group" modal with a Name field (required, max 100 characters, focused on open)
-- [ ] [fork] Color picker with 10 colors: primary, pink, red, yellow, blue, green, purple, orange, gray, amber
-- [ ] [fork] Member picker listing every user except you, with avatar, name and email, and search by name or email
-- [ ] [fork] Click a user to add or remove them. Selected members show as removable chips
-- [ ] [fork] Saving updates the group's name, color and members
-
-#### Using groups when sharing
-- [ ] [fork] Sharing an album with users shows quick-select group chips with the number of members who can still be added
-- [ ] [fork] Clicking a group chip selects its members who are not already on the album. Clicking again removes them, except members also covered by another selected group. Active chips take the group's color
-- [ ] [fork] Groups whose members are all already on the album are hidden
-- [ ] [fork] The same group chips appear when adding members to a space, skipping people who are already members
+## 17. Fork concepts: pets, classification, face identity
 
 ### Other fork concepts found by tree search
 
@@ -2792,18 +2105,7 @@ Upstream Immich has been adding its own workflows and plugins, so most generic w
 - [~] [fork] Face suggestion review modal: reference and candidate face crops, a progress counter, "Same person", "Different person", "Ignore face", previous and next. Imora: the person page dialog shows the portrait and the face crop, how many are left, and Yes, No and Skip, with no previous or next
 - [ ] [fork] Face suggestion review keys: ArrowRight confirms (same), ArrowLeft dismisses (different), ArrowDown ignores, "]" goes to the next face, "[" to the previous. Imora: no keyboard shortcuts in the review dialog
 - [x] [fork] Suggestion banner and review modal on the personal person page, alongside the space one
-- [ ] [fork] A space member who has no person row of their own can still open a shared person through the space identity. Imora: shared space profiles fail with a 500
 - [~] [fork] Face statistics popover on the People page: detected faces, assigned to visible people, named visible people, assigned to hidden people, unassigned. Imora: the API answers /people/face-statistics, no popover
-- [ ] [fork] The global People page also lists space people. Renaming a space person needs the Editor role in that space. Imora: shared space profiles are not implemented
-- [ ] [fork] Partner sharing settings leave out upstream's cluster groups half; shared spaces and face identity take its place. Imora: no partner sharing settings or /partners routes
-
-#### Hide from timeline (outside the spaces pages)
-- [ ] [fork] The album detail page has a "Linked spaces" section listing each space the album is linked to, with an unlink button and a confirm
-- [ ] [fork] A linked space whose copy of the album is hidden shows "Hidden from the space's photos"
-- [ ] [fork] "Link to space" menu item on the album page
-- [ ] [fork] Hide album from my timeline confirm: "This removes N photos. Only your timeline changes."
-- [ ] [fork] The main timeline reloads when photos are added to a space you have hidden from your timeline
-- [ ] [fork] The collection picker knows which spaces you have hidden from your timeline
 
 #### Map clusters
 - [ ] [fork] Clicking a map cluster opens a side timeline panel with its photo count, a menu and selection actions. Imora: no map page
@@ -2818,7 +2120,6 @@ Upstream Immich has been adding its own workflows and plugins, so most generic w
 - [ ] [fork?] Calendar heatmaps of uploads per day and photos taken per day in account usage statistics (large screens only), and an uploads heatmap on the admin user page. Imora: no calendar heatmap routes
 - [ ] Obtainium configurator in the Utilities menu and mobile app onboarding. It picks the architecture variant, the URL and an API key (with a "create API key" button) and builds the link. This is upstream Immich; only the strings are rebranded to Noodle Gallery
 
-
 ## 18. Administration
 
 ### General administration
@@ -2831,7 +2132,6 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] Legacy `/admin/jobs-status` redirects to Job Queues
 - [ ] Legacy `/admin/user-management` redirects to Users
 - [x] Admin sidebar link: Users
-- [ ] Admin sidebar link: External Libraries. Imora: no /libraries routes, library scans are jobs
 - [ ] Admin sidebar link: Job Queues. Imora: no queues, Imora runs no jobs
 - [ ] Admin sidebar link: Face cleanup [fork]
 - [x] Admin sidebar link: Settings
@@ -2906,33 +2206,6 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [x] Toasts on success and error for create, update, delete and restore
 - [~] User-side "Reset PIN code" modal: needs the current password when password login is enabled, otherwise tells the user to contact an admin. This is used from user settings, not the admin area. Imora: user settings remove the PIN with the current PIN, no reset with the password
 
-#### External libraries: list
-- [ ] Libraries table: Name (link), Owner (link to the user), Photos, Videos, Size. Imora: no /libraries routes, intentionally left out
-- [ ] Statistics load asynchronously with skeleton placeholders
-- [ ] Empty state "Create an external library..." that opens the create modal
-- [ ] Per-library context menu: Details, Scan, Edit, Delete
-- [ ] Header action "Scan All Libraries" (queues a library scan), Shift+R
-- [ ] Header action "Create Library", Shift+N
-- [ ] Refreshes on library create, update and delete events; after create it goes to the new library
-
-#### External libraries: create, detail, edit
-- [ ] Create Library modal: Owner select (all users, defaults to you) with the warning "NOTE: This cannot be changed later!"
-- [ ] Library detail: breadcrumbs, name heading, Photos, Videos and Usage stat cards
-- [ ] Folders card listing import paths, with an Add header button and per-row Edit and Delete
-- [ ] Folders empty state with an illustration that opens Add folder
-- [ ] Exclusion pattern card listing patterns, with Add and per-row Edit and Delete
-- [ ] Detail header actions: Scan, Edit, Delete; the command palette also has Add folder and Add exclusion pattern
-- [ ] Edit library modal: rename only, via a Name field
-- [ ] Add folder modal: Path input and a description
-- [ ] Edit folder modal: change the Path
-- [ ] Delete folder: "remove this import folder?" confirm
-- [ ] Duplicate import path rejected with "This import path already exists."
-- [ ] Add exclusion pattern modal: Pattern input and an explanation
-- [ ] Edit exclusion pattern modal
-- [ ] Delete exclusion pattern confirm; duplicate pattern rejected
-- [ ] Scan a single library with a "Scanning library" toast
-- [ ] Delete library: first confirm, then a second confirm when the library has assets (they are removed from the gallery)
-
 #### Job queues: overview page (/admin/queues)
 - [x] Polls queue status every 3 seconds and keeps the last 30 snapshots
 - [x] Header action "Resume N paused jobs", shown only when queues are paused; its tooltip lists them
@@ -2954,7 +2227,6 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 #### Job queues: each visible queue and its buttons
 - [x] Generate Thumbnails: All, Missing
 - [x] Extract metadata: All, Missing
-- [ ] External Libraries: Rescan. Imora: external libraries are left out
 - [x] Sidecar metadata: Sync, Discover; disabled without the sidecar feature
 - [x] Smart Search: All, Missing; disabled without smart search
 - [x] Duplicate Detection: All, Missing; disabled without duplicate detection
@@ -3010,14 +2282,6 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] Integrity card: Checksum Mismatch count [fork?]
 - [ ] Each integrity card has Check, Refresh and View buttons; the buttons are disabled while their job runs [fork?]
 - [ ] Integrity queue polled every 2 seconds; the summary reloads when jobs finish [fork?]
-- [ ] Backup management: "Restore database backup" accordion. Imora: no /admin/database-backups routes, backups are jobs
-- [ ] Upload a database backup file (.sql or .sql.gz) through "Select from computer", with an upload progress bar
-- [ ] Backups grouped by date, newest first, with "Unknown date" at the top
-- [ ] Backup entry: time, relative time, filename, version, size
-- [ ] Backup version status icon: OK, different version (warning), or unknown version (danger), each with an explanation
-- [ ] Backup Restore button: confirm "will be wiped and restored... backup created first", then maintenance mode starts with the restore
-- [ ] Backup menu: Download
-- [ ] Backup menu: Delete, with an "irrevocably deleted" confirmation
 
 #### Integrity report detail (/admin/maintenance/integrity-report/[type]) [fork?]
 - [ ] Breadcrumbs Maintenance > Integrity Report > report type. Imora: no /admin/integrity routes
@@ -3033,12 +2297,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] "Temporarily Unavailable" screen with a docs link, shown to everyone while in maintenance mode. Imora: no maintenance mode
 - [ ] "Currently logged in as {user}" plus an "End maintenance mode" button for an authenticated maintenance user
 - [ ] The token query parameter is removed from the URL after load
-- [ ] Restoring Database progress bar with task text: creating a backup, restoring, running migrations, rolling back
 - [ ] Restore error output in a scrollable code block, with an "End maintenance mode" button
-- [ ] Restore flow step 1, "Restore Your Library": each storage folder checked as readable and writable
-- [ ] Restore flow step 1: file presence per folder, with hints (missing important files, regenerate thumbs later, storage template)
-- [ ] Restore flow step 1: Refresh, Cancel and Next buttons
-- [ ] Restore flow step 2, "Restore From Backup": the backup list (upload, restore, download, delete) with Cancel and Back
 - [ ] Two-stage restore wizard controller
 - [ ] "Server is restarting" modal and automatic reload when the server restarts into or out of maintenance mode
 
@@ -3082,12 +2341,6 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [x] Password Login sub-accordion: toggle "Login with email and password"
 - [ ] Saving with both login methods off opens the "Disable login" confirmation, which links to the server commands. Imora: saves without a confirmation
 
-#### Settings: Database Dump (Backup)
-- [~] Toggle: Enable database dumps. Imora: API only, no UI
-- [~] Select: Cron expression presets (midnight, 2am, 1pm, every 6 hours). Imora: API only, no UI
-- [~] Text: Cron expression, with a Crontab Guru link. Imora: API only, no UI
-- [~] Number: Amount of previous dumps to keep. Imora: API only, no UI
-
 #### Settings: Image
 - [~] Thumbnail: Format select, JPEG or WebP; WebP forces progressive off. Imora: API only, no UI
 - [~] Thumbnail: Resolution select, 1080p, 720p, 480p, 250p or 200p. Imora: API only, no UI
@@ -3116,11 +2369,6 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [~] Concurrency numbers for Generate Thumbnails, Extract metadata, External Libraries, Sidecar, Smart Search, Face detection, Facial Recognition, Transcode videos, Storage template migration, Migration and OCR. Imora: API only, no UI
 - [~] Concurrency numbers for People identity maintenance, Pet Detection, Pet Recognition and Auto-Classification [fork]. Imora: API only, no UI
 - [ ] Queues that are not concurrency-safe show a locked value of 1 with a tooltip
-
-#### Settings: External Library
-- [~] Library watching [EXPERIMENTAL]: toggle "Watch external libraries for file changes". Imora: API only, no UI
-- [~] Periodic Scanning: enable toggle. Imora: API only, no UI
-- [~] Periodic Scanning: cron presets select and cron expression text, with a Crontab Guru link. Imora: API only, no UI
 
 #### Settings: Logging
 - [~] Toggle: Enable logging. Imora: API only, no UI
@@ -3468,3 +2716,887 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [x] The user list shows Admin and You chips, each user's usage against their quota, and a Removed on {date} chip for deleted users.
 - [x] Each user's devices open in a dialog straight from the list.
 - [x] System settings sections are sub-links in the sidebar and a scrolling tab bar on narrow screens, and /admin/settings opens the first one.
+
+# Not planned
+
+Imora will not implement these features, in its web app or its server. Their items were moved here from the
+lists above and are left out of the summary counts. Each group names where its items came from.
+
+## External libraries
+
+### Server API > Libraries (0 of 8)
+
+- [ ] `GET /libraries` getAllLibraries
+- [ ] `POST /libraries` createLibrary
+- [ ] `DELETE /libraries/{id}` deleteLibrary
+- [ ] `GET /libraries/{id}` getLibrary
+- [ ] `PUT /libraries/{id}` updateLibrary, deprecated
+- [ ] `POST /libraries/{id}/scan` scanLibrary
+- [ ] `GET /libraries/{id}/statistics` getLibraryStatistics
+- [ ] `POST /libraries/{id}/validate` validate
+
+### Web app > Administration > General administration > External libraries: list
+- [ ] Libraries table: Name (link), Owner (link to the user), Photos, Videos, Size. Imora: no /libraries routes, intentionally left out
+- [ ] Statistics load asynchronously with skeleton placeholders
+- [ ] Empty state "Create an external library..." that opens the create modal
+- [ ] Per-library context menu: Details, Scan, Edit, Delete
+- [ ] Header action "Scan All Libraries" (queues a library scan), Shift+R
+- [ ] Header action "Create Library", Shift+N
+- [ ] Refreshes on library create, update and delete events; after create it goes to the new library
+
+### Web app > Administration > General administration > External libraries: create, detail, edit
+- [ ] Create Library modal: Owner select (all users, defaults to you) with the warning "NOTE: This cannot be changed later!"
+- [ ] Library detail: breadcrumbs, name heading, Photos, Videos and Usage stat cards
+- [ ] Folders card listing import paths, with an Add header button and per-row Edit and Delete
+- [ ] Folders empty state with an illustration that opens Add folder
+- [ ] Exclusion pattern card listing patterns, with Add and per-row Edit and Delete
+- [ ] Detail header actions: Scan, Edit, Delete; the command palette also has Add folder and Add exclusion pattern
+- [ ] Edit library modal: rename only, via a Name field
+- [ ] Add folder modal: Path input and a description
+- [ ] Edit folder modal: change the Path
+- [ ] Delete folder: "remove this import folder?" confirm
+- [ ] Duplicate import path rejected with "This import path already exists."
+- [ ] Add exclusion pattern modal: Pattern input and an explanation
+- [ ] Edit exclusion pattern modal
+- [ ] Delete exclusion pattern confirm; duplicate pattern rejected
+- [ ] Scan a single library with a "Scanning library" toast
+- [ ] Delete library: first confirm, then a second confirm when the library has assets (they are removed from the gallery)
+
+### Web app > Administration > General administration > Settings: External Library
+- [~] Library watching [EXPERIMENTAL]: toggle "Watch external libraries for file changes". Imora: API only, no UI
+- [~] Periodic Scanning: enable toggle. Imora: API only, no UI
+- [~] Periodic Scanning: cron presets select and cron expression text, with a Crontab Guru link. Imora: API only, no UI
+
+### Web app > Route map > Admin area
+- [ ] `/admin/library-management`, `/new`, `/<id>`, `/<id>/edit`
+
+### Web app > Administration > General administration > Admin shell, navigation and redirects
+- [ ] Admin sidebar link: External Libraries. Imora: no /libraries routes, library scans are jobs
+
+### Web app > Administration > General administration > Job queues: each visible queue and its buttons
+- [ ] External Libraries: Rescan. Imora: external libraries are left out
+
+## Database backups
+
+### Server API > Database Backups (admin) (0 of 5)
+
+- [ ] `DELETE /admin/database-backups` deleteDatabaseBackup
+- [ ] `GET /admin/database-backups` listDatabaseBackups
+- [ ] `POST /admin/database-backups/start-restore` startDatabaseRestoreFlow
+- [ ] `POST /admin/database-backups/upload` uploadDatabaseBackup
+- [ ] `GET /admin/database-backups/{filename}` downloadDatabaseBackup
+
+### Web app > Administration > General administration > Settings: Database Dump (Backup)
+- [~] Toggle: Enable database dumps. Imora: API only, no UI
+- [~] Select: Cron expression presets (midnight, 2am, 1pm, every 6 hours). Imora: API only, no UI
+- [~] Text: Cron expression, with a Crontab Guru link. Imora: API only, no UI
+- [~] Number: Amount of previous dumps to keep. Imora: API only, no UI
+
+### Server API > Maintenance (admin)
+- [ ] `GET /admin/maintenance/detect-install` detectPriorInstall
+
+### Web app > App shell > Welcome, error and link routes
+- [ ] The welcome page has a "Restore From Backup" button that switches the server into maintenance restore mode
+
+### Web app > Auth > Onboarding
+- [ ] Backup step (admin): 3-2-1 backup explanation with links
+
+### Web app > Administration > General administration > Maintenance page (/admin/maintenance)
+- [ ] Backup management: "Restore database backup" accordion. Imora: no /admin/database-backups routes, backups are jobs
+- [ ] Upload a database backup file (.sql or .sql.gz) through "Select from computer", with an upload progress bar
+- [ ] Backups grouped by date, newest first, with "Unknown date" at the top
+- [ ] Backup entry: time, relative time, filename, version, size
+- [ ] Backup version status icon: OK, different version (warning), or unknown version (danger), each with an explanation
+- [ ] Backup Restore button: confirm "will be wiped and restored... backup created first", then maintenance mode starts with the restore
+- [ ] Backup menu: Download
+- [ ] Backup menu: Delete, with an "irrevocably deleted" confirmation
+
+### Web app > Administration > General administration > Maintenance mode screen (/maintenance)
+- [ ] Restoring Database progress bar with task text: creating a backup, restoring, running migrations, rolling back
+- [ ] Restore flow step 1, "Restore Your Library": each storage folder checked as readable and writable
+- [ ] Restore flow step 1: file presence per folder, with hints (missing important files, regenerate thumbs later, storage template)
+- [ ] Restore flow step 1: Refresh, Cancel and Next buttons
+- [ ] Restore flow step 2, "Restore From Backup": the backup list (upload, restore, download, delete) with Cancel and Back
+
+## Shared spaces [fork]
+
+### Server API > Shared Spaces (0 of 54)
+
+- [ ] `GET /shared-spaces` getAllSpaces
+- [ ] `POST /shared-spaces` createSpace
+- [ ] `DELETE /shared-spaces/{id}` removeSpace
+- [ ] `GET /shared-spaces/{id}` getSpace
+- [ ] `PATCH /shared-spaces/{id}` updateSpace
+- [ ] `GET /shared-spaces/{id}/activities` getSpaceActivities
+- [ ] `GET /shared-spaces/{id}/album-folders` getSharedSpaceAlbumFolders
+- [ ] `POST /shared-spaces/{id}/album-folders` createSharedSpaceAlbumFolder
+- [ ] `DELETE /shared-spaces/{id}/album-folders/{folderId}` deleteSharedSpaceAlbumFolder
+- [ ] `PATCH /shared-spaces/{id}/album-folders/{folderId}` updateSharedSpaceAlbumFolder
+- [ ] `GET /shared-spaces/{id}/albums` getSharedSpaceAlbums
+- [ ] `DELETE /shared-spaces/{id}/albums/{albumId}` unlinkAlbum
+- [ ] `PATCH /shared-spaces/{id}/albums/{albumId}` updateSharedSpaceAlbum
+- [ ] `PUT /shared-spaces/{id}/albums/{albumId}` linkAlbum
+- [ ] `PUT /shared-spaces/{id}/albums/{albumId}/folder` setSharedSpaceAlbumFolder
+- [ ] `PATCH /shared-spaces/{id}/albums/{albumId}/me/timeline` updateAlbumTimelineForMember
+- [ ] `GET /shared-spaces/{id}/albums/{albumId}/timeline-hide-preview` getAlbumTimelineHidePreview
+- [ ] `DELETE /shared-spaces/{id}/assets` removeAssets
+- [ ] `POST /shared-spaces/{id}/assets` addAssets
+- [ ] `POST /shared-spaces/{id}/assets/bulk-add` bulkAddAssets
+- [ ] `POST /shared-spaces/{id}/assets/linked-albums` getSharedSpaceAssetLinkedAlbums
+- [ ] `PUT /shared-spaces/{id}/libraries` linkLibrary
+- [ ] `DELETE /shared-spaces/{id}/libraries/{libraryId}` unlinkLibrary
+- [ ] `GET /shared-spaces/{id}/map-markers` getSpaceMapMarkers
+- [ ] `GET /shared-spaces/{id}/members` getMembers
+- [ ] `POST /shared-spaces/{id}/members` addMember
+- [ ] `PATCH /shared-spaces/{id}/members/me/preferences` updateMemberPreferences
+- [ ] `PATCH /shared-spaces/{id}/members/me/timeline` updateMemberTimeline
+- [ ] `DELETE /shared-spaces/{id}/members/{userId}` removeMember
+- [ ] `PATCH /shared-spaces/{id}/members/{userId}` updateMember
+- [ ] `PATCH /shared-spaces/{id}/members/{userId}/metadata-contribution` updateMemberMetadataContribution
+- [ ] `GET /shared-spaces/{id}/people` getSpacePeople
+- [ ] `POST /shared-spaces/{id}/people/deduplicate` deduplicateSpacePeople
+- [ ] `GET /shared-spaces/{id}/people/face-statistics` getSpacePeopleFaceStatistics
+- [ ] `GET /shared-spaces/{id}/people/statistics` getSpacePeopleStatistics
+- [ ] `DELETE /shared-spaces/{id}/people/{personId}` deleteSpacePerson
+- [ ] `GET /shared-spaces/{id}/people/{personId}` getSpacePerson
+- [ ] `PUT /shared-spaces/{id}/people/{personId}` updateSpacePerson
+- [ ] `DELETE /shared-spaces/{id}/people/{personId}/alias` deleteSpacePersonAlias
+- [ ] `PUT /shared-spaces/{id}/people/{personId}/alias` setSpacePersonAlias
+- [ ] `GET /shared-spaces/{id}/people/{personId}/assets` getSpacePersonAssets
+- [ ] `GET /shared-spaces/{id}/people/{personId}/face-suggestions` getSpacePersonFaceSuggestions
+- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/confirm` confirmSpacePersonFaceSuggestion
+- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/dismiss` dismissSpacePersonFaceSuggestion
+- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/ignore` ignoreSpacePersonFaceSuggestion
+- [ ] `POST /shared-spaces/{id}/people/{personId}/face-suggestions/{assetFaceId}/reject` rejectSpacePersonFaceSuggestion
+- [ ] `GET /shared-spaces/{id}/people/{personId}/faces` getSpacePersonFaces
+- [ ] `GET /shared-spaces/{id}/people/{personId}/faces/{faceId}/thumbnail` getSpacePersonFaceThumbnail
+- [ ] `POST /shared-spaces/{id}/people/{personId}/merge` mergeSpacePeople
+- [ ] `PUT /shared-spaces/{id}/people/{personId}/representative-face` updateSpacePersonRepresentativeFace
+- [ ] `GET /shared-spaces/{id}/people/{personId}/statistics` getSpacePersonStatistics
+- [ ] `GET /shared-spaces/{id}/people/{personId}/thumbnail` getSpacePersonThumbnail
+- [ ] `GET /shared-spaces/{id}/timeline-hide-preview` getTimelineHidePreview
+- [ ] `PATCH /shared-spaces/{id}/view` markSpaceViewed
+
+### Web app > Albums > Space related album confirmations [fork]
+- [ ] [fork] The "Hide "{name}" from your timeline?" confirmation shows the photo count and explains photos that stay visible through another path.
+- [ ] [fork] The "hide album from the space's photos" confirmation has an "Also hide it from my own timeline" checkbox, checked by default.
+
+### Web app > Shared spaces [fork]
+
+Every item below is fork-only. Upstream Immich has no shared spaces.
+
+#### Spaces list page
+- [ ] [fork] "Spaces" page at /spaces lists every space the user belongs to. Imora: no /shared-spaces routes, and timeline, search and people requests that reach a space fail with a 500
+- [ ] [fork] "Create Space" button in the page header opens the create modal and goes to the new space afterwards
+- [ ] [fork] Empty state "No shared spaces yet. Create one to start sharing with family and friends.", which is clickable and opens the create modal
+- [ ] [fork] Toggle between card view and list view, remembered across sessions
+- [ ] [fork] Sort dropdown: Name, Last activity (default, descending), Date created, Asset count
+- [ ] [fork] Clicking the active sort option again flips ascending/descending, with an arrow showing the current direction
+- [ ] [fork] Sort and view settings are saved in localStorage "space-view-settings"
+- [ ] [fork] Pin a space to the top or unpin it, saved per browser in "pinned-space-ids"
+- [ ] [fork] Pinned spaces show first, with a divider before the rest
+- [ ] [fork] Card view: a collage of recent photos, or a color gradient when there are none
+- [ ] [fork] Card view: pin badge on pinned spaces
+- [ ] [fork] Card view: kebab menu on hover with "Pin to top" or "Unpin"
+- [ ] [fork] Card view: pulsing activity dot when the space has new photos
+- [ ] [fork] Card view: up to 4 member avatars plus a "+N" overflow chip
+- [ ] [fork] Card view: activity line "{name} added {count} new" or "{count} new photos", capped at 99+
+- [ ] [fork] Card view: photo count and member count
+- [ ] [fork] List view columns: color bar, name with collage thumbnail, your role, photos, members, new count badge, last activity as relative time
+- [ ] [fork] List view: hovering a row swaps last activity for a kebab menu with Pin/Unpin
+
+#### Create and edit a space
+- [ ] [fork] Create space modal: name (required), description, color
+- [ ] [fork] Color picker with 10 swatches: primary, pink, red, yellow, blue, green, purple, orange, gray, amber
+- [ ] [fork] Edit space modal: name (max 100 characters, pre-selected on first focus), description (max 500), color
+- [ ] [fork] Edit only sends the description when it changed, and clearing it removes it
+- [ ] [fork] Save stays disabled while the name is blank or a save is running
+- [ ] [fork] Space color drives the gradients, role badges, activity accents and new-photos pill
+
+#### Roles and permissions
+- [ ] [fork] Three roles: Owner, Editor, Viewer, translated through i18n keys; unknown roles show as Viewer
+- [ ] [fork] Role badge: filled for Owner, outlined in the space color for Editor, gray for Viewer
+- [ ] [fork] Owner only: add members, change roles, remove members, delete the space, show/hide pets, onboarding banner
+- [ ] [fork] Owner or Editor: add photos, edit the space, change or reposition the cover, "Add all my photos", create/link/unlink albums, manage folders, hide an album from the space's photos, remove from space, set space cover, manage people
+- [ ] [fork] Viewer: can browse, search, filter and download, toggle personal timeline and person-name sharing, and leave
+- [ ] [fork] Space Owner or Editor can share or add to albums photos they do not own through the space; the album picker then only offers albums linked to that space
+- [ ] [fork] Favorite, edit metadata, tag and delete are only offered when every selected photo is your own
+
+#### Space shell: header, cover and tabs
+- [ ] [fork] Back arrow in the header returns to /spaces
+- [ ] [fork] If the space was deleted or your access was revoked (403/404), you are redirected to the spaces list
+- [ ] [fork] "Add photos" button, Editor or above; the label hides on narrow screens
+- [ ] [fork] Overflow menu, all members: "Hide all space photos from my timeline" / "Show all space photos in my timeline"
+- [ ] [fork] Overflow menu, all members: "Share person names" / "Stop sharing person names"
+- [ ] [fork] Overflow menu, Editor or above: "Edit space"
+- [ ] [fork] Overflow menu, Editor or above: "Add all my photos", after a confirm, starts a background job that adds your whole library. Imora: needs background jobs, intentionally left out
+- [ ] [fork] Overflow menu, non-owner members: "Leave space", in red, with a confirm
+- [ ] [fork] The leave confirm warns that albums you linked will be unlinked, when you have any
+- [ ] [fork] Overflow menu, Owner only, when face recognition is on and the space has pets: "Hide pets" / "Show pets"
+- [ ] [fork] Overflow menu, Owner only: "Delete space", in red, with a "cannot be undone" confirm
+- [ ] [fork] Hide from timeline asks for confirmation with the number of photos that will be hidden
+- [ ] [fork] The confirm also explains how many photos stay because another visible space holds them
+- [ ] [fork] Showing the space in your timeline again needs no confirm
+- [ ] [fork] Cover hero shows the cover photo or a color gradient, plus name, description and a photo count pill
+- [ ] [fork] Hero shows your role badge
+- [ ] [fork] Hero pencil menu, Editor or above: "Edit space", "Change cover photo", and "Reposition" (only when there is a cover)
+- [ ] [fork] "Set cover photo" button on the hero when there is no cover, Editor or above
+- [ ] [fork] Reposition mode: drag the cover up or down, with a "Drag to reposition" hint and Cancel/Save; the vertical crop is saved
+- [ ] [fork] Hero is tall on the Photos tab, collapses on scroll, and is compact on other tabs or while search results show
+- [ ] [fork] Header, hero and tabs hide during full-screen selection modes
+- [ ] [fork] Tabs: Photos (count badge), People (only when face recognition is on), Albums (count), Libraries (admins only, count), Map, Members (count), Activity
+- [ ] [fork] The Map tab opens /map scoped to the space and carries the current search and filters
+- [ ] [fork] Map page opened with a spaceId shows a back arrow to the space
+- [ ] [fork] Standalone space map link that keeps the live filters and search
+
+#### Space Photos tab (timeline)
+- [ ] [fork] Timeline of the space's photos, with stacks, opened in the asset viewer
+- [ ] [fork] Opening the space marks it as viewed, which resets the "new" counts
+- [ ] [fork] A sticky "{N} new · since {date}" divider in the space color shows when there are new photos since your last visit
+- [ ] [fork] Left filter panel with every section: people (space-scoped), places (country, state, city), camera (make, model, lens), owner, album, tags, rating, media type, favorites, in album / not in album, date range and year/month, text filters
+- [ ] [fork] Filter suggestions are computed from the space's photos only
+- [ ] [fork] Filters and search are kept in the URL, so back/forward and shared links restore them
+- [ ] [fork] Active filters bar with result count, remove per chip, "clear all", clear search, and "add all to collection"
+- [ ] [fork] "Add all to collection" sends every photo matching the current filters or search to an album or space
+- [ ] [fork] Toolbar: grouping control (day/month/year), filter toggle when the panel is collapsed, and a search button that opens the search palette
+- [ ] [fork] Clicking a month or year bucket zooms into it
+- [ ] [fork] Smart search within the space (?q=): results grid with its own facets, a total and a timeline strip
+- [ ] [fork] Empty state when filters match nothing: "No photos match your filters" with a "clear all filters" link
+- [ ] [fork] Empty space state: "No photos in this space yet"
+- [ ] [fork] "Add to space" mode, Editor or above: pick from your own timeline, then press + to add
+- [ ] [fork] Adding is capped at 50,000 photos per request; above that, a warning links to the docs
+- [ ] [fork] "Set cover photo" mode: select exactly one photo to make it the cover
+- [ ] [fork] The header's "Add photos" and "Change cover" jump to the Photos tab and open the matching mode
+- [ ] [fork] Selection toolbar: share link, which is scoped to the space for Owner/Editor
+- [ ] [fork] Selection toolbar: select all, add to album or space, favorite, download
+- [ ] [fork] Selection toolbar, only when every selected photo is yours: rotate, change date, description and location, archive, locked folder, tag, delete
+- [ ] [fork] Selection toolbar: "Remove from space", Editor or above, with a confirm
+- [ ] [fork] If some photos could not be removed because they come from a linked album, a warning names that album
+- [ ] [fork] Selection menu: "Set as space cover", Editor or above, one photo selected
+- [ ] [fork] Keyboard: Esc clears the search first, then leaves add or cover mode, then clears the selection, then goes back to /spaces
+- [ ] [fork] Opening a photo from a space passes the space context, so people in the detail panel link to that space's person page
+
+#### Onboarding banner
+- [ ] [fork] Owner-only setup checklist shown until all 3 steps are done: add photos, invite members, set a cover
+- [ ] [fork] Progress bar and "{completed} of {total} setup steps done"
+- [ ] [fork] Each open step is clickable and starts that action (add mode, Members tab, cover mode); finished steps are struck through
+- [ ] [fork] Collapse/expand toggle
+- [ ] [fork] Dismissing it hides it for good for that space, saved in "dismissed-onboarding-space-ids"
+
+#### Members tab
+- [ ] [fork] Member list with avatar, name, email and role badge, plus a total count
+- [ ] [fork] Per member: number of photos contributed, latest contributed thumbnail, last active as relative time
+- [ ] [fork] "Add member" button, Owner only
+- [ ] [fork] Owner can use a role dropdown on each non-owner: Editor, Viewer, Remove
+- [ ] [fork] Removing a member needs a confirm
+- [ ] [fork] Add member modal lists every user not already in the space and allows multi-select
+- [ ] [fork] Add member modal: user group chips (group color plus eligible count) select or deselect all of a group's members at once
+- [ ] [fork] Deselecting a group keeps members who are also in another selected group
+- [ ] [fork] Empty state "No users available to add."; each failed add shows its own error toast
+- [ ] [fork] Members modal, from the command palette: same role dropdown and remove, with optimistic role changes rolled back on error
+
+#### Albums tab
+- [ ] [fork] Linked albums shown as cover cards or a list table
+- [ ] [fork] Search box that searches albums across the whole space and shows each hit's folder path
+- [ ] [fork] Sort: Title, Item count, Last modified, Date created, Most recent photo, Oldest photo, Recently linked (default); click again to flip direction
+- [ ] [fork] Group: none, by year, by who linked, by owner; "by year" is disabled when sorting by created or modified date
+- [ ] [fork] Collapsible groups, plus expand all and collapse all buttons
+- [ ] [fork] Covers/list toggle; view, sort, group and collapsed groups are saved in "space-album-view-settings"
+- [ ] [fork] Editor or above: "New folder", "Create album" (made and linked in the current folder, then opened), "Link album"
+- [ ] [fork] Link album modal: multi-select from albums you own or edit that are not linked yet, with search, linked into the current folder
+- [ ] [fork] Empty state "No albums linked yet", with Create album, "Link an album" and New folder for editors
+- [ ] [fork] Album card and row menu, all members: "Hide this album from my timeline" / "Show this album in my timeline"
+- [ ] [fork] Hiding an album from your timeline asks for confirmation with the number of photos hidden and kept
+- [ ] [fork] Album menu, Editor or above: "Hide this album from the space's photos" / "Show this album in the space's photos"
+- [ ] [fork] Hiding an album from the space's photos needs a confirm with "Also hide it from my own timeline", checked by default
+- [ ] [fork] Album menu, Editor or above: "Move to folder" (cover view only) and "Unlink", with a confirm
+- [ ] [fork] Hidden albums show a dimmed cover and "Hidden from the space's photos" / "Hidden from your timeline" labels
+
+#### Album folders
+- [ ] [fork] Nested folders within a space's albums tab; the URL keeps ?folder= and a deleted folder falls back to the root
+- [ ] [fork] Folder card with a collage of up to 4 album covers from inside it, a folder badge, and the total album count including subfolders
+- [ ] [fork] Folders sort by name only and follow the sort direction
+- [ ] [fork] Breadcrumb from the root "Albums"; past 4 levels it keeps the first and last two and elides the middle
+- [ ] [fork] Folder menu, Editor or above: Rename, Move, Delete
+- [ ] [fork] New folder / rename modal with a single name field; the name is trimmed
+- [ ] [fork] Move picker shows an indented tree with the root; a folder's own subtree is disabled; confirm with "Move here"
+- [ ] [fork] Deleting a folder moves its albums up one level and unlinks nothing
+- [ ] [fork] Drag and drop albums and folders onto folder cards or breadcrumb crumbs, Editor or above
+- [ ] [fork] Invalid drops show "no drop" and send no request; valid targets get a highlight ring; the drag preview is a small name chip
+- [ ] [fork] Moves apply immediately and roll back on error
+- [ ] [fork] Empty folder state: "No albums in this folder yet"
+- [ ] [fork] Creating a folder or linking an album during a search clears the search so the result is visible
+- [ ] [fork] List view shows folder rows (icon, link, album count) above the album rows
+
+#### Album detail inside a space
+- [ ] [fork] Header shows the space name; back returns to the folder the album is in
+- [ ] [fork] Opening an album that is not linked to the space redirects to the space's albums tab
+- [ ] [fork] Album owner can edit the title and description inline; the album summary is shown
+- [ ] [fork] Add photos button for space editors or album editors
+- [ ] [fork] Add photos picker: full-screen with its own filter panel, an Upload action and Add
+- [ ] [fork] Add photos picker: "My photos" / "Space photos" source switch for space editors
+- [ ] [fork] "Create link to share" button for space Owner/Editor; the link covers what the space shows in that album
+- [ ] [fork] Filter panel, grouping control, search button, active filters bar and smart search inside the album
+- [ ] [fork] Empty states: "No photos match..." with a clear button; an empty album offers "Add photos" to managers
+- [ ] [fork] Full selection toolbar; "Set as album cover" and "Remove from album" require space editor or album editor
+
+#### Libraries tab (admin only)
+- [ ] [fork] Lists linked external libraries with an "External library" subtitle
+- [ ] [fork] "Link library" modal: multi-select unlinked libraries, with search; each shows asset count and first import path
+- [ ] [fork] Unlink a library, with a confirm
+- [ ] [fork] Empty state "No libraries connected yet" with a "Link your first library" button
+
+#### People tab (space-scoped)
+- [ ] [fork] Only available when the space has face recognition on; a direct link otherwise goes to Photos
+- [ ] [fork] Grid of the space's people, 100 per page with infinite load
+- [ ] [fork] Header shows the people count and face count, with a face statistics info popover when enabled
+- [ ] [fork] Search people by name; the query is kept in the URL
+- [ ] [fork] Type filter All / People / Pets, applied on the server and remembered
+- [ ] [fork] Sort by most photos or by name
+- [ ] [fork] Editor or above: rename a person inline in the grid
+- [ ] [fork] Editor or above, person card menu: Set date of birth, Hide person, Merge people
+- [ ] [fork] Merge selector, with a confirm when the merge crosses owners
+- [ ] [fork] "Show & hide people" full-screen editor, Editor or above; still reachable when a Pets filter matches nothing
+- [ ] [fork] Empty state "No people found" or "No people named {name}"
+
+#### Person detail inside a space
+- [ ] [fork] Timeline of that person's photos in the space, with a sticky grouping switcher
+- [ ] [fork] Header shows thumbnail, name, photo count, face count (when enabled) and birthdate
+- [ ] [fork] Editor or above: click the name or thumbnail to rename, with suggestions of up to 5 named people in the space
+- [ ] [fork] Rename keyboard: Enter saves, Esc cancels, clicking outside saves, arrow keys move through suggestions
+- [ ] [fork] Picking a suggested name asks to merge into that person
+- [ ] [fork] Editor or above, options menu: Select representative face, Set date of birth, Hide person (when visible), Merge people, Separate from grouped person
+- [ ] [fork] Face suggestion banner with a review modal, Editor or above
+- [ ] [fork] Selection toolbar with remove from space, favorite, archive, locked folder and delete; downloads are named after the person
+- [ ] [fork] Esc or back clears the selection first, then goes back
+- [ ] [fork] Empty state when the person has no photos in the space
+
+#### Activity tab
+- [ ] [fork] Activity feed, 20 per page, with "Load more"
+- [ ] [fork] Grouped by day: Today, Yesterday, then a date, with sticky day headers
+- [ ] [fork] Photos added/removed: a card with avatar and, for adds, up to 4 thumbnails plus "+N"
+- [ ] [fork] Member joined, left, removed or changed role: a row with avatar and a border in the space color
+- [ ] [fork] Smaller events as compact lines: cover changed, space renamed, color changed, album linked or unlinked, person updated, deleted or merged
+- [ ] [fork] Empty state "No activity yet"
+
+#### Spaces elsewhere in the app
+- [ ] [fork] Sidebar "Spaces" item expands into the 3 most recent spaces, pinned first, each with its cover thumbnail
+- [ ] [fork] Sidebar: a chevron per space shows its 3 most recently linked albums; the expanded state is remembered
+- [ ] [fork] Sidebar rail mode shows thumbnails only
+- [ ] [fork] Photo picker "Add to album or space": writable spaces are listed as targets when adding 50,000 photos or fewer
+- [ ] [fork] Photo picker: expand a space to see its linked albums plus an "Add to space" row; multi-select with a long press
+- [ ] [fork] Photo picker: "New Space" row creates a space inline and needs a name
+- [ ] [fork] Photo viewer "Add to album or space"; on a space, non-owned photos can only go to albums linked to that space
+- [ ] [fork] Album page menu, album owner: "Link to space" opens the space picker and shows a toast "Linked to {space}"
+- [ ] [fork] Space picker modal: search box, only spaces where you are Owner or Editor, role label per row
+- [ ] [fork] Space picker keyboard: Up/Down move the highlight (with wrap), Enter picks
+- [ ] [fork] Command palette: "Create shared space"
+- [ ] [fork] Command palette, inside a space: "Add photos to this space" (Editor or above), "Manage space members" (Owner), "Add a member to this space" (Owner)
+- [ ] [fork] Command palette, inside a space: "Add all my photos to this space" (Editor or above), "Leave this space" (non-owner member), "Delete this space" (Owner)
+- [ ] [fork] Command palette with a selection: "Add selected to space..." and "Add selected to this space" (while adding photos to a space, max 50,000)
+- [ ] [fork] Command palette search has a Spaces section (top 5); opening a space records it as recent; a preview shows photo and member counts
+- [ ] [fork] Opening a space you lost access to shows the toast "You no longer have access to this space"
+- [ ] [fork] Command palette "collections" scope covers albums and spaces
+- [ ] [fork] A person's filter applies in place on their own space's timeline and otherwise goes to /photos
+- [ ] [fork] Workflow step setting: space picker that can hold one or several spaces, with removable chips and "Space unavailable" for deleted ones
+- [ ] [fork] Workflow step setting: album name inside the chosen space, typed or picked, and creatable; disabled until a space is chosen
+- [ ] [fork] Admin job "Space person metadata backfill" can be started manually. Imora: needs background jobs, intentionally left out
+
+### Web app > Fork concepts > Other fork concepts found by tree search > Hide from timeline (outside the spaces pages)
+- [ ] [fork] The album detail page has a "Linked spaces" section listing each space the album is linked to, with an unlink button and a confirm
+- [ ] [fork] A linked space whose copy of the album is hidden shows "Hidden from the space's photos"
+- [ ] [fork] "Link to space" menu item on the album page
+- [ ] [fork] Hide album from my timeline confirm: "This removes N photos. Only your timeline changes."
+- [ ] [fork] The main timeline reloads when photos are added to a space you have hidden from your timeline
+- [ ] [fork] The collection picker knows which spaces you have hidden from your timeline
+
+### Server API > Differences inside implemented routes
+- [~] Requests that would reach a shared space return an error instead of Gallery's answer.
+
+### Web app > Route map > User area
+- [ ] `/spaces`, `/spaces/<id>` with `?at=`, plus `activity`, `albums` with `?folder=`, `albums/<albumId>`, `libraries`, `members`, `people`, `people/<personId>` [fork]
+
+### Web app > App shell > Sidebar (user)
+- [ ] Spaces entry, highlighted on an exact match, with a collapsible recent-spaces subtree [fork]
+- [ ] Recent spaces: the 3 spaces with pinned spaces first, then sorted by last activity [fork]
+- [ ] Each recent space has its own chevron that expands up to 3 of its albums, persisted per space [fork]
+- [ ] "See all (N)" link to the space albums page when a space has more than 3 albums [fork]
+- [ ] An opened space album highlights its own row instead of the parent space [fork]
+
+### Web app > Timeline and timeline-style pages > Timeline core (grid, layout, loading)
+- [ ] Remounting the Photos timeline after adding to a space you hid from your timeline makes those assets disappear [fork]. Imora: no shared spaces
+
+### Web app > Timeline and timeline-style pages > Selection bar actions (per-action behavior)
+- [ ] Share on a space for an Owner or Editor shares the whole selection through the space, with a consent warning for contributed photos [fork]. Imora: no shared spaces
+- [ ] Remove from space: removes direct members only, and names the linked albums that block removal [fork]
+- [ ] Space editors may add non-owned assets, but only into albums linked to that space [fork]
+
+### Web app > Timeline and timeline-style pages > Add to album or space picker [fork]
+- [ ] Expand a space row to list its linked albums, with an "Add to space" pool child row
+- [ ] Spaces are hidden with a notice when the selection exceeds the per-request maximum
+- [ ] Restricted mode shows only the space's albums, with a notice, when the selection includes non-owned photos
+
+### Web app > Timeline and timeline-style pages > Map page
+- [ ] Space-scoped map (`?spaceId=`) with a back button to the space [fork]
+
+### Web app > Asset viewer > Viewer shell and layout
+- [ ] Space-aware asset loading: `spaceId` / `resolvedSpaceId` is passed to asset info calls. [fork]
+
+### Web app > Albums > Album detail page header
+- [ ] [fork] The owner sees a "Linked spaces" section listing the spaces the album is linked to. Each entry shows "Hidden from the space's photos" when that applies and has an "Unlink album from {space}" button that asks for confirmation.
+
+### Web app > Albums > Album detail top bar
+- [ ] [fork] Menu item "Link to space" appears for the owner. It opens a space picker, links the album and shows an "album linked" toast.
+
+### Web app > Sharing > Create shared link modal and form fields
+- [ ] [fork] A notice appears when some of the selected photos belong to other members and will be left out. Imora: needs shared spaces
+- [ ] [fork] A warning appears when a link made inside a space will make photos from other members public. Imora: needs shared spaces
+
+### Web app > Sharing > Creating links from other pages
+- [ ] [fork] In a space where you are Owner or Editor, the whole selection is shared, including photos other members added. Imora: needs shared spaces
+- [ ] [fork] The space album page has a "Create link to share" button that is limited to the space. Imora: needs shared spaces
+
+### Web app > People and faces > People list page
+- [ ] [fork] The grid includes people from shared spaces. Imora: the list fails with a 500 for users with a space on their timeline, needs shared spaces
+- [ ] [fork] Renaming a person whose main identity is a space profile requires the editor role in that space. Imora: needs shared spaces
+
+### Web app > People and faces > Person detail menu
+- [ ] [fork] For space people, hiding, birth date and rename go through the space and need the editor role. Imora: needs shared spaces
+
+### Web app > People and faces > Merge people selector
+- [ ] [fork] Merging space profiles uses the space merge. Imora: the server refuses space merges with a 500
+
+### Web app > People and faces > Representative face picker [fork]
+- [ ] [fork] Space people can switch back with "Use inherited thumbnail". Imora: needs shared spaces
+
+### Web app > Search > Search results page (/search)
+- [~] [fork] Results include shared space photos unless the search is limited to one space. This lets "Show similar photos" work for space members. Imora: asks for them, but searches that reach a space fail with a 500
+- [~] [fork] Chips for your own people and for space people show their names too. Imora: own people only
+
+### Web app > Command palette (global search) [fork] > Result sections
+- [ ] [fork] Spaces: the top 5, with member count. Imora: needs shared spaces
+
+### Web app > Command palette (global search) [fork] > Opening results
+- [ ] [fork] A space opens. If you lost access, a toast says so and the recent entry is removed. Imora: needs shared spaces
+
+### Web app > Command palette (global search) [fork] > Previews (lg screens and up)
+- [ ] [fork] Space: cover, member avatars, member and photo counts, and Open
+
+### Web app > Command palette (global search) [fork] > Commands
+- [ ] [fork] Create space. Imora: needs shared spaces
+- [ ] [fork] On a space page, members who can add photos get "Add photos to this space". Imora: needs shared spaces
+- [ ] [fork] On a space page, the owner gets "Manage space members" and "Add a member to this space". Imora: needs shared spaces
+- [ ] [fork] On a space page, members who can add photos get "Add all my photos to this space", which needs confirmation. Imora: needs shared spaces
+- [ ] [fork] On a space page, "Leave this space" (members) and "Delete this space" (owner) both need confirmation. Imora: needs shared spaces
+
+### Web app > Command palette (global search) [fork] > Typed filters (`key:value` in the palette)
+- [ ] [fork] On a space timeline, person, tag and camera filters match within that space. Elsewhere they match across everything, shared spaces included
+
+### Web app > Fork concepts > Other fork concepts found by tree search > Face identity, suggestions and space face jobs
+- [ ] [fork] A space member who has no person row of their own can still open a shared person through the space identity. Imora: shared space profiles fail with a 500
+- [ ] [fork] The global People page also lists space people. Renaming a space person needs the Editor role in that space. Imora: shared space profiles are not implemented
+
+## Workflows and plugins
+
+### Server API > Plugins (0 of 4)
+
+- [ ] `GET /plugins` searchPlugins
+- [ ] `GET /plugins/methods` searchPluginMethods
+- [ ] `GET /plugins/templates` searchPluginTemplates
+- [ ] `GET /plugins/{id}` getPlugin
+
+### Server API > Workflows (0 of 8)
+
+- [ ] `GET /workflows` searchWorkflows
+- [ ] `POST /workflows` createWorkflow
+- [ ] `GET /workflows/triggers` getWorkflowTriggers
+- [ ] `DELETE /workflows/{id}` deleteWorkflow
+- [ ] `GET /workflows/{id}` getWorkflow
+- [ ] `PUT /workflows/{id}` updateWorkflow, deprecated
+- [ ] `GET /workflows/{id}/logs` getWorkflowLogs
+- [ ] `GET /workflows/{id}/share` getWorkflowForShare
+
+### Web app > Workflows and plugins
+
+Upstream Immich has been adding its own workflows and plugins, so most generic workflow bullets below are marked [fork?]. Only the space-aware pickers are clearly fork code.
+
+#### Entry points
+- [ ] [fork?] "Workflows" link in the Utilities menu. Imora: no /workflows or /plugins routes
+- [ ] [fork?] "Workflows" command in the command palette, shown only when authenticated
+- [ ] [fork?] Routes `/workflows` (list) and `/workflows/{id}` (editor). An unknown workflow id redirects back to the list
+- [ ] [fork?] Plugin methods, triggers and templates are loaded once after login and cleared on logout
+- [~] [fork?] Admin Job settings list a "Workflows" queue with its own concurrency setting. Imora: API only, no UI
+- [ ] [fork?] The Workflow queue has a title and icon in the queue service, but it is left out of the admin Jobs page list of visible queues
+
+#### Workflow list page
+- [ ] [fork?] Page actions: "Browse templates" and "Create workflow"
+- [ ] [fork?] Empty state "Create first workflow" with help text "Workflows automate actions on your assets based on triggers and filters". Clicking it creates a workflow
+- [ ] [fork?] "Create workflow" creates a disabled workflow with the "Asset Upload" trigger and no steps, then opens the editor
+- [ ] [fork?] Each workflow is a card showing its name (falls back to "Workflow"), its description and a flash icon. The whole card links to the editor
+- [ ] [fork?] Disabled workflows are dimmed and carry a "Disabled" badge
+- [ ] [fork?] The context menu on each card has, in order: Enable/Disable, Edit, Duplicate, Check Logs, Show schema/Hide schema, a divider, then Delete
+- [ ] [fork?] Enable/Disable toggles `enabled` in one click and shows the toast "Workflow updated successfully"
+- [ ] [fork?] "Show schema" expands the card inline with the shareable JSON in a code block with line numbers, plus a Close button
+- [ ] [fork?] Delete asks "Are you sure you want to delete this workflow?" (danger color), then shows the toast "Workflow deleted"
+- [ ] [fork?] The list updates live when workflows are created, updated or deleted
+
+#### Templates
+- [ ] [fork?] The "Workflow templates" modal lists the server plugin templates with title, description and icon
+- [ ] [fork?] Templates tagged with the SmartAlbum hint show a "Smart album" badge
+- [ ] [fork?] Clicking a template selects it, clicking again deselects it, and "Use template" stays disabled until one is selected
+- [ ] [fork?] "Use template" creates a disabled workflow with the template's trigger, steps, title and description
+
+#### Duplicate
+- [ ] [fork?] The "Duplicate workflow" modal has a Name field (required) and a Description field, both prefilled
+- [ ] [fork?] "Create" copies the trigger and steps as a new disabled workflow and opens it in the editor
+
+#### Logs
+- [ ] [fork?] The "Logs" modal opens from "Check Logs" (list or editor)
+- [ ] [fork?] When logging is off it shows "Logging is currently disabled for this workflow." and an "Enable logging" button
+- [ ] [fork?] Striped table with Date and Result columns. Entries load 50 at a time with infinite scroll
+- [ ] [fork?] Each entry can link to the asset that triggered the run, opening in a new tab
+- [ ] [fork?] Result badges: Completed, "Halted" or "Halted on step #N", and "Error" or "Error on step #N"
+- [ ] [fork?] A filter select limits entries to Completed, Halted or Error
+- [ ] [fork?] "Disable logging" button
+
+#### Editor page
+- [ ] [fork?] Top action bar with a Back button (arrow), the workflow title and description, and actions Check Logs, Duplicate, Copy JSON, Download, Delete
+- [ ] [fork?] Copy JSON copies name, description, enabled, trigger and steps to the clipboard
+- [ ] [fork?] Download saves the same JSON as `workflow.json`
+- [ ] [fork?] Deleting the workflow from the editor sends you back to the list
+- [ ] [fork?] The Save button appears only when there are unsaved changes, and shows a spinner while saving
+- [ ] [fork?] Leaving with unsaved changes asks "Are you sure you want to leave without saving your changes?"
+- [ ] [fork?] A segmented toggle switches between "Visual" and "JSON" edit modes
+- [ ] [fork?] Collapsible "Workflow info" card with an Enabled/Disabled switch (highlighted when enabled), a required Name and a Description textarea
+- [ ] [fork?] Trigger card shows the trigger name and description. Its pencil button opens the trigger picker
+- [ ] [fork?] Step cards are listed in order with a flip animation when reordered
+- [ ] [fork?] Dashed "Add step" button at the bottom appends a step
+
+#### Triggers
+- [ ] [fork?] The "Trigger" picker modal lists the triggers the server offers and saves the one you select
+- [ ] [fork?] Trigger "Asset Upload": runs when a new asset is uploaded
+- [ ] [fork?] Trigger "Asset Metadata Extraction": runs when an asset's EXIF metadata is extracted
+- [ ] [fork?] Trigger "Asset Tagged": runs when a tag is added to an asset
+- [ ] [fork?] A "Person Recognized" trigger has strings but is commented out, so it does not appear
+
+#### Steps
+- [ ] [fork?] Each step card shows its number, the method title and description, and an icon: a funnel for Filter methods, a magic wand for Action methods
+- [ ] [fork?] Config values show as badges. Album ids resolve to album names and tag ids to tag names, and long values are truncated
+- [ ] [fork?] Edit (pencil) and Delete (trash) buttons on each step. Delete asks "Are you sure you want to delete this step?"
+- [ ] [fork?] A hover "+" button between steps inserts a new step before that one
+- [ ] [fork?] Drag to reorder with a grab handle ("Drag to reorder"), a custom drag preview, a placeholder at the drop spot and a highlighted drop target
+- [ ] [fork?] The method picker (titled "Add step") lists the plugin methods for the current trigger and marks filter methods with a "Filter" badge, whose tooltip says it can stop later steps from running
+- [ ] [fork?] The available step types are plugin methods defined by the server. The web source has no fixed list of them
+- [ ] [fork?] The "Add step" modal opens the method picker straight away, prefills schema defaults, and lets you change the method with a pencil button
+- [ ] [fork?] The "Step details" modal edits an existing step. A "Change" button swaps the method and resets its config
+
+#### Step configuration form (built from each method's JSON schema)
+- [ ] [fork?] Nested object fields are grouped under a label with an indented block, and fields follow the order the schema asks for
+- [ ] [fork?] Field types: boolean switch, number input (with min, max and step), text input, single-choice select and multi-choice select
+- [ ] [fork?] Unsupported array fields show read-only with "unsupported field type". An unknown schema is shown as a JSON code block
+- [ ] [fork?] Album fields: a "Choose" button opens the album picker and chosen albums show as removable thumbnails. Fields that take a list can hold several albums
+- [ ] [fork?] Tag fields: a searchable tag combobox ("Search tags"). Chosen tags show as removable pills
+- [ ] [fork] Space fields: "Choose" opens the space picker and each chosen space shows as a chip with a Remove button. A deleted space shows as "Space unavailable"
+- [ ] [fork] Space album name fields: a combobox of the chosen space's linked albums that also accepts a new name. Names differing only by case are listed once. The field stays disabled with "Choose a space first" until a space is chosen
+
+#### JSON mode and summary
+- [ ] [fork?] The "Workflow JSON" card holds a text-mode JSON editor (dark theme aware) for name, description, enabled, trigger and steps. Valid edits sync back to the visual builder, invalid ones are ignored
+- [ ] [fork?] A floating "Workflow summary" button (hidden on phones) opens a side panel with a plain-text WHEN/THEN outline showing the trigger and each numbered FILTER or ACTION step with its settings
+- [ ] [fork?] The summary panel has "Copy to clipboard" (shows a check mark after copying) and "Close summary" buttons
+- [ ] [fork?] Keyboard shortcut: Escape closes the summary panel
+
+### Web app > Route map > User area
+- [ ] `/workflows` and `/workflows/<id>`
+
+## Google Takeout and iCloud imports
+
+### Web app > Import (Google Takeout) [fork]
+
+#### Entry point and wizard
+- [ ] [fork] "Import" item in the user sidebar, linking to `/import`. Imora: no upload yet, none of the wizard exists
+- [ ] [fork] Five-step wizard with a step indicator: Source, Files, Scan, Review, Import. Finished steps show a check mark
+- [ ] [fork] Wizard state lives only in the page: files, scan result, album selection, options and progress
+
+#### Step 1: Source
+- [ ] [fork] Google Photos source card, pre-selected, with the hint "Request it at takeout.google.com"
+- [ ] [fork] Apple Photos source card, disabled and marked "Coming soon"
+- [ ] [fork] Info note "You'll need your Google Takeout export. Don't have one?" with a link to takeout.google.com that opens in a new tab
+- [ ] [fork] Next button
+
+#### Step 2: Files
+- [ ] [fork] Drag and drop zone for zip files or folders, highlighted while dragging over it
+- [ ] [fork] "Select Zip Files" button (.zip, several at once)
+- [ ] [fork] "Select Folder" button to pick an extracted folder
+- [ ] [fork] Selected files list with the count, each file's size and the total size
+- [ ] [fork] "Clear" button to empty the selection
+- [ ] [fork] Back and Next buttons. Next is disabled with no files and starts the scan
+
+#### Step 3: Scan
+- [ ] [fork] "Scanning Your Library" screen with a progress bar across zips and the current zip name with its index
+- [ ] [fork] Shows the file currently being scanned
+- [ ] [fork] Live counters: media found so far, items with location, favorites and albums
+- [ ] [fork] Cancel button stops the scan and goes back to the Files step
+- [ ] [fork] Zips are read in the browser, and zip entries that fail to read are skipped
+- [ ] [fork] Recognized media: common photo, RAW (arw, cr2, cr3, dng, nef, orf, raf, rw2) and video (mp4, mov, mkv, mts, and others)
+- [ ] [fork] Matches Takeout JSON sidecars to media across naming variants: exact names, `(N)` duplicate numbering, `.supplemental-metadata` suffixes (including truncated ones), and files whose sidecar name is cut short
+- [ ] [fork] Edited copies (-edited, -modifié, -bearbeitet, -modificato) share the original's sidecar
+- [ ] [fork] Reads from each sidecar: date taken (or creation time), description, GPS (geoData with geoDataExif fallback), favorited and archived
+- [ ] [fork] Skips Takeout's own JSON files that are not sidecars (metadata.json, print-subscriptions.json, shared_album_comments.json, user-generated-memory-titles.json)
+- [ ] [fork] Albums come from the folders under the Google Photos root. Other Takeout services (YouTube, Drive...) are ignored, and nested folders use the innermost folder name
+- [ ] [fork] "Photos from YYYY" folders are flagged as auto-generated
+
+#### Step 4: Review
+- [ ] [fork] Summary with counts of photos, videos, items with location, favorites and archived, plus the date range
+- [ ] [fork] Warning "N items missing date metadata. File dates will be used instead"
+- [ ] [fork] Album list with checkboxes and item counts, showing a "selected / total" header
+- [ ] [fork] Auto-generated "Photos from YYYY" albums are dimmed and unchecked by default. All other albums start checked
+- [ ] [fork] "Select All" and "Deselect All" album buttons
+- [ ] [fork] Option "Import favorites", on by default
+- [ ] [fork] Option "Import archived as archived", on by default: sets archive visibility
+- [ ] [fork] Option "Import descriptions", on by default
+- [ ] [fork] Option "Skip duplicates already in Noodle Gallery", on by default: SHA-1 check against the server before uploading
+- [ ] [fork] Back button and an "Import N" start button
+
+#### Step 5: Import
+- [ ] [fork] Uploads one file at a time. The upload date comes from Takeout's date taken, or the file date if missing
+- [ ] [fork] After each upload, sets GPS, description, archive and original date on the asset
+- [ ] [fork] Files already on the server count as skipped but are still added to their albums
+- [ ] [fork] After all uploads, creates one album per selected Takeout album with its assets
+- [ ] [fork] "Importing Your Library" screen with a "Keep this tab open until complete" note, a progress bar and done/total count
+- [ ] [fork] Live counters for imported, skipped, errors and remaining, plus the current file name
+- [ ] [fork] Pause and Resume button
+- [ ] [fork] "Import Complete" screen with final counts: imported, skipped, errors, albums created
+- [ ] [fork] "View Photos" and "View Albums" buttons on the finish screen
+- [ ] [fork] Not built yet: the error log is recorded but never shown, and there is no cancel during import or retry of failed files. Unused strings exist for "Retry Failed" and time remaining
+
+### Web app > Route map > User area
+- [ ] `/import` Google Takeout import [fork]
+
+### Web app > App shell > Sidebar (user)
+- [ ] Import entry [fork]
+
+## Licensing and payments
+
+### Web app > App shell > Purchase and support pages
+- [ ] /buy page shows the support content
+- [ ] Support content: a "Want to support Noodle Gallery?" card with a Join our Discord button, and a "Star us on GitHub" card [fork]
+- [ ] Purchase modal wraps the same support content
+- [ ] The purchase activation success screen has a "Show supporter badge" toggle
+- [ ] The $25 individual and $100 server option cards remain in the code but nothing renders them
+
+### Web app > User settings > Purchase settings
+- [ ] When purchased: "Show supporter badge" toggle
+- [ ] Server or individual product key card with activation date
+- [ ] Remove product key after confirmation; removing a server key is admin only
+- [ ] When not purchased: the support content with Discord and GitHub buttons [fork]
+
+### Server API > Server
+- [ ] `DELETE /server/license` deleteServerLicense
+- [ ] `GET /server/license` getServerLicense
+- [ ] `PUT /server/license` setServerLicense
+
+### Server API > Users
+- [ ] `DELETE /users/me/license` deleteUserLicense
+- [ ] `GET /users/me/license` getUserLicense
+- [ ] `PUT /users/me/license` setUserLicense
+
+### Web app > App shell > Welcome, error and link routes
+- [ ] `/link?target=activate_license&licenseKey=&activationKey=` forwards to /buy with the keys
+
+### Web app > App shell > Sidebar bottom info
+- [ ] A supporter badge shows when purchased and badge display is on; clicking it opens the purchase settings
+
+## Folders
+
+### Server API > Views (0 of 2)
+
+- [ ] `GET /view/folder` getAssetsByOriginalPath
+- [ ] `GET /view/folder/unique-paths` getUniqueOriginalPaths
+
+### Web app > Timeline and timeline-style pages > Folders page
+- [ ] Explorer tree sidebar with expand/collapse chevrons and an active folder highlight. Imora: `/view/folder` routes not implemented
+- [ ] Breadcrumbs with a root icon, clickable parents and a "to parent" button
+- [ ] Subfolder tile grid
+- [ ] Folder assets appear in a grid with file names shown and Years/Months/All grouping
+- [ ] Selection bar: share, select all, add, favorite
+- [ ] Selection menu: download, rotate, date, description, location, archive, locked folder, tag, delete, jobs
+- [ ] The asset cache is refreshed when returning to the root
+
+### Web app > Route map > User area
+- [ ] `/folders` with `?path=`
+
+### Web app > App shell > Sidebar (user)
+- [ ] Folders entry, when folders are enabled and set to show in the sidebar
+
+### Web app > User settings > Feature settings
+- [ ] Folders: enable, plus show in sidebar
+
+### Web app > Timeline and timeline-style pages > Grouping and zoom levels [fork]
+- [ ] GalleryViewer offers the same Years/Months/All grouping with bucket cards when enabled, used on Folders [fork]
+
+## Tags
+
+### Server API > Tags (0 of 9)
+
+- [ ] `GET /tags` getAllTags
+- [ ] `POST /tags` createTag
+- [ ] `PUT /tags` upsertTags
+- [ ] `PUT /tags/assets` bulkTagAssets
+- [ ] `DELETE /tags/{id}` deleteTag
+- [ ] `GET /tags/{id}` getTagById
+- [ ] `PUT /tags/{id}` updateTag, deprecated
+- [ ] `DELETE /tags/{id}/assets` untagAssets
+- [ ] `PUT /tags/{id}/assets` tagAssets
+
+### Web app > Timeline and timeline-style pages > Tag modal
+- [ ] Combobox of existing tags that can create a new tag inline; chosen tags appear as removable pills; "Tag assets" submit. Imora: tags API not implemented
+
+### Web app > Timeline and timeline-style pages > Tags page
+- [ ] Tag tree sidebar and breadcrumbs, with child tag tiles. Imora: tags API not implemented
+- [ ] Timeline of the tag's assets, including shared-space assets [fork]. Imora: the timeline API accepts `tagId`, no page
+- [ ] Create tag under the current path, with a full-path preview
+- [ ] Edit tag name and color; navigates to the new path after a rename
+- [ ] Delete tag with confirmation; navigates to the parent
+- [ ] Selection bar: share, select all, add, favorite, plus a menu with metadata edits, tag, delete with undo and locked folder
+
+### Web app > Route map > User area
+- [ ] `/tags` with `?path=`
+
+### Web app > App shell > Keyboard shortcuts modal (every documented entry)
+- [ ] Actions: t tags assets
+- [ ] Scope prefix `#` searches tags [fork]. Imora: tags are matched without a prefix
+
+### Web app > App shell > Sidebar (user)
+- [ ] Tags entry, when tags are enabled and set to show in the sidebar
+
+### Web app > User settings > Feature settings
+- [ ] Tags: enable, plus show in sidebar
+
+### Web app > Timeline and timeline-style pages > Keyboard shortcuts on timelines
+- [ ] `T` opens the tag modal whenever the Tag action is mounted
+
+### Web app > Timeline and timeline-style pages > Selection bar actions (per-action behavior)
+- [ ] Tag: opens the tag modal for owned assets; needs the tags preference enabled. Imora: tags API not implemented
+
+### Web app > Asset viewer > Actions reachable without a button
+- [ ] Add tag (opens the tag modal). Shortcut t. Needs tags enabled in preferences. Also in the command palette.
+
+### Web app > Asset viewer > Keyboard shortcuts in the viewer
+- [ ] t: add tag.
+
+### Web app > Asset viewer > Detail (info) panel
+- [~] Tags shown as badges that link to the tag. The owner can remove a tag or add one. Imora: plain badges, no links, no editing.
+- [ ] Tag modal: search tags, create a new tag inline, add several tags at once.
+
+### Web app > Asset viewer > Contextual filters from the detail panel [fork]
+- [ ] Filter by tag, with a separate "View tag" link. [fork]
+
+### Web app > Albums > Selection bar inside an album
+- [ ] Tag appears when tags are turned on in your preferences and every selected photo is yours.
+
+### Web app > Command palette (global search) [fork] > Prefixes
+- [ ] [fork] `#` shows only tags. On its own it lists the 5 most recently updated tags
+
+### Web app > Command palette (global search) [fork] > Result sections
+- [~] [fork] Tags: the top 5 matches, after 2 characters. Above 20,000 tags this section turns off with a pointer to the Tags page. Imora: the top 3 from the first character, filtered in the browser, no limit on tag count
+
+### Web app > Command palette (global search) [fork] > Previews (lg screens and up)
+- [ ] [fork] Tag: 6 tagged photos, or "No photos tagged yet"
+
+## Partners
+
+### Server API > Partners (0 of 5)
+
+- [ ] `GET /partners` getPartners
+- [ ] `POST /partners` createPartner
+- [ ] `DELETE /partners/{id}` removePartner
+- [ ] `POST /partners/{id}` createPartnerDeprecated, deprecated
+- [ ] `PUT /partners/{id}` updatePartner
+
+### Web app > User settings > Sharing (partners)
+- [ ] Partner cards with avatar, name and email. Imora: partners API is missing
+- [ ] "Shared with partner" block listing what the partner can access (assets, location)
+- [ ] Stop sharing with a partner (X button) after confirmation
+- [ ] "Shared from partner" block with a "Show in timeline" toggle
+- [ ] Add partner modal: multi-select users not already partners, or "shared with all users" when none remain
+- [ ] Upstream's cluster-group half of this page is removed [fork]. Imora: has no sharing settings at all
+
+### Web app > Timeline and timeline-style pages > Partner timeline
+- [ ] Partner's timeline with stacks, a "{user}'s photos" header and a back arrow to Sharing. Imora: partners API not implemented
+- [ ] Selection bar: share, add to album or space, download
+
+### Web app > Sharing > Partner timeline (/partners/[userId])
+- [ ] The partner timeline shows the partner's timeline photos, stacks included, under the title "{user}'s photos". Imora: needs partners
+- [ ] The back arrow returns to the sharing page. Imora: needs partners
+- [ ] [fork] A grouping bar changes the timeline grouping and keeps your scroll position. It is hidden while selecting or when the timeline is empty. Imora: needs partners
+- [ ] [fork] Clicking a time bucket zooms into a finer grouping at that date, except while selecting. Imora: needs partners
+- [ ] The selection toolbar has create link, add to album and download, and adds its bulk actions to the command palette. Imora: needs partners
+- [ ] Escape clears the selection. Imora: needs partners
+
+### Web app > Sharing > Partner settings (user settings, Sharing)
+- [ ] The partner list shows every partner in either direction, with avatar, name and email. Imora: no partners API or settings section
+- [ ] For partners you share with, a "Shared with {partner}" block lists what they can see: your photos and videos except archived and deleted ones, and your location data. Imora: needs partners
+- [ ] The "Stop sharing your photos with this user" button asks for confirmation, then removes the partner. It only appears for partners you share with. Imora: needs partners
+- [ ] For partners who share with you, a "Show in timeline" switch adds their photos to your timeline. Imora: needs partners
+- [ ] The "Add partner" button opens the partner selection modal. Imora: needs partners
+- [ ] The partner selection modal lists every user except you and the people you already share with. Imora: needs partners
+- [ ] You can select several users in the modal. Clicking a selected user deselects them. Imora: needs partners
+- [ ] The "Add" button appears once at least one user is selected, and it creates a partner share for each one. Imora: needs partners
+- [ ] When nobody is left to share with, the modal says "Looks like you shared your photos with all users...". Imora: needs partners
+- [ ] [fork] The upstream cluster group settings were removed from this page, so only partner sharing remains. Imora: no sharing settings section at all
+
+### Web app > Route map > User area
+- [ ] `/partners/<userId>`
+
+### Web app > Sharing > Sharing page (/sharing)
+- [ ] The Sharing page lists the partners who share their library with you, each with avatar, name and email. Imora: no /sharing page, needs partners
+- [ ] Clicking a partner card opens that partner's photo timeline. Imora: needs partners
+- [ ] The partners section and its divider only appear when at least one partner shares with you. Imora: needs partners
+
+### Web app > Fork concepts > Other fork concepts found by tree search > Face identity, suggestions and space face jobs
+- [ ] [fork] Partner sharing settings leave out upstream's cluster groups half; shared spaces and face identity take its place. Imora: no partner sharing settings or /partners routes
+
+## User groups [fork]
+
+### Server API > User Groups (0 of 6)
+
+- [ ] `GET /user-groups` getAllGroups
+- [ ] `POST /user-groups` createGroup
+- [ ] `DELETE /user-groups/{id}` removeGroup
+- [ ] `GET /user-groups/{id}` getGroup
+- [ ] `PATCH /user-groups/{id}` updateGroup
+- [ ] `PUT /user-groups/{id}/members` setMembers
+
+### Web app > User settings > User groups [fork]
+- [ ] List groups with color dot, name, member count and up to 5 member avatars plus an overflow count [fork]. Imora: user groups API is missing
+- [ ] Empty state: "Create groups to quickly select multiple people when sharing" [fork]
+- [ ] Create or edit a group: name, color picker, searchable member picker, removable member chips [fork]
+- [ ] Delete a group after confirmation [fork]
+
+### Web app > Fork concepts > User groups
+
+#### Managing groups (Account settings)
+- [ ] [fork] "User groups" section in user settings: "Create and manage groups of users for quick sharing". Imora: no /user-groups routes
+- [ ] [fork] Group list shows each group's color dot, name and member count
+- [ ] [fork] Up to 5 member avatars per group, then a "+N" overflow badge
+- [ ] [fork] Empty state: "Create groups to quickly select multiple people when sharing."
+- [ ] [fork] "Create group" button
+- [ ] [fork] Edit (pencil) button on each group
+- [ ] [fork] Delete button asks "Delete group ...? This won't affect any albums or spaces already shared with these users."
+
+#### Group modal
+- [ ] [fork] "Create group" or "Edit group" modal with a Name field (required, max 100 characters, focused on open)
+- [ ] [fork] Color picker with 10 colors: primary, pink, red, yellow, blue, green, purple, orange, gray, amber
+- [ ] [fork] Member picker listing every user except you, with avatar, name and email, and search by name or email
+- [ ] [fork] Click a user to add or remove them. Selected members show as removable chips
+- [ ] [fork] Saving updates the group's name, color and members
+
+#### Using groups when sharing
+- [ ] [fork] Sharing an album with users shows quick-select group chips with the number of members who can still be added
+- [ ] [fork] Clicking a group chip selects its members who are not already on the album. Clicking again removes them, except members also covered by another selected group. Active chips take the group's color
+- [ ] [fork] Groups whose members are all already on the album are hidden
+- [ ] [fork] The same group chips appear when adding members to a space, skipping people who are already members
+
+### Web app > Albums > Invite users modal
+- [ ] [fork] User group chips (colored, with a count of eligible members) select or deselect every member of the group. A user stays selected while another active group still covers them.
+- [ ] [fork] User groups used by the invite modal are created, edited (name, color, members) and deleted in user settings.

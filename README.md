@@ -117,6 +117,11 @@ a running instance.
   trash is on) with the retention notice, restore all, empty trash, and restoring or deleting a
   selection. Deleting elsewhere trashes with an undo, or deletes for good after a confirmation when the
   photo is already trashed or locked, the trash is off, or with shift+delete.
+- stacks: every `/stacks` route (search, create with gallery's merging of stacks whose primary joins,
+  get, set the primary, delete one or many, remove an asset) and the `on_asset_stack_update` event. On
+  Photos and Recently added a selection can be stacked (`s`) or un-stacked. The viewer adds upload to
+  stack, un-stack, keep this and delete others, set as primary and remove from stack, arrow up and down
+  through the stack, and previews a strip item on hover.
 
 - realtime: a websocket only socket.io 4 server at `/api/socket.io` like gallery's gateway (engine.io
   errors, cors, the client bundles, heartbeats, `error: unauthorized` for bad credentials), sending
@@ -149,7 +154,9 @@ a running instance.
 ## API compatibility
 
 `docs/comparison.md` lists every Gallery API operation and every user facing Gallery web feature, each marked as
-done, partial or missing in Imora.
+done, partial or missing in Imora. Features Imora will not implement (external libraries, database backups, shared spaces,
+workflows, Takeout and iCloud imports, licensing, folders, tags, partners and user groups) are kept apart under "Not
+planned" at its end.
 
 Imora answers exactly like Noodle Gallery 5.7.0 on the routes it implements: status codes,
 bodies, validation errors (zod issues), json syntax errors (v8 messages), cookies, ETags,
