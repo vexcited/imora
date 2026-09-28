@@ -349,7 +349,11 @@ pub async fn recognize_queue_all(state: AppState, data: Value) -> anyhow::Result
         if let Some(previous) = stored["modelName"].as_str()
             && previous != model
         {
-            anyhow::bail!("pet recognition model switches are not supported yet ({previous} to {model})");
+            tracing::warn!(
+                "Pet recognition model changed from {previous} to {model} outside the config-update hook — reprocessing"
+            );
+            model_switch(&state, &config, None).await?;
+            return Ok(JobStatus::Success);
         }
         if data.get("nightly").and_then(Value::as_bool) == Some(true) {
             let latest = db::rows(
@@ -539,4 +543,130 @@ pub async fn recognize(state: AppState, data: Value) -> anyhow::Result<JobStatus
     }
     queue_space_matches(&state, &asset).await?;
     Ok(JobStatus::Success)
+}
+
+/// `PetRecognitionModelSwitch`.
+const MODEL_SWITCH_LOCK: i64 = 860;
+
+async fn set_recognition_state(state: &AppState, value: &Value) -> anyhow::Result<()> {
+    db::execute(
+        state,
+        r#"insert into "system_metadata" ("key", "value") values ('pet-recognition-state', $1::jsonb) on conflict ("key") do update set "value" = $1::jsonb"#,
+        vec![value.to_string()],
+    )
+    .await?;
+    Ok(())
+}
+
+/// `purgePetRecognitionArtifacts`: embedded pet faces, the pet people they leave empty, the embeddings.
+async fn purge_recognition_artifacts(state: &AppState) -> anyhow::Result<()> {
+    let mut connection = state.db();
+    let mut tx = connection.transaction().await?;
+    let run = |text: String| {
+        let mut sql = Sql::default();
+        sql.push(&text);
+        sql
+    };
+    run(r#"delete from "asset_face" where "asset_face"."id" in (select "pet_search"."faceId" from "pet_search")"#
+        .into())
+    .try_execute(&mut tx)
+    .await
+    .map_err(|e| anyhow::anyhow!(e))?;
+    let orphaned = run(r#"select "person"."personGroupId"::text, "person"."identityId"::text from "person" where "person"."type" = 'pet' and not exists (select 1 as "one" from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId")"#.into())
+        .try_text_rows(&mut tx)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    if !orphaned.is_empty() {
+        let list = |column: usize| {
+            orphaned
+                .iter()
+                .filter_map(|row| row[column].clone())
+                .map(|id| format!("'{id}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let identities = list(1);
+        if !identities.is_empty() {
+            run(format!(r#"delete from "shared_space_person" where "identityId" in ({identities})"#))
+                .try_execute(&mut tx)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+        }
+        run(format!(r#"delete from "person" where "person"."personGroupId" in ({})"#, list(0)))
+            .try_execute(&mut tx)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
+    run(r#"truncate "pet_search""#.into()).try_execute(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `handleModelSwitch`: a new recognition model makes the old embeddings useless, so they go and
+/// detection runs again. on startup there is no old config, the stored state stands in for it.
+pub async fn model_switch(state: &AppState, new: &Value, old: Option<&Value>) -> anyhow::Result<()> {
+    db::with_lock(state, MODEL_SWITCH_LOCK, async {
+        let stored =
+            db::rows(state, r#"select "value" from "system_metadata" where "key" = 'pet-recognition-state'"#, vec![])
+                .await?
+                .first()
+                .map(|row| row["value"].clone());
+        let model_of = |config: &Value| {
+            config.pointer("/machineLearning/petRecognition/modelName").and_then(Value::as_str).map(str::to_owned)
+        };
+        let new_model = model_of(new).unwrap_or_default();
+        let recognition = recognition_enabled(new);
+        let detection = detection_enabled(new);
+        let detection_turned_on = detection && old.is_none_or(|old| !detection_enabled(old));
+
+        if let Some(stored) = &stored
+            && stored["modelName"].as_str() == Some(&new_model)
+        {
+            if detection_turned_on && stored["pendingReprocess"] == true {
+                let mut next = stored.clone();
+                next["pendingReprocess"] = false.into();
+                set_recognition_state(state, &next).await?;
+                state.jobs.queue(JobItem::new("PetDetectionQueueAll", json!({ "force": true }))).await?;
+            }
+            return Ok(());
+        }
+
+        let reference =
+            old.and_then(model_of).or_else(|| stored.as_ref().and_then(|s| s["modelName"].as_str().map(str::to_owned)));
+        let Some(reference) = reference.filter(|r| !r.is_empty()) else {
+            if recognition {
+                let mut next = match &stored {
+                    Some(Value::Object(object)) => Value::Object(object.clone()),
+                    _ => json!({}),
+                };
+                next["modelName"] = new_model.clone().into();
+                set_recognition_state(state, &next).await?;
+            }
+            return Ok(());
+        };
+        if reference == new_model {
+            return Ok(());
+        }
+
+        state.jobs.queue_handle("petRecognition").await?.drain(true).await?;
+        state.jobs.queue_handle("petDetection").await?.drain(true).await?;
+        purge_recognition_artifacts(state).await?;
+
+        let pending = recognition && !detection;
+        let mut next = json!({ "lastRun": crate::dto::iso(jiff::Timestamp::now()), "modelName": new_model });
+        if pending {
+            next["pendingReprocess"] = true.into();
+        }
+        set_recognition_state(state, &next).await?;
+
+        if recognition && detection {
+            state.jobs.queue(JobItem::new("PetDetectionQueueAll", json!({ "force": true }))).await?;
+        } else if recognition {
+            tracing::warn!(
+                "Pet recognition model changed to {new_model} but pet detection is disabled. Run a FORCE pet detection once detection is re-enabled — a non-force run skips assets already stamped with petsDetectedAt and would rebuild nothing."
+            );
+        }
+        Ok(())
+    })
+    .await
 }

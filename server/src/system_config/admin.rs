@@ -207,6 +207,7 @@ pub async fn update(state: &crate::state::AppState, config: AdminConfig) -> ApiR
     sql.text(db).await?;
     // read back from the row, whose jsonb keys come out in postgres' order.
     let new = load_value(db).await?;
+    crate::jobs::config_events::updated(state, &old, &new).await;
     crate::socket::events::config_updated(state, old, new.clone());
     Ok(new)
 }

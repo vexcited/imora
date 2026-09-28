@@ -114,3 +114,22 @@ async fn transaction(state: &AppState, statements: Vec<String>, params: Vec<Stri
     tx.commit().await?;
     Ok(())
 }
+
+/// `withLock`: `body` runs while this server holds the advisory lock `id`, one connection keeps it.
+pub async fn with_lock<T, F>(state: &AppState, id: i64, body: F) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    let mut connection = state.db();
+    let mut tx = connection.transaction().await?;
+    let mut lock = Sql::default();
+    // `pg_advisory_lock` returns void, which toasty cannot read.
+    lock.push(&format!("select true from pg_advisory_lock({id})"));
+    lock.try_execute(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
+    let result = body.await;
+    let mut unlock = Sql::default();
+    unlock.push(&format!("select pg_advisory_unlock({id})"));
+    unlock.try_execute(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
+    tx.commit().await?;
+    result
+}

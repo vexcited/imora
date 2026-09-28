@@ -70,7 +70,7 @@ const CLIP_DIMENSIONS: &[(&str, i64)] = &[
 ];
 
 /// `getCLIPModelInfo(model).dimSize`.
-fn clip_dimension(model: &str) -> anyhow::Result<i64> {
+pub(crate) fn clip_dimension(model: &str) -> anyhow::Result<i64> {
     let token = model.rsplit('/').next().unwrap_or_default().replace(':', "_");
     CLIP_DIMENSIONS
         .iter()
@@ -96,7 +96,7 @@ pub fn enabled(config: &Value) -> bool {
     flag(config, "/machineLearning/enabled") && flag(config, "/machineLearning/clip/enabled")
 }
 
-fn model(config: &Value) -> String {
+pub(crate) fn model(config: &Value) -> String {
     config.pointer("/machineLearning/clip/modelName").and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
@@ -131,8 +131,25 @@ pub fn vector_index_query(extension: &str, table: &str, index: &str, lists: Opti
     })
 }
 
+/// `getDimensionSize`: the size the embedding column is typed with.
+pub(crate) async fn dimension_size(state: &AppState, table: &str) -> anyhow::Result<i64> {
+    let rows = db::rows(
+        state,
+        r#"SELECT atttypmod as dimsize FROM pg_attribute f JOIN pg_class c ON c.oid = f.attrelid WHERE c.relkind = 'r'::char AND f.attnum > 0 AND c.relname = $1::text AND f.attname = $2::text"#,
+        vec![table.to_owned(), "embedding".to_owned()],
+    )
+    .await?;
+    match rows.first().and_then(|row| row["dimsize"].as_i64()).filter(|size| (1..=65536).contains(size)) {
+        Some(size) => Ok(size),
+        None => {
+            tracing::warn!("Could not retrieve dimension size of column 'embedding' in table '{table}', assuming 512");
+            Ok(512)
+        }
+    }
+}
+
 /// `setDimensionSize`: every embedding dropped and the column retyped, in two transactions.
-async fn set_dimension_size(state: &AppState, dimension: i64) -> anyhow::Result<()> {
+pub(crate) async fn set_dimension_size(state: &AppState, dimension: i64) -> anyhow::Result<()> {
     if !(1..=65536).contains(&dimension) {
         anyhow::bail!("Invalid CLIP dimension size: {dimension}");
     }
