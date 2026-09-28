@@ -123,6 +123,17 @@ a running instance.
   stack, un-stack, keep this and delete others, set as primary and remove from stack, arrow up and down
   through the stack, and previews a strip item on hover.
 
+- mobile sync: `/sync/stream` and `/sync/ack` with every stream of gallery's `SYNC_TYPES_ORDER` (users,
+  partners and their photos with backfills, assets, exif, stacks, albums with their users and photos,
+  people, faces, metadata, edits, ocr, memories), acks, resets and the 30 day full sync. The shared space
+  and library streams carry the deletions left behind and refuse once a space or library exists.
+
+- onboarding: `/users/me/onboarding`, `/system-metadata` and `/system-config/storage-template-options`.
+  The web app has the welcome page of a new server, admin registration, the forced password change,
+  sign in with `continue` links, and onboarding steps for the theme (light, dark or the system's, also in
+  preferences and on shift+t), and for admins the server privacy, storage template and backup steps. A
+  storage template section joins system settings.
+
 - map: `/map/markers`, `/map/reverse-geocode` and the fork's filtered `/gallery/map/markers` (gallery's flat
   search filters, person tokens included). The web app has a map page with clustered markers, the
   filter panel, a side timeline for a cluster or the visible area and the position in the url, a mini

@@ -15,18 +15,18 @@ Each one was checked against Imora's web and server code by reading it, so a few
 
 Some of Gallery's features will not come to Imora: external libraries, database backups, shared spaces, workflows,
 Google Takeout and iCloud imports, licensing and payments, folders, tags, partners and user groups. Their
-108 API operations and 491 web items are listed under "Not planned" at the end and left out of the counts,
-so the web lists below hold the remaining 1,737 features.
+108 API operations and 490 web items are listed under "Not planned" at the end and left out of the counts,
+so the web lists below hold the remaining 1,738 features.
 
 ## Summary
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 238 | | 25 |
-| Route map | 10 | 14 | 11 |
-| App shell | 47 | 44 | 75 |
-| Auth | 9 | 5 | 15 |
-| User settings | 13 | 23 | 24 |
+| Server API operations | 250 | | 13 |
+| Route map | 14 | 13 | 8 |
+| App shell | 50 | 43 | 73 |
+| Auth | 25 | 3 | 2 |
+| User settings | 14 | 23 | 23 |
 | Timeline and timeline pages | 64 | 62 | 97 |
 | Asset viewer | 41 | 71 | 103 |
 | Memories | 21 | 6 | 2 |
@@ -38,8 +38,8 @@ so the web lists below hold the remaining 1,737 features.
 | Command palette | 5 | 25 | 71 |
 | Utilities | 32 | 7 | 6 |
 | Fork concepts | 4 | 14 | 18 |
-| Administration | 176 | 200 | 106 |
-| **Web total** | **501** | **584** | **652** |
+| Administration | 186 | 198 | 98 |
+| **Web total** | **535** | **578** | **625** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -61,7 +61,7 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-238 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
+250 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
 status, body, key order, headers, cookies, validation messages and database writes. That is checked by 73 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
@@ -83,6 +83,9 @@ Gallery's OpenAPI schemas.
   ExifTool).
 - [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
 - [x] The admin face cleanup routes, including the scan job, answer like Gallery; Nest's `ParseUUIDPipe` errors included.
+- [~] `/sync/stream`: the shared space and library streams only carry the deletions keyed on the user, since
+  Imora cannot create either, and they refuse once a space or library exists. A deprecated type asked for after
+  lines went out ends the stream with an error, where Gallery leaves the response hanging.
 - [x] A config save runs Gallery's worker listeners before answering: classification categories removed or made
   stricter lose their tags, a new clip model drops or resizes the embeddings, a new pet recognition model purges
   and reprocesses, and turning suggestions or the version check on queues their jobs. The same listeners run at
@@ -430,26 +433,26 @@ Gallery's OpenAPI schemas.
 - [x] `POST /storage-migration/start` start
 - [x] `GET /storage-migration/status` getStatus
 
-#### Sync (0 of 4)
+#### Sync (4 of 4)
 
-- [ ] `DELETE /sync/ack` deleteSyncAck
-- [ ] `GET /sync/ack` getSyncAck
-- [ ] `POST /sync/ack` sendSyncAck
-- [ ] `POST /sync/stream` getSyncStream
+- [x] `DELETE /sync/ack` deleteSyncAck
+- [x] `GET /sync/ack` getSyncAck
+- [x] `POST /sync/ack` sendSyncAck
+- [x] `POST /sync/stream` getSyncStream
 
-#### System config (3 of 4)
+#### System config (4 of 4)
 
 - [x] `GET /system-config` getConfig, deprecated
 - [x] `PUT /system-config` updateConfig, deprecated
 - [x] `GET /system-config/defaults` getConfigDefaults, deprecated
-- [ ] `GET /system-config/storage-template-options` getStorageTemplateOptions
+- [x] `GET /system-config/storage-template-options` getStorageTemplateOptions
 
-#### System metadata (0 of 4)
+#### System metadata (4 of 4)
 
-- [ ] `GET /system-metadata/admin-onboarding` getAdminOnboarding
-- [ ] `POST /system-metadata/admin-onboarding` updateAdminOnboarding
-- [ ] `GET /system-metadata/reverse-geocoding-state` getReverseGeocodingState
-- [ ] `GET /system-metadata/version-check-state` getVersionCheckState
+- [x] `GET /system-metadata/admin-onboarding` getAdminOnboarding
+- [x] `POST /system-metadata/admin-onboarding` updateAdminOnboarding
+- [x] `GET /system-metadata/reverse-geocoding-state` getReverseGeocodingState
+- [x] `GET /system-metadata/version-check-state` getVersionCheckState
 
 #### Timeline (3 of 3)
 
@@ -463,15 +466,15 @@ Gallery's OpenAPI schemas.
 - [x] `POST /trash/restore` restoreTrash
 - [x] `POST /trash/restore/assets` restoreAssets
 
-#### Users (9 of 13)
+#### Users (12 of 13)
 
 - [x] `GET /users` searchUsers
 - [x] `GET /users/me` getMyUser
 - [x] `PUT /users/me` updateMyUser, deprecated
 - [x] `GET /users/me/calendar-heatmap` getMyCalendarHeatmap
-- [ ] `DELETE /users/me/onboarding` deleteUserOnboarding
-- [ ] `GET /users/me/onboarding` getUserOnboarding
-- [ ] `PUT /users/me/onboarding` setUserOnboarding
+- [x] `DELETE /users/me/onboarding` deleteUserOnboarding
+- [x] `GET /users/me/onboarding` getUserOnboarding
+- [x] `PUT /users/me/onboarding` setUserOnboarding
 - [x] `GET /users/me/preferences` getMyPreferences
 - [x] `PUT /users/me/preferences` updateMyPreferences, deprecated
 - [x] `DELETE /users/profile-image` deleteProfileImage
@@ -503,12 +506,12 @@ The sections follow the order of the Gallery inventory.
 Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset viewer over the page.
 
 ### Public and auth
-- [~] `/` welcome page on an uninitialized server; redirects to /photos when logged in, /auth/login when initialized, /maintenance in maintenance mode. Imora: `/` always goes to /photos, which sends signed out visitors to /auth/login; no welcome page, no initialized or maintenance checks
-- [~] `/auth/login` with `?continue=` and `?autoLaunch=0|1`. Imora: only `?autoLaunch=0` is read, no `?continue=`
-- [ ] `/auth/register` admin registration, only on an uninitialized server. Imora: `POST /auth/admin-sign-up` exists, no UI
-- [ ] `/auth/change-password` forced first-login password change
+- [~] `/` welcome page on an uninitialized server; redirects to /photos when logged in, /auth/login when initialized, /maintenance in maintenance mode. Imora: no maintenance mode
+- [x] `/auth/login` with `?continue=` and `?autoLaunch=0|1`
+- [x] `/auth/register` admin registration, only on an uninitialized server
+- [x] `/auth/change-password` forced first-login password change
 - [ ] `/auth/logout` with `?continue=`. Imora: signing out is an action in the account menu, there is no route
-- [ ] `/auth/onboarding` with `?step=`
+- [x] `/auth/onboarding` with `?step=`
 - [x] `/auth/pin-prompt` with `?continue=`
 - [ ] `/maintenance` maintenance mode and restore flow screen
 - [ ] `/link?target=home|unsubscribe|view_asset|activate_license` deep-link redirector
@@ -567,7 +570,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Global keyboard shortcuts
 - [ ] Ctrl+Shift+M copies a link to the current page on this instance. [fork] Upstream builds a my.immich.app link instead
-- [ ] Shift+T toggles light and dark theme. Imora: the theme always follows the system
+- [x] Shift+T toggles light and dark theme
 - [~] Ctrl+K on non-Apple platforms, or Cmd+K on Apple, opens the global search modal when the search feature flag is on [fork]. Imora: both combinations work on every platform, no feature flag check
 - [x] `/` or Shift+/ opens global search unless focus is in an editable field [fork]
 - [~] Ctrl+/ cycles the search mode smart, metadata, description, OCR while search is open [fork]. Imora: Tab and Shift+Tab cycle smart, file name, description and text modes
@@ -604,8 +607,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] The modal can be opened from the user settings header action, the command palette, the global search footer, the duplicates page, and Shift+?
 
 ### Welcome, error and link routes
-- [ ] The welcome page on an uninitialized server shows "Welcome to Noodle Gallery" with a "Getting Started" button that goes to admin registration
-- [~] The root route redirects to /photos when logged in, to /login when initialized, or to maintenance mode. Imora: always to /photos, then to login when signed out
+- [x] The welcome page on an uninitialized server shows "Welcome to Noodle Gallery" with a "Getting Started" button that goes to admin registration. Imora: "Welcome to Imora"
+- [~] The root route redirects to /photos when logged in, to /login when initialized, or to maintenance mode. Imora: no maintenance mode
 - [ ] The error page shows the message, HTTP code and stack trace. Imora: only a not found page
 - [ ] The error page has a copy-error button that copies message, code and stack to the clipboard
 - [ ] Error page links: Get Help (Discord), Read Changelog (open-noodle/gallery releases) [fork], Check Logs (docs)
@@ -729,7 +732,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] The map page has a mobile filter sheet below 640px. Imora: the same sheet at every width
 
 ### Theme and i18n
-- [~] Light, dark and system theme preference through @immich/ui themeManager. Imora: follows the system theme only, no preference
+- [x] Light, dark and system theme preference through @immich/ui themeManager. Imora: kept in the browser, like gallery
 - [ ] Command palette commands: toggle theme, set system theme, toggle screencast mode (key and mouse indicators), copy page link
 - [ ] The language list is built from every i18n JSON file with native names, sorted by code, plus "Development (keys only)". Imora: English only
 - [ ] The fork hand-maintains 9 locales: de, es, fr, it, nl, pl, ru, zh_Hans, zh_Hant [fork]
@@ -762,16 +765,16 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Inline error alert on bad credentials
 - [x] OAuth button with configurable text; secondary style when password login is also on
 - [x] OAuth callback handling with an error alert on failure
-- [~] OAuth auto-launch when enabled server-side, overridable with `?autoLaunch=0` or `1`. Imora: `?autoLaunch=0` turns it off, `1` cannot force it on
+- [x] OAuth auto-launch when enabled server-side, overridable with `?autoLaunch=0` or `1`
 - [x] "Login has been disabled" warning when both methods are off
-- [~] After login: onboarding if needed, forced password change for a first login, else the `continue` URL. Imora: always goes to /photos
-- [ ] Already signed-in users are redirected; an uninitialized server redirects to register
-- [~] Unauthenticated access to protected pages redirects to login with a `continue` param. Imora: redirects to login without `continue`
+- [x] After login: onboarding if needed, forced password change for a first login, else the `continue` URL
+- [x] Already signed-in users are redirected; an uninitialized server redirects to register
+- [x] Unauthenticated access to protected pages redirects to login with a `continue` param
 
 ### Register, password change, logout
-- [ ] Admin registration: admin email, password, confirm password and name, with a mismatch error. Imora: API exists, no UI
-- [ ] Registration is only available while the server is uninitialized. Imora: API exists, no UI
-- [ ] Forced password change page greets the user and asks for a new password plus confirmation, then logs out. Imora: `shouldChangePassword` is ignored by the web app
+- [x] Admin registration: admin email, password, confirm password and name, with a mismatch error
+- [x] Registration is only available while the server is uninitialized
+- [x] Forced password change page greets the user and asks for a new password plus confirmation, then logs out
 - [~] Logout page shows a spinner, logs out, and follows the server redirect URI, which covers OAuth logout. Imora: the account menu signs out and follows the redirect URI (OAuth logout included), no logout page or spinner
 
 ### PIN prompt
@@ -781,17 +784,18 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Cancel button returns to /photos
 
 ### Onboarding
-- [ ] Multi-step flow with a progress bar, previous and next buttons named after the adjacent steps, and Done at the end. Imora: onboarding API is missing
-- [ ] Steps are addressable via `?step=`
-- [ ] Server-role steps run only for an admin on a server that is not yet onboarded
-- [ ] Hello step: a welcome with the user's name and a server or user description
-- [ ] Theme step: large Light and Dark choice buttons
-- [ ] Language step: language combobox
-- [ ] Server privacy step (admin): toggles for map and for the new version check
-- [ ] User privacy step: Google Cast toggle, saved on leave
-- [ ] Storage template step (admin): minified storage template editor, saved on close
-- [ ] Mobile app step: "App stores" and "Obtainium configurator" buttons
-- [ ] Finishing marks the admin and user as onboarded, then goes to /photos
+- [x] Multi-step flow with a progress bar, previous and next buttons named after the adjacent steps, and Done at the end
+- [x] Steps are addressable via `?step=`
+- [x] Server-role steps run only for an admin on a server that is not yet onboarded
+- [x] Hello step: a welcome with the user's name and a server or user description
+- [x] Theme step: large Light and Dark choice buttons
+- [ ] Language step: language combobox. Imora: left out, it is English only
+- [x] Server privacy step (admin): toggles for map and for the new version check
+- [ ] User privacy step: Google Cast toggle, saved on leave. Imora: left out, it has no Google Cast
+- [x] Storage template step (admin): minified storage template editor, saved on close
+- [~] Mobile app step: "App stores" and "Obtainium configurator" buttons. Imora: app stores only, no Obtainium configurator
+- [x] Finishing marks the admin and user as onboarded, then goes to /photos
+- [x] Backup step (admin): 3-2-1 backup explanation with links
 
 ### Imora only
 - [x] A failed OAuth callback clears the used code from the address bar and turns auto launch off for the retry
@@ -803,7 +807,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Sections can be deep-linked open via `?isOpen=` (for example oauth, notifications, sharing, purchase). Imora: deep links are paths such as `/user-settings/security`
 
 ### App settings
-- [ ] "Theme selection" toggle: follow the system theme or pin the current one
+- [x] "Theme selection" toggle: follow the system theme or pin the current one. Imora: a select in Preferences
 - [ ] Language combobox, which reloads data
 - [ ] "Use browser locale" toggle
 - [ ] Custom locale combobox with a live date and time preview, shown when the browser locale is off
@@ -2479,17 +2483,17 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [~] Toggle: Allow cross-owner people merges [fork]. Imora: API only, no UI
 
 #### Settings: Storage Template
-- [ ] Docs links for the storage template and its implications
-- [~] Toggle: Enable storage template engine. Imora: API only, no UI
-- [~] Toggle: Hash verification enabled. Imora: API only, no UI
-- [ ] Date and time variables panel with sample output per year, month, week, day, hour, minute and second token. Imora: no /system-config/storage-template-options route
-- [ ] Other variables panel: filename, ext, filetype, filetypefull, make, model, lensModel, album, album-startDate-x, album-endDate-x, assetId, assetIdShort
-- [ ] Live preview of the rendered path, with the approximate path length against a limit of 260 and the user's storage label
-- [ ] Preset select, where each option shows its rendered example
-- [~] Template text field, required. Imora: API only, the server checks the template like gallery, no UI
-- [ ] Extension field, read-only ".jpg"
-- [ ] Notes about lowercase extensions and a link to the migration job in Job Queues
-- [ ] Minified variant that auto-saves on close, used outside the admin page (e.g. onboarding)
+- [~] Docs links for the storage template and its implications. Imora: a link in onboarding only
+- [x] Toggle: Enable storage template engine
+- [x] Toggle: Hash verification enabled
+- [x] Date and time variables panel with sample output per year, month, week, day, hour, minute and second token
+- [x] Other variables panel: filename, ext, filetype, filetypefull, make, model, lensModel, album, album-startDate-x, album-endDate-x, assetId, assetIdShort
+- [x] Live preview of the rendered path, with the approximate path length against a limit of 260 and the user's storage label
+- [x] Preset select, where each option shows its rendered example
+- [x] Template text field, required
+- [x] Extension field, read-only ".jpg"
+- [x] Notes about lowercase extensions and a link to the migration job in Job Queues
+- [x] Minified variant that auto-saves on close, used outside the admin page (e.g. onboarding)
 
 #### Settings: Storage usage [fork]
 - [~] Toggle: Include cached files (thumbnails, transcodes) in storage usage and quota [fork]. Imora: API only, no UI
@@ -2802,9 +2806,6 @@ lists above and are left out of the summary counts. Each group names where its i
 
 ### Web app > App shell > Welcome, error and link routes
 - [ ] The welcome page has a "Restore From Backup" button that switches the server into maintenance restore mode
-
-### Web app > Auth > Onboarding
-- [ ] Backup step (admin): 3-2-1 backup explanation with links
 
 ### Web app > Administration > General administration > Maintenance page (/admin/maintenance)
 - [ ] Backup management: "Restore database backup" accordion. Imora: no /admin/database-backups routes, backups are jobs
