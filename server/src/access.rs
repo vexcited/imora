@@ -29,6 +29,14 @@ pub enum Permission {
     ActivityCreate,
     ActivityDelete,
     StackRead,
+    AssetCopy,
+    AssetEditCreate,
+    AssetEditDelete,
+    AssetFileRead,
+    AssetFileDelete,
+    AssetFileDownload,
+    DuplicateDelete,
+    TagAsset,
     StackUpdate,
     StackDelete,
     TimelineRead,
@@ -68,6 +76,14 @@ impl Permission {
             Self::ActivityCreate => "activity.create",
             Self::ActivityDelete => "activity.delete",
             Self::StackRead => "stack.read",
+            Self::AssetCopy => "asset.copy",
+            Self::AssetEditCreate => "asset.edit.create",
+            Self::AssetEditDelete => "asset.edit.delete",
+            Self::AssetFileRead => "assetFile.read",
+            Self::AssetFileDelete => "assetFile.delete",
+            Self::AssetFileDownload => "assetFile.download",
+            Self::DuplicateDelete => "duplicate.delete",
+            Self::TagAsset => "tag.asset",
             Self::StackUpdate => "stack.update",
             Self::StackDelete => "stack.delete",
             Self::TimelineRead => "timeline.read",
@@ -148,6 +164,36 @@ pub async fn check(
             person_owner(db, user, ids).await?
         }
         Permission::PersonCreate | Permission::FaceDelete => face_owner(db, user, ids).await?,
+        Permission::AssetFileRead | Permission::AssetFileDelete | Permission::AssetFileDownload => {
+            let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
+            let mut sql = Sql::default();
+            let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+            let locked = if elevated { "" } else { r#" and "asset"."visibility" != 'locked'"# };
+            sql.push(&format!(
+                r#"select "asset_file"."id" from "asset_file" inner join "asset" on "asset"."id" = "asset_file"."assetId" where "asset"."ownerId" = {user}::uuid and "asset_file"."id" = any({ids}){locked}"#
+            ));
+            sql.uuids_column(db).await?.into_iter().collect()
+        }
+        Permission::AssetCopy | Permission::AssetEditCreate | Permission::AssetEditDelete => {
+            let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
+            asset_owner(db, user, ids, elevated).await?
+        }
+        Permission::DuplicateDelete => {
+            let mut sql = Sql::default();
+            let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+            sql.push(&format!(
+                r#"select "asset"."duplicateId" from "asset" where "asset"."duplicateId" = any({ids}) and "asset"."ownerId" = {user}::uuid and "asset"."deletedAt" is null"#
+            ));
+            sql.uuids_column(db).await?.into_iter().collect()
+        }
+        Permission::TagAsset => {
+            let mut sql = Sql::default();
+            let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+            sql.push(&format!(
+                r#"select "tag"."id" from "tag" where "tag"."id" = any({ids}) and "tag"."userId" = {user}::uuid"#
+            ));
+            sql.uuids_column(db).await?.into_iter().collect()
+        }
         Permission::StackRead | Permission::StackUpdate | Permission::StackDelete => {
             let mut sql = Sql::default();
             let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));

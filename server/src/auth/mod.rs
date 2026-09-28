@@ -162,6 +162,19 @@ pub mod perm {
       AssetUpdate => Some("asset.update");
       AssetDelete => Some("asset.delete");
       StackRead => Some("stack.read");
+      MapRead => Some("map.read");
+      DuplicateRead => Some("duplicate.read");
+      AssetCopy => Some("asset.copy");
+      AssetEditGet => Some("asset.edit.get");
+      AssetEditCreate => Some("asset.edit.create");
+      AssetEditDelete => Some("asset.edit.delete");
+      // `runAssetJobs` asks for `job.create` from any user, unlike the admin queue routes.
+      AssetJobCreate => Some("job.create");
+      AssetFileRead => Some("assetFile.read");
+      AssetFileDelete => Some("assetFile.delete");
+      AssetFileDownload => Some("assetFile.download");
+      DuplicateDelete => Some("duplicate.delete");
+      MapSearch => Some("map.search");
       StackCreate => Some("stack.create");
       StackUpdate => Some("stack.update");
       StackDelete => Some("stack.delete");

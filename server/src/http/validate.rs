@@ -11,6 +11,11 @@ use crate::error::ApiError;
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
+/// `z.uuid()`, any version and the nil and max uuids.
+const UUID_ANY_PATTERN: &str = "/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/";
+static UUID_ANY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$").unwrap()
+});
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[\p{L}\p{M}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])?)*$").unwrap()
 });
@@ -134,7 +139,17 @@ impl<'a> Validator<'a> {
         self.map.get(key)
     }
 
-    fn path(&self, key: &str) -> Value {
+    /// the value at `key`, for validators written by hand.
+    pub fn raw_field(&self, key: &str) -> Option<Value> {
+        self.field(key).cloned()
+    }
+
+    /// an issue built by hand, kept in order with the others.
+    pub fn push_issue(&mut self, issue: Value) {
+        self.issues.push(issue);
+    }
+
+    pub fn path(&self, key: &str) -> Value {
         self.path_to(&[key.into()])
     }
 
@@ -469,6 +484,24 @@ impl Validator<'_> {
         Some(value)
     }
 
+    /// `z.coerce.number().int().min(min)`, for a value that is always present like a path parameter.
+    pub fn coerced_int(&mut self, key: &str, min: i64) -> Option<i64> {
+        let before = self.issues.len();
+        let value = self.optional_coerced_int(key, min, i64::MAX);
+        (self.issues.len() == before).then_some(value).flatten()
+    }
+
+    /// `z.string().regex(pattern, { error: message })`, the pattern printed like a javascript regex.
+    pub fn regex_string(&mut self, key: &str, pattern: &str, message: &str) -> Option<String> {
+        let value = self.string_value(key, false)?;
+        let regex = Regex::new(pattern).expect("valid pattern");
+        if regex.is_match(&value) {
+            return Some(value);
+        }
+        self.issues.push(invalid_format("regex", &format!("/{pattern}/"), self.path(key), message.to_string()));
+        None
+    }
+
     /// `z.coerce.number().int().min(min).max(max).optional()`.
     pub fn optional_coerced_int(&mut self, key: &str, min: i64, max: i64) -> Option<i64> {
         let value = self.field(key)?;
@@ -539,6 +572,50 @@ impl Validator<'_> {
             }));
         }
         Some(number as i64)
+    }
+
+    /// `z.coerce.number().min(min).max(max)`, `.optional()` when `optional`. a missing required value
+    /// is `Number(undefined)`, so NaN like any text that is not a number.
+    pub fn coerced_number(&mut self, key: &str, min: f64, max: f64, optional: bool) -> Option<f64> {
+        let value = self.field(key);
+        if value.is_none() && optional {
+            return None;
+        }
+        let text = match value {
+            None => "undefined".to_string(),
+            // `Number(array)` goes through `String(array)`, which joins the items with commas.
+            Some(Value::Array(items)) => {
+                items.iter().map(|i| i.as_str().unwrap_or_default()).collect::<Vec<_>>().join(",")
+            }
+            Some(other) => other.as_str().unwrap_or_default().to_string(),
+        };
+        let number = js_number(&text);
+        let path = self.path(key);
+        if number.is_nan() || number.is_infinite() {
+            let received = if number.is_nan() { "NaN" } else { "Infinity" };
+            self.issues.push(json!({
+                "expected": "number",
+                "code": "invalid_type",
+                "received": received,
+                "path": path,
+                "message": format!("Invalid input: expected number, received {}", if number.is_nan() { "NaN" } else { "number" }),
+            }));
+            return None;
+        }
+        let js = |n: f64| if n.fract() == 0.0 { json!(n as i64) } else { json!(n) };
+        if number < min {
+            self.issues.push(too_small("number", js(min), path));
+        } else if number > max {
+            self.issues.push(json!({
+                "origin": "number",
+                "code": "too_big",
+                "maximum": js(max),
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected number to be <={}", js(max)),
+            }));
+        }
+        Some(number)
     }
 
     /// the timeline `bbox` query parameter, `west,south,east,north`.
@@ -702,6 +779,93 @@ impl Validator<'_> {
     /// whether any issue was reported, a `pipe` only continues once everything passed.
     pub fn has_issues(&self) -> bool {
         !self.issues.is_empty()
+    }
+
+    /// `z.number().gt(gt).max(max).optional()`.
+    pub fn optional_number_gt(&mut self, key: &str, gt: f64, max: f64) -> Option<f64> {
+        let value = self.field(key)?;
+        let path = self.path(key);
+        let Some(number) = value.as_f64() else {
+            self.issues.push(invalid_type("number", path, Some(value)));
+            return None;
+        };
+        let js = |n: f64| if n.fract() == 0.0 { json!(n as i64) } else { json!(n) };
+        if number <= gt {
+            self.issues.push(json!({
+                "origin": "number",
+                "code": "too_small",
+                "minimum": js(gt),
+                "inclusive": false,
+                "path": path,
+                "message": format!("Too small: expected number to be >{}", js(gt)),
+            }));
+        } else if number > max {
+            self.issues.push(json!({
+                "origin": "number",
+                "code": "too_big",
+                "maximum": js(max),
+                "inclusive": true,
+                "path": path,
+                "message": format!("Too big: expected number to be <={}", js(max)),
+            }));
+        }
+        Some(number)
+    }
+
+    /// `z.int().min(min).max(max)`, required.
+    pub fn int_range(&mut self, key: &str, min: i64, max: i64) -> Option<i64> {
+        match self.field(key) {
+            Some(value) => self.int_value(key, value, Some(min), Some(max)),
+            None => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("number", path, None));
+                None
+            }
+        }
+    }
+
+    /// `z.array(z.uuid())` of any version with `.min(min).max(max)`, optional when `optional`.
+    pub fn any_uuid_list(&mut self, key: &str, optional: bool, min: usize, max: usize) -> Option<Vec<Uuid>> {
+        let items = match self.field(key) {
+            None if optional => return None,
+            Some(Value::Array(items)) => items,
+            other => {
+                let path = self.path(key);
+                self.issues.push(invalid_type("array", path, other));
+                return None;
+            }
+        };
+        let mut ids = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let path = self.path_to(&[key.into(), index.into()]);
+            match item {
+                Value::String(value) if UUID_ANY.is_match(value) => ids.extend(value.parse::<Uuid>().ok()),
+                Value::String(_) => {
+                    self.issues.push(invalid_format("uuid", UUID_ANY_PATTERN, path, "Invalid UUID".into()))
+                }
+                other => self.issues.push(invalid_type("string", path, Some(other))),
+            }
+        }
+        self.refine_min_items(key, min);
+        self.refine_max_items(key, max);
+        Some(ids)
+    }
+
+    /// `.strict()`: keys the schema does not know are unrecognized, after the other checks.
+    pub fn refine_strict(&mut self, known: &[&str]) {
+        let keys: Vec<String> = self.map.keys().filter(|key| !known.contains(&key.as_str())).cloned().collect();
+        if keys.is_empty() {
+            return;
+        }
+        let quoted: Vec<String> = keys.iter().map(|key| Value::String(key.clone()).to_string()).collect();
+        let plural = if keys.len() > 1 { "s" } else { "" };
+        let path = Value::Array(self.prefix.clone());
+        self.issues.push(json!({
+            "code": "unrecognized_keys",
+            "keys": keys,
+            "path": path,
+            "message": format!("Unrecognized key{plural}: {}", quoted.join(", ")),
+        }));
     }
 
     /// `z.number().min(min).max(max).optional()`.
