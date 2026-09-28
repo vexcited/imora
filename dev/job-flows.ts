@@ -1149,6 +1149,67 @@ const jobFlows: JobFlow[] = [
     Object.assign(ffmpeg, { accel: "qsv", accelDecode: false, realtime: { enabled: true, videoCodecs: ["h264", "hevc"], resolutions: [480, 720, 1080] } }),
   ),
   {
+    // gallery's config listeners: one admin save removes and tightens classification categories,
+    // switches the pet recognition and clip models, and turns suggestions and the version check on.
+    name: "config-update",
+    queues: ["search"],
+    prepare: async () => {
+      await ensureEmbeddings();
+      const [owner] = await sql`select "ownerId" from asset where id in ${sql(sampleIds)} limit 1`;
+      const category = (name: string, similarity: number, action = "tag") => ({ name, prompts: [name.toLowerCase()], similarity, action, enabled: true, faceExclusion: "off" });
+      await withConfig((config) => {
+        config.classification = { enabled: true, categories: [category("Cats", 0.3, "tag_and_archive"), category("Docs", 0.3), category("Keep", 0.3)] };
+        config.newVersionCheck = { enabled: false, channel: "stable" };
+        Object.assign(config.machineLearning, { enabled: true });
+        Object.assign(config.machineLearning.clip, { enabled: true, modelName: "ViT-B-32__openai" });
+        Object.assign(config.machineLearning.petDetection, { enabled: true });
+        Object.assign(config.machineLearning.petRecognition, { enabled: true, modelName: "pet-recognition-base" });
+        Object.assign(config.machineLearning.facialRecognition, { enabled: true, suggestions: { enabled: false, maxDistance: 0.7 } });
+      });
+      await sql`insert into system_metadata (key, value) values ('classification-config-state', ${await sql`select value->'classification' as c from system_metadata where key = 'system-config'`.then((r: any) => r[0].c)})
+        on conflict (key) do update set value = excluded.value`;
+      await sql`insert into system_metadata (key, value) values ('pet-recognition-state', ${{ lastRun: "2026-01-01T00:00:00.000Z", modelName: "pet-recognition-base" }})
+        on conflict (key) do update set value = excluded.value`;
+      // embeddings of the old clip model, which the switch has to drop.
+      await sql`insert into smart_search ("assetId", embedding) select "assetId", embedding from parity_extra.embeddings on conflict ("assetId") do update set embedding = excluded.embedding`;
+      await sql`delete from tag where value like 'Auto/%'`;
+      const tags = await sql`insert into tag ("userId", value) values (${owner.ownerId}, 'Auto/Cats'), (${owner.ownerId}, 'Auto/Docs'), (${owner.ownerId}, 'Auto/Keep') returning id, value`;
+      const byValue = Object.fromEntries(tags.map((t: any) => [t.value, t.id]));
+      const assets = sampleIds.slice(0, 9);
+      for (const [i, id] of assets.entries()) {
+        const value = ["Auto/Cats", "Auto/Docs", "Auto/Keep"][i % 3];
+        await sql`insert into tag_asset ("assetId", "tagId") values (${id}, ${byValue[value]})`;
+        if (i < 6) await sql`update asset set visibility = 'archive' where id = ${id}`;
+      }
+    },
+    drive: async (who) => {
+      const [{ value: stored }] = await sql`select value from system_metadata where key = 'system-config'`;
+      const current = await (await fetch(`${urls[who]}/api/admin/config`, { headers: { "x-api-key": adminKey } })).json();
+      const next = structuredClone(current);
+      next.classification.categories = [{ ...next.classification.categories[1], similarity: 0.5 }, next.classification.categories[2]];
+      next.newVersionCheck.enabled = true;
+      next.machineLearning.clip.modelName = "ViT-B-16__openai";
+      next.machineLearning.petRecognition.modelName = "pet-recognition-small";
+      next.machineLearning.facialRecognition.suggestions = { enabled: true, maxDistance: 0.7 };
+      const response = await fetch(`${urls[who]}/api/admin/config`, { method: "PUT", headers: { "x-api-key": adminKey, "content-type": "application/json" }, body: JSON.stringify(next) });
+      configCase = { status: response.status, stored: !!stored };
+    },
+    jobs: () => [],
+    capture: async () => ({
+      rows: {
+        response: [configCase],
+        tags: stable(await sql`select t.value, ta."assetId" from tag_asset ta join tag t on t.id = ta."tagId" where t.value like 'Auto/%' order by t.value, ta."assetId"`),
+        visibility: stable(await sql`select id, visibility from asset where id in ${sql(sampleIds.slice(0, 9))} order by id`),
+        metadata: await sql`select key, case when key = 'pet-recognition-state' then value - 'lastRun' else value end as value from system_metadata
+          where key in ('classification-config-state', 'pet-recognition-state') order by key`,
+        embeddings: await sql`select count(*)::int as n from smart_search`,
+        pets: await sql`select (select count(*)::int from pet_search) as embeddings, (select count(*)::int from person where type = 'pet') as people`,
+      },
+      files: [],
+    }),
+    cleanup: restoreConfig,
+  },
+  {
     // gallery's editor job: crop, rotate and mirror give edited thumbnails, a trim gives an edited video.
     name: "edits",
     queues: ["editor"],
@@ -1340,6 +1401,8 @@ let editCase: { images: string[]; video?: string } = { images: [] };
 const sink = "http://127.0.0.1:9999/smtp/messages";
 // what the trash flow set up, read back by its capture.
 let trashCase: any = {};
+// what the config update flow got back.
+let configCase: any = {};
 
 async function runJob(flow: JobFlow, who: Who): Promise<Capture> {
   await restore(flow.from ?? "media");

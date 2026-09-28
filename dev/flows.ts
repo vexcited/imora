@@ -2551,6 +2551,78 @@ flow("system config", async ({ login, client, config, db }) => {
   await db("config back to defaults where equal", configRow());
 });
 
+// gallery's newer config routes: the admin view, the views narrowed for users and visitors, and the
+// two admin actions next to them.
+flow("config views", async ({ login, client, config, db, run }) => {
+  await config((c) => c);
+  const admin = await login(users.admin);
+  const other = admin.swap();
+  const visitor = client();
+  const { data: current } = await admin.get("/admin/config");
+  await other.get("/admin/config/defaults");
+  await visitor.get("/public/config");
+  await visitor.swap().get("/public/config/defaults");
+  await visitor.get("/config");
+  await visitor.apiKey("nope").get("/public/config");
+  const user = await login(users.user, "password", "other");
+  await user.get("/config");
+  await user.swap().get("/config/defaults");
+  await user.get("/admin/config");
+  await user.put("/admin/config", current);
+  await user.post("/admin/auth/unlink-all");
+  await user.post("/classification/scan");
+
+  const key = async (permissions: string[]) => client().apiKey((await admin.post("/api-keys", { name: "config", permissions })).data.secret);
+  const systemReader = await key(["systemConfig.read"]);
+  await systemReader.get("/admin/config");
+  const adminReader = await key(["adminConfig.read"]);
+  await adminReader.get("/admin/config");
+  await adminReader.swap().put("/admin/config", current);
+  await adminReader.get("/config");
+  const userReader = await key(["userConfig.read"]);
+  await userReader.get("/config");
+  await userReader.swap().get("/config/defaults");
+  const unlinker = await key(["adminAuth.unlinkAll"]);
+  await unlinker.swap().post("/classification/scan");
+
+  const edit = (patch: (c: any) => void) => {
+    const next = structuredClone(current);
+    patch(next);
+    return next;
+  };
+  for (const body of [undefined, {}, "x", edit((c) => (c.ffmpeg.crf = 99)), edit((c) => (c.server.publicUsers = "maybe"))]) {
+    await admin.put("/admin/config", body);
+  }
+  await db("config unchanged by failures", configRow());
+  await other.put("/admin/config", edit((c) => {
+    Object.assign(c.oauth, { enabled: true, buttonText: "Sign in with SSO", autoLaunch: true, issuerUrl: "http://127.0.0.1:1/" });
+    Object.assign(c.server, { loginPageMessage: "Hello", publicUsers: false });
+    Object.assign(c.trash, { enabled: false, days: 12 });
+    c.theme.customCss = "body { color: red; }";
+    c.map.enabled = false;
+    c.passwordLogin.enabled = true;
+    c.ffmpeg.realtime = { enabled: true, videoCodecs: ["hevc"], resolutions: [1080] };
+    c.nightlyTasks.generateMemories = false;
+  }));
+  await db("config after edits", configRow());
+  await admin.get("/config");
+  await other.get("/public/config");
+  await visitor.get("/public/config");
+  await user.get("/config");
+  await admin.put("/admin/config", current);
+
+  await sql`update "user" set "oauthId" = 'linked-' || email`;
+  await unlinker.post("/admin/auth/unlink-all");
+  await db("oauth ids after unlink all", userRows());
+  await sql`update "user" set "oauthId" = 'linked-' || email`;
+  await other.post("/admin/auth/unlink-all");
+  await db("oauth ids unlinked again", userRows());
+  await admin.post("/classification/scan");
+  await other.post("/classification/scan");
+  run.record("jobs self", await queuedJobs(run.self));
+  run.record("jobs other", await queuedJobs(run.other));
+});
+
 flow("account and preferences", async ({ login, ids, db }) => {
   const admin = await login(users.admin);
   const other = admin.swap();
