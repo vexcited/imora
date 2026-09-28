@@ -12,6 +12,18 @@
     <link rel="preload" href="/fonts/sf-pro-text_semibold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/sf-pro-display_semibold.woff2" as="font" type="font/woff2" crossorigin />
     <title>Imora</title>
+    <script>
+      // the chosen theme before the first paint, `src/theme.ts` keeps it in sync afterwards.
+      (() => {
+        let theme = "system";
+        try {
+          theme = localStorage.getItem("imora.theme") || "system";
+        } catch {}
+        const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      })();
+    </script>
     <!-- metadata:tags -->
   </head>
   <body class="page">

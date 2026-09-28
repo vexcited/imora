@@ -1,10 +1,11 @@
 // gallery's `GeolocationPointPickerModal`: search a place, type coordinates or click the map.
 
-import { createEffect, createSignal, For, lazy, Loading, Show, untrack } from "solid-js";
+import { createEffect, createSignal, lazy, untrack, For, Loading, Show } from "solid-js";
 
 import Dialog from "../components/Dialog";
 import { search, type Place } from "../search/api";
 import { readMapSettings } from "./api";
+import { isDark } from "../theme";
 
 const MapView = lazy(() => import("./MapView"));
 
@@ -42,7 +43,7 @@ export default function LocationPicker(props: {
     setPoint(next);
     setView(next);
   };
-  const dark = readMapSettings().allowDarkMode && matchMedia("(prefers-color-scheme: dark)").matches;
+  const dark = untrack(() => readMapSettings().allowDarkMode && isDark());
 
   // `handleSearchPlaces`: a `lat, lng` pair is used as typed, anything else searches places.
   let timer: number | undefined;

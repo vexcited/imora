@@ -31,6 +31,7 @@ import {
   PROFILE_EXTENSIONS,
 } from "../settings/api";
 import { pickFiles } from "../upload/uploads";
+import { setThemePreference, type ThemePreference, themePreference } from "../theme";
 
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
 
@@ -699,6 +700,20 @@ function PreferencesSection() {
 
   return (
     <>
+      <Card title="Theme" description="Kept in this browser, shift+t switches between light and dark anywhere.">
+        <Field label="Color theme">
+          <select
+            class="field max-w-60"
+            value={themePreference()}
+            onChange={(e) => setThemePreference(e.currentTarget.value as ThemePreference)}
+          >
+            <option value="system">Same as the system</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </Field>
+      </Card>
+
       <Card title="Sidebar" description="Pages to show in the sidebar, the others stay reachable from Explore.">
         <Toggle
           label="Memories"

@@ -17,8 +17,7 @@ import { resolveNames } from "../search/names";
 import { chips, readTerms } from "../search/terms";
 import Timeline from "../timeline/Timeline";
 import Viewer from "../viewer/Viewer";
-
-const prefersDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+import { isDark } from "../theme";
 
 export default function MapPage() {
   const navigate = useNavigate();
@@ -33,7 +32,7 @@ export default function MapPage() {
   const [filtering, setFiltering] = createSignal(false);
   const [area, setArea] = createSignal<Bounds>();
   const [settings, setSettings] = createSignal(readMapSettings());
-  const dark = () => settings().allowDarkMode && prefersDark();
+  const dark = () => settings().allowDarkMode && isDark();
 
   // the map is off on this server, gallery sends the page back to photos.
   createEffect(features, (flags) => {

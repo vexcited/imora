@@ -23,6 +23,7 @@ import Avatar from "../components/Avatar";
 import type { Asset } from "./api";
 import { personThumbnailUrl } from "./api";
 import { ageAt, formatBytes, formatDay, formatExposure, formatOffset, OFFSETS, formatTime, takenAt } from "./format";
+import { isDark } from "../theme";
 
 // maplibre is large, it loads with the first details panel that shows a place.
 const MapView = lazy(() => import("../map/MapView"));
@@ -349,7 +350,7 @@ export default function DetailPanel(props: {
                   zoom={12.5}
                   simplified
                   pin
-                  dark={readMapSettings().allowDarkMode && matchMedia("(prefers-color-scheme: dark)").matches}
+                  dark={readMapSettings().allowDarkMode && isDark()}
                   onOpenInMap={() => {
                     const { lat, lon } = coordinates()!;
                     navigate(`/map#12.5/${lat}/${lon}`);

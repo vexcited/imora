@@ -4,7 +4,7 @@ import { defineConfig, transformerVariantGroup } from "unocss";
 const system = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', Roboto, system-ui, sans-serif";
 
 export default defineConfig({
-  presets: [presetWind4({ dark: "media", preflights: { reset: true } })],
+  presets: [presetWind4({ dark: "class", preflights: { reset: true } })],
   transformers: [transformerVariantGroup()],
   theme: {
     font: {
