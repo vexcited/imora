@@ -123,6 +123,31 @@ a running instance.
   stack, un-stack, keep this and delete others, set as primary and remove from stack, arrow up and down
   through the stack, and previews a strip item on hover.
 
+- map: `/map/markers`, `/map/reverse-geocode` and the fork's filtered `/gallery/map/markers` (gallery's flat
+  search filters, person tokens included). The web app has a map page with clustered markers, the
+  filter panel, a side timeline for a cluster or the visible area and the position in the url, a mini
+  map in the details panel, and a location picker to set or change where photos were taken.
+
+- duplicates and utilities: every `/duplicates` route (groups with gallery's keep suggestion, resolve
+  merging favorites, visibility, rating, location, description, albums and tags into the kept photos,
+  dismissing), and a utilities page with the duplicates review, large files and "manage location".
+
+- assets: `/asset-files` (search, get, download, delete), `/assets/copy`, `/assets/jobs`, asset
+  metadata (`/assets/metadata` and `/assets/:id/metadata`) and the non destructive editor
+  (`/assets/:id/edits` with gallery's validation, and its `AssetEditThumbnailGeneration` job for crops,
+  turns, mirrors and video trims, byte for byte like gallery's, then `AssetEditReadyV2`). Face and text
+  boxes follow the edits like `utils/transform.ts`. The web app has an editor in the viewer: crop with
+  aspect ratios, rotate, flip and trim for videos.
+
+- real time video: the fork's hls routes (`/assets/:id/video/stream/...`) answer like gallery's api, and
+  imora runs the transcoding worker side too, ffmpeg per session through gallery's server events on the
+  socket cluster. The web player streams with hls.js when the feature is on.
+
+- face cleanup: every `/admin/face-repair` route (the scan job, flagged faces, resolving by moving,
+  keeping, locking, parking or detaching faces, dismissals, resolutions and their undo, owner people)
+  and admin pages for the scan results, guided and manual review, and resolutions. `/server/ml-health`
+  and gallery's machine learning availability checks come with it.
+
 - realtime: a websocket only socket.io 4 server at `/api/socket.io` like gallery's gateway (engine.io
   errors, cors, the client bundles, heartbeats, `error: unauthorized` for bad credentials), sending
   gallery's events from the same actions: `on_server_version` and `on_new_release` on connect,

@@ -22,13 +22,13 @@ so the web lists below hold the remaining 1,737 features.
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 184 | | 79 |
-| Route map | 10 | 11 | 14 |
-| App shell | 44 | 44 | 78 |
+| Server API operations | 229 | | 34 |
+| Route map | 10 | 14 | 11 |
+| App shell | 47 | 44 | 75 |
 | Auth | 9 | 5 | 15 |
-| User settings | 13 | 22 | 25 |
-| Timeline and timeline pages | 55 | 55 | 113 |
-| Asset viewer | 34 | 60 | 121 |
+| User settings | 13 | 23 | 24 |
+| Timeline and timeline pages | 64 | 62 | 97 |
+| Asset viewer | 41 | 71 | 103 |
 | Memories | 21 | 6 | 2 |
 | Albums | 21 | 30 | 50 |
 | Explore | 3 | 5 | 0 |
@@ -36,10 +36,10 @@ so the web lists below hold the remaining 1,737 features.
 | People and faces | 24 | 35 | 40 |
 | Search | 9 | 21 | 14 |
 | Command palette | 5 | 25 | 71 |
-| Utilities | 0 | 1 | 44 |
-| Fork concepts | 4 | 13 | 19 |
-| Administration | 124 | 141 | 217 |
-| **Web total** | **398** | **496** | **843** |
+| Utilities | 32 | 7 | 6 |
+| Fork concepts | 4 | 14 | 18 |
+| Administration | 175 | 200 | 107 |
+| **Web total** | **500** | **584** | **653** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -61,7 +61,7 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-184 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
+229 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
 status, body, key order, headers, cookies, validation messages and database writes. That is checked by 73 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
@@ -82,7 +82,7 @@ Gallery's OpenAPI schemas.
 - [~] `/server/about` leaves out the versions of tools Imora does not run (Node.js, FFmpeg, ImageMagick, libvips,
   ExifTool).
 - [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
-- [ ] The admin face cleanup routes are left out, since they run as background scans.
+- [x] The admin face cleanup routes, including the scan job, answer like Gallery; Nest's `ParseUUIDPipe` errors included.
 
 ### Outside the OpenAPI spec
 
@@ -113,8 +113,9 @@ Gallery's OpenAPI schemas.
   Imora answers Gallery's `AppRestart` cluster request.
 - [x] Imora's workers emit the events Gallery's jobs do: `on_upload_success`, `AssetUploadReadyV2`,
   `on_asset_update`, `on_asset_hidden` and `on_person_thumbnail`.
-- [ ] Imora never emits the events of features it does not have: `on_asset_delete`, `on_user_delete`,
-  `AssetEditReadyV2`, `AppRestartV1`.
+- [x] Imora's jobs also emit `on_asset_delete` after a permanent delete and `AssetEditReadyV2` once edits are rendered.
+- [ ] Imora never emits `on_user_delete`, sent by Gallery's user purge job that Imora does not handle yet, or
+  `AppRestartV1`, sent by maintenance mode.
 
 ### Operations
 
@@ -152,41 +153,41 @@ Gallery's OpenAPI schemas.
 - [x] `PUT /albums/{id}/user/{userId}` updateAlbumUser
 - [x] `PUT /albums/{id}/users` addUsersToAlbum
 
-#### Asset files (0 of 4)
+#### Asset files (4 of 4)
 
-- [ ] `GET /asset-files` searchAssetFiles
-- [ ] `DELETE /asset-files/{id}` deleteAssetFile
-- [ ] `GET /asset-files/{id}` getAssetFile
-- [ ] `GET /asset-files/{id}/download` downloadAssetFile
+- [x] `GET /asset-files` searchAssetFiles
+- [x] `DELETE /asset-files/{id}` deleteAssetFile
+- [x] `GET /asset-files/{id}` getAssetFile
+- [x] `GET /asset-files/{id}/download` downloadAssetFile
 
-#### Assets (11 of 26)
+#### Assets (26 of 26)
 
 - [x] `DELETE /assets` deleteAssets
 - [x] `POST /assets` uploadAsset
 - [x] `PUT /assets` updateAssets, deprecated
 - [x] `POST /assets/bulk-upload-check` checkBulkUpload
-- [ ] `PUT /assets/copy` copyAsset
-- [ ] `POST /assets/jobs` runAssetJobs
-- [ ] `DELETE /assets/metadata` deleteBulkAssetMetadata
-- [ ] `PUT /assets/metadata` updateBulkAssetMetadata
+- [x] `PUT /assets/copy` copyAsset
+- [x] `POST /assets/jobs` runAssetJobs
+- [x] `DELETE /assets/metadata` deleteBulkAssetMetadata
+- [x] `PUT /assets/metadata` updateBulkAssetMetadata
 - [x] `GET /assets/statistics` getAssetStatistics
 - [x] `GET /assets/{id}` getAssetInfo
 - [x] `PUT /assets/{id}` updateAsset, deprecated
-- [ ] `DELETE /assets/{id}/edits` removeAssetEdits
-- [ ] `GET /assets/{id}/edits` getAssetEdits
-- [ ] `PUT /assets/{id}/edits` editAsset
-- [ ] `GET /assets/{id}/metadata` getAssetMetadata
-- [ ] `PUT /assets/{id}/metadata` updateAssetMetadata
-- [ ] `DELETE /assets/{id}/metadata/{key}` deleteAssetMetadata
-- [ ] `GET /assets/{id}/metadata/{key}` getAssetMetadataByKey
+- [x] `DELETE /assets/{id}/edits` removeAssetEdits
+- [x] `GET /assets/{id}/edits` getAssetEdits
+- [x] `PUT /assets/{id}/edits` editAsset
+- [x] `GET /assets/{id}/metadata` getAssetMetadata
+- [x] `PUT /assets/{id}/metadata` updateAssetMetadata
+- [x] `DELETE /assets/{id}/metadata/{key}` deleteAssetMetadata
+- [x] `GET /assets/{id}/metadata/{key}` getAssetMetadataByKey
 - [x] `GET /assets/{id}/ocr` getAssetOcr
 - [x] `GET /assets/{id}/original` downloadAsset
 - [x] `GET /assets/{id}/thumbnail` viewAsset
 - [x] `GET /assets/{id}/video/playback` playAssetVideo
-- [ ] `GET /assets/{id}/video/stream/main.m3u8` getMainPlaylist
-- [ ] `DELETE /assets/{id}/video/stream/{sessionId}` endSession
-- [ ] `GET /assets/{id}/video/stream/{sessionId}/{variantIndex}/playlist.m3u8` getMediaPlaylist
-- [ ] `GET /assets/{id}/video/stream/{sessionId}/{variantIndex}/{filename}` getSegment
+- [x] `GET /assets/{id}/video/stream/main.m3u8` getMainPlaylist
+- [x] `DELETE /assets/{id}/video/stream/{sessionId}` endSession
+- [x] `GET /assets/{id}/video/stream/{sessionId}/{variantIndex}/playlist.m3u8` getMediaPlaylist
+- [x] `GET /assets/{id}/video/stream/{sessionId}/{variantIndex}/{filename}` getSegment
 
 #### Authentication (17 of 17)
 
@@ -237,41 +238,41 @@ Gallery's OpenAPI schemas.
 - [x] `POST /download/archive` downloadArchive
 - [x] `POST /download/info` getDownloadInfo
 
-#### Duplicates (0 of 4)
+#### Duplicates (4 of 4)
 
-- [ ] `DELETE /duplicates` deleteDuplicates
-- [ ] `GET /duplicates` getAssetDuplicates
-- [ ] `POST /duplicates/resolve` resolveDuplicates
-- [ ] `DELETE /duplicates/{id}` deleteDuplicate
+- [x] `DELETE /duplicates` deleteDuplicates
+- [x] `GET /duplicates` getAssetDuplicates
+- [x] `POST /duplicates/resolve` resolveDuplicates
+- [x] `DELETE /duplicates/{id}` deleteDuplicate
 
-#### Faces (4 of 22)
+#### Faces (22 of 22)
 
-- [ ] `POST /admin/face-repair` runFaceRepair
-- [ ] `DELETE /admin/face-repair/decline` removeFaceRepairDeclines
-- [ ] `GET /admin/face-repair/decline` getFaceRepairDeclines
-- [ ] `POST /admin/face-repair/decline` declineFaceRepair
-- [ ] `GET /admin/face-repair/faces/{assetFaceId}/preview` getFaceRepairFacePreview
-- [ ] `GET /admin/face-repair/faces/{assetFaceId}/thumbnail` getFaceRepairFaceThumbnail
-- [ ] `GET /admin/face-repair/owner/{ownerId}/people` getFaceRepairOwnerPeople
-- [ ] `POST /admin/face-repair/owner/{ownerId}/people` createFaceRepairOwnerPerson
-- [ ] `GET /admin/face-repair/person/{personId}` getFaceRepairPersonMetadata
-- [ ] `GET /admin/face-repair/resolutions` getFaceRepairResolutions
-- [ ] `POST /admin/face-repair/resolutions/remove` removeFaceRepairResolutions
-- [ ] `POST /admin/face-repair/resolve` resolveFaces
-- [ ] `POST /admin/face-repair/scan` triggerScan
-- [ ] `GET /admin/face-repair/scan/defaults` getFaceRepairScanDefaults
-- [ ] `GET /admin/face-repair/scan/latest` getLatestScan
-- [ ] `GET /admin/face-repair/scan/person/{personId}` getFaceRepairPersonFaces
-- [ ] `POST /admin/face-repair/scan/person/{personId}/cluster-faces` getFaceRepairClusterFaces
-- [ ] `POST /admin/face-repair/unconfirm` unconfirmFaceRepairFaces
+- [x] `POST /admin/face-repair` runFaceRepair
+- [x] `DELETE /admin/face-repair/decline` removeFaceRepairDeclines
+- [x] `GET /admin/face-repair/decline` getFaceRepairDeclines
+- [x] `POST /admin/face-repair/decline` declineFaceRepair
+- [x] `GET /admin/face-repair/faces/{assetFaceId}/preview` getFaceRepairFacePreview
+- [x] `GET /admin/face-repair/faces/{assetFaceId}/thumbnail` getFaceRepairFaceThumbnail
+- [x] `GET /admin/face-repair/owner/{ownerId}/people` getFaceRepairOwnerPeople
+- [x] `POST /admin/face-repair/owner/{ownerId}/people` createFaceRepairOwnerPerson
+- [x] `GET /admin/face-repair/person/{personId}` getFaceRepairPersonMetadata
+- [x] `GET /admin/face-repair/resolutions` getFaceRepairResolutions
+- [x] `POST /admin/face-repair/resolutions/remove` removeFaceRepairResolutions
+- [x] `POST /admin/face-repair/resolve` resolveFaces
+- [x] `POST /admin/face-repair/scan` triggerScan
+- [x] `GET /admin/face-repair/scan/defaults` getFaceRepairScanDefaults
+- [x] `GET /admin/face-repair/scan/latest` getLatestScan
+- [x] `GET /admin/face-repair/scan/person/{personId}` getFaceRepairPersonFaces
+- [x] `POST /admin/face-repair/scan/person/{personId}/cluster-faces` getFaceRepairClusterFaces
+- [x] `POST /admin/face-repair/unconfirm` unconfirmFaceRepairFaces
 - [x] `GET /faces` getFaces
 - [x] `POST /faces` createFace
 - [x] `DELETE /faces/{id}` deleteFace
 - [x] `PUT /faces/{id}` reassignFacesById
 
-#### Gallery Map (0 of 1)
+#### Gallery Map (1 of 1)
 
-- [ ] `GET /gallery/map/markers` getFilteredMapMarkers
+- [x] `GET /gallery/map/markers` getFilteredMapMarkers
 
 #### Jobs (3 of 3)
 
@@ -290,10 +291,10 @@ Gallery's OpenAPI schemas.
 - [ ] `POST /admin/maintenance/login` maintenanceLogin
 - [ ] `GET /admin/maintenance/status` getMaintenanceStatus
 
-#### Map (0 of 2)
+#### Map (2 of 2)
 
-- [ ] `GET /map/markers` getMapMarkers
-- [ ] `GET /map/reverse-geocode` reverseGeocode
+- [x] `GET /map/markers` getMapMarkers
+- [x] `GET /map/reverse-geocode` reverseGeocode
 
 #### Memories (8 of 8)
 
@@ -372,14 +373,14 @@ Gallery's OpenAPI schemas.
 - [x] `GET /search/suggestions/filters` getFilterSuggestions
 - [x] `GET /search/suggestions/tags` getTagSuggestions
 
-#### Server (8 of 12)
+#### Server (9 of 12)
 
 - [x] `GET /server/about` getAboutInfo
 - [ ] `GET /server/apk-links` getApkLinks
 - [x] `GET /server/config` getServerConfig, deprecated
 - [x] `GET /server/features` getServerFeatures, deprecated
 - [x] `GET /server/media-types` getSupportedMediaTypes
-- [ ] `GET /server/ml-health` getMlHealth
+- [x] `GET /server/ml-health` getMlHealth
 - [x] `GET /server/ping` pingServer
 - [x] `GET /server/statistics` getServerStatistics
 - [x] `GET /server/storage` getStorage
@@ -514,7 +515,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] `/photos[/<assetId>]` main timeline, with `?at=`, `?city=`, `?country=`, `?q=`, `?sort=` and filter params. Imora: `/photos` and `/photos/<assetId>` only, none of the query params
 - [x] `/recently-added` [fork]
 - [x] `/explore`
-- [ ] `/map` with `?spaceId=`, `?q=`, filter params and `#zoom/lat/lng` hash
+- [~] `/map` with `?spaceId=`, `?q=`, filter params and `#zoom/lat/lng` hash. Imora: filters as `?query=<json>` and the `#zoom/lat/lng` hash, no `?spaceId=` or `?q=`
 - [x] `/places`
 - [~] `/memories` with `?isSaved=`, and `/memories/<id>` viewer. Imora: no `?isSaved=` (the favorites filter lives in the browser); the viewer takes the current photo as `?assetId=`
 - [ ] `/memory` legacy redirect to /memories
@@ -524,7 +525,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] `/shared-links` with `?filter=`, and `/shared-links/<id>/edit`. Imora: `/shared-links` without a filter param; links are edited in a dialog
 - [x] `/favorites`, `/archive`, `/trash`, `/locked`
 - [x] `/search` with `?query=<json>`
-- [ ] `/utilities`, `/utilities/duplicates` with `?index=`, `/utilities/large-files`, `/utilities/geolocation`; `/utilities/geolocation/photos/<id>` redirects to the asset
+- [~] `/utilities`, `/utilities/duplicates` with `?index=`, `/utilities/large-files`, `/utilities/geolocation`; `/utilities/geolocation/photos/<id>` redirects to the asset. Imora: all four pages, duplicates with `?index=`, no `/utilities/geolocation/photos/<id>` redirect
 - [~] `/user-settings` with `?isOpen=oauth|notifications|sharing|user-purchase-settings|...`. Imora: sections are paths, `/user-settings/<section>` for account, security, devices, api-keys and preferences
 - [ ] `/buy` and `/install`
 
@@ -536,7 +537,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] `/admin/server-status`
 - [ ] `/admin/maintenance` and `/admin/maintenance/integrity-report/<type>`
 - [x] `/admin/storage-migration` [fork]
-- [ ] `/admin/face-cleanup`, `/scan`, `/<personId>`, `/people`, `/people/<personId>`, `/resolutions`; `/declined` redirects to /resolutions [fork]
+- [~] `/admin/face-cleanup`, `/scan`, `/<personId>`, `/people`, `/people/<personId>`, `/resolutions`; `/declined` redirects to /resolutions [fork]. Imora: all but `/scan`, the scan lives on `/admin/face-cleanup` itself, and no `/declined` redirect
 
 ### Imora only
 - [x] Settings sections are addressable paths (`/user-settings/security`, `/admin/settings/memories` and so on) instead of accordion query params
@@ -667,7 +668,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Sidebar (user)
 - [x] Photos entry
 - [~] Explore entry, shown only when the search feature flag is on. Imora: always shown, no feature flag check
-- [ ] Map entry, shown only when the map feature flag is on
+- [x] Map entry, shown only when the map feature flag is on
 - [x] Memories entry, when memories are enabled and set to show in the sidebar
 - [x] People entry, when people is enabled and set to show in the sidebar
 - [x] Shared links entry, when shared links are enabled and set to show in the sidebar
@@ -676,7 +677,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Favorites entry
 - [x] Albums entry with a collapsible recent albums subtree
 - [x] Recently added entry, when enabled in the sidebar [fork]
-- [ ] Utilities entry
+- [x] Utilities entry
 - [x] Archive entry
 - [x] Locked folder entry
 - [x] Trash entry, shown only when the trash feature flag is on
@@ -710,7 +711,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Header actions show as ghost buttons from md up and collapse into a "..." context menu on mobile. Imora: action labels hide on small screens and leave icon buttons, no overflow menu
 - [~] Pages can hide the navbar and float a control bar instead. Imora: the album page floats its controls, the navbar always stays
 - [x] Auth page layout: centered card with the giant logo, blurred logo backdrop and title. Imora uses a soft radial glow as the backdrop
-- [~] Admin layout sidebar: Users, External Libraries, Queues, Face cleanup [fork], Settings, Maintenance, Storage Migration [fork], Server stats, plus the bottom info. Imora: Users and System settings in an Administration group of the main sidebar
+- [~] Admin layout sidebar: Users, External Libraries, Queues, Face cleanup [fork], Settings, Maintenance, Storage Migration [fork], Server stats, plus the bottom info. Imora: Users, Job queues, Server stats, Storage migration, Face cleanup and System settings in an Administration group of the main sidebar
 
 ### Mobile specific UI
 - [ ] Open-in-app banner on iOS or Android (iPadOS detected too) for signed-in users on a cold entry, deep-linking via `noodle-gallery://` [fork]
@@ -721,7 +722,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Coarse pointer devices get a wider scrubber and a date label shown while scrolling
 - [~] Below md the timeline uses smaller rows (100px) and headers, plus a mobile grouping control. Imora: 112px rows and smaller headers below 640px, no grouping control
 - [ ] Hover-only affordances are adapted on touch devices
-- [ ] The map page has a mobile filter sheet below 640px
+- [x] The map page has a mobile filter sheet below 640px. Imora: the same sheet at every width
 
 ### Theme and i18n
 - [~] Light, dark and system theme preference through @immich/ui themeManager. Imora: follows the system theme only, no preference
@@ -871,7 +872,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] "Forgot PIN?" opens a reset modal, protected by password when password login is on and explanation only otherwise. Imora: "Remove PIN code" needs the current PIN, no password based reset
 
 ### Client-side preferences (localStorage)
-- [ ] Browser-persisted keys: locale, lang, map settings, video volume and mute, album, people and places view settings
+- [~] Browser-persisted keys: locale, lang, map settings, video volume and mute, album, people and places view settings. Imora: only the map settings, under the same key
 - [~] Browser-persisted flags: delete confirmation, load originals, hover play, loop, autoplay, crop faces, recent albums and spaces open state. Imora: only the open state of sidebar subtrees, recent albums included
 - [~] Browser-persisted viewer state: asset detail panel open, show asset path, show album asset owners, memories viewer settings (upcoming, favorites only). Imora: detail panel open state and the memories upcoming and favorites switches, no asset path or album owner toggles
 
@@ -998,11 +999,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Unstack: needs exactly 1 selected asset that is a stack
 - [ ] Link motion video: needs exactly 1 image + 1 video, all owned
 - [ ] Unlink motion video: needs 1 selected live photo
-- [ ] Rotate right, rotate left and rotate 180 in bulk on owned images through non-destructive edits, with a success/failed count toast. Imora: asset edits API not implemented
+- [ ] Rotate right, rotate left and rotate 180 in bulk on owned images through non-destructive edits, with a success/failed count toast
 - [ ] Change date: set an absolute datetime or shift by a relative offset, plus a timezone combobox. Imora: date editing only for one asset in the viewer's details panel
 - [ ] Change date: when exactly 1 asset is selected, the modal starts from its current date
 - [ ] Change description: bulk-sets the description on owned assets. Imora: description editing only in the viewer
-- [ ] Change location: pick a point on the map and bulk-set lat/lng on owned assets
+- [x] Change location: pick a point on the map and bulk-set lat/lng on owned assets
 - [ ] Metadata actions skip assets you do not own and warn with a count
 - [x] Delete (move to trash) shows an Undo toast for 5s
 - [~] Permanently delete when trash is disabled or forced, with a confirm modal that has a "Do not show again" checkbox. Imora: a confirmation, no "Do not show again"
@@ -1059,14 +1060,14 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Sort order from the URL (newest, oldest, relevance)
 - [x] Empty state "Click to upload your first photo" opens the file picker
 - [~] Selection bar: share, select all, add to album or space, then for all-owned selections favorite plus the full menu. Imora: add to album, share and download only
-- [~] Full menu: download, stack/unstack, link/unlink, rotate, date, description, location, archive, tag, delete, locked folder, jobs. Imora: download, stack and un-stack, and move to locked folder
+- [~] Full menu: download, stack/unstack, link/unlink, rotate, date, description, location, archive, tag, delete, locked folder, jobs. Imora: download, stack and un-stack, location, move to locked folder and delete
 - [~] With non-owned assets in the selection, only a top-level Download is offered. Imora: the same three actions are offered whatever the ownership
 
 ### Recently added page [fork]
 - [x] Timeline ordered and day-grouped by upload date, own plus partner assets only, with no shared-space assets
 - [~] Item count in the header, hidden when empty and unfiltered. Imora: shows "0 items" when empty
 - [ ] Full filter panel and smart search query mode like Photos; the date picker uses taken dates
-- [~] Selection bar like Photos without rotate. Imora: add to album, share, download, stack and un-stack
+- [~] Selection bar like Photos without rotate. Imora: add to album, share, download, stack and un-stack, location, lock and delete
 
 ### Archive page
 - [~] Timeline of archived assets, with the empty state "Archive photos and videos to hide them from your Photos view". Imora: generic "No photos yet." empty state under a heading about archived photos
@@ -1077,7 +1078,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Favorites page
 - [~] Timeline of favorites with stacks, and a favorites empty state. Imora: generic "No photos yet." empty state
 - [ ] Unfavorite removes assets from the view. Imora: unfavoriting in the viewer leaves the photo in the grid until reload
-- [~] Selection menu: download, rotate, date, description, location, archive, tag, locked folder, delete with undo. Imora: download and move to locked folder, next to share and add to album
+- [~] Selection menu: download, rotate, date, description, location, archive, tag, locked folder, delete with undo. Imora: download, location, move to locked folder and delete, next to share and add to album
 
 ### Trash page
 - [x] Only available when trash is enabled; otherwise it redirects to Photos
@@ -1090,28 +1091,28 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] PIN gate: redirects to the PIN prompt with a continue URL unless the session is elevated and a PIN is set
 - [x] "Lock" header action re-locks the session and returns to Photos
 - [~] Selection bar: select all (text button), move out of locked folder with confirmation. Imora: move out with confirmation, no select all
-- [~] Selection menu: download, change date, change location, permanently delete. Imora: download and permanent delete with confirmation, no date or location changes
+- [~] Selection menu: download, change date, change location, permanently delete. Imora: download, location and permanent delete with confirmation, no date changes
 - [x] Files dropped on the locked page upload directly as locked
 - [x] Empty state "Nothing here yet"
 
 ### Map page
-- [ ] Gated by the map feature flag. Imora: no map page, map marker APIs not implemented
-- [ ] Clustered markers showing a count bubble (radius 35)
-- [ ] Single markers show round thumbnails that zoom on hover
-- [ ] There is no heatmap. Imora: no map at all
-- [ ] Clicking a single marker opens the asset viewer
-- [ ] Clicking a cluster opens a side timeline panel for that cluster's area, which re-widens or narrows as filters change [fork]
-- [ ] "Show photos in this area" control opens the panel for the viewport and follows map moves
-- [ ] Map controls: zoom/compass, globe, geolocate, scale and attribution
-- [ ] Map position is kept in the URL hash
-- [ ] Light/dark map style toggle button on the map page
-- [ ] Map filter panel [fork] with all sections; on mobile it is a drawer overlay
-- [ ] Map active filters bar [fork] with the marker count and "Add all to..."
+- [x] Gated by the map feature flag
+- [x] Clustered markers showing a count bubble (radius 35)
+- [x] Single markers show round thumbnails that zoom on hover
+- [x] There is no heatmap
+- [x] Clicking a single marker opens the asset viewer
+- [~] Clicking a cluster opens a side timeline panel for that cluster's area, which re-widens or narrows as filters change [fork]. Imora: the panel keeps the cluster's bounds when filters change
+- [~] "Show photos in this area" control opens the panel for the viewport and follows map moves. Imora: the panel keeps the area it opened with, it does not follow map moves
+- [x] Map controls: zoom/compass, globe, geolocate, scale and attribution
+- [x] Map position is kept in the URL hash
+- [x] Light/dark map style toggle button on the map page
+- [~] Map filter panel [fork] with all sections; on mobile it is a drawer overlay. Imora: the search page's filter sheet, a modal side sheet at every width
+- [~] Map active filters bar [fork] with the marker count and "Add all to...". Imora: removable chips and the photo count, no "Add all to..."
 - [ ] Smart search `?q=` narrows markers when the server has a CLIP cutoff, otherwise a notice explains it is not applied [fork]
-- [ ] "No matching photos" overlay and an "unable to load map" alert
-- [ ] Cluster panel: asset count header, close, grouping bar with a temporal chip clear, and the full selection bar
-- [ ] Map settings modal: allow dark mode, only favorites, include archived, include partners, include shared albums, show asset panel, and a relative or custom date range
-- [ ] On the map page the filter panel replaces the settings modal, which shows only where showSettings is on, for example the location picker [fork]
+- [~] "No matching photos" overlay and an "unable to load map" alert. Imora: a failed marker load shows a toast instead of an alert
+- [~] Cluster panel: asset count header, close, grouping bar with a temporal chip clear, and the full selection bar. Imora: a "Photos in this area" header with a close button, no count, grouping bar or selection
+- [ ] Map settings modal: allow dark mode, only favorites, include archived, include partners, include shared albums, show asset panel, and a relative or custom date range. Imora: no settings modal, only the dark mode setting is kept, toggled by the theme button
+- [~] On the map page the filter panel replaces the settings modal, which shows only where showSettings is on, for example the location picker [fork]. Imora: the map page has the filter sheet, but no map offers the settings modal
 - [ ] Markers reload after delete or archive events
 
 ### Places page
@@ -1152,15 +1153,15 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Viewer shell and layout
 - [~] Full-screen black viewer with a focus trap. Opening it adds an `asset-viewer-open` class to the page body. Imora: full screen black modal dialog that makes the page under it inert and stops its scrolling, no body class.
-- [~] Top bar shows only when no slideshow is running and the editor is closed. Imora: there is no slideshow or editor; the bar fades out on a touch tap instead.
-- [~] Picks a viewer by asset kind: photo, video, live photo video, 360 image, video trim area, crop area, or a hovered stack item preview. Imora: photo, video, live photo and the hovered stack item preview.
-- [~] The detail panel and the editor panel share one right-hand column: 90 wide for info, 100 wide for the editor. Imora: the detail panel is 90 wide (full screen on phones), there is no editor.
+- [~] Top bar shows only when no slideshow is running and the editor is closed. Imora: there is no slideshow, and the editor covers the whole viewer; the bar fades out on a touch tap instead.
+- [~] Picks a viewer by asset kind: photo, video, live photo video, 360 image, video trim area, crop area, or a hovered stack item preview. Imora: all but the 360 image, the crop and trim areas live in the full screen editor.
+- [~] The detail panel and the editor panel share one right-hand column: 90 wide for info, 100 wide for the editor. Imora: the detail panel is 90 wide (full screen on phones), the editor opens full screen over the viewer.
 - [~] Preloads the next and previous assets and cancels preloads that point the wrong way when you navigate. Imora: preloads both neighbour previews, never cancels them.
 - [~] Refreshes OCR data and face data every time the shown asset changes. Skipped on shared links. Imora: OCR is refetched per asset and skipped on shared links, faces are only loaded while tagging people.
 
 ### Top bar buttons (left to right)
 - [~] Go back / close. The arrow flips for RTL languages. Hidden while in face edit mode or while the edit faces panel is open. Shortcut Escape. Imora: close arrow and Escape work, no RTL flip, stays visible while tagging people.
-- [ ] "Edited" pill shown on assets that have non-destructive edits. Imora: asset editing is not implemented.
+- [ ] "Edited" pill shown on assets that have non-destructive edits.
 - [~] Loading dots while the preview loads, or while the original loads when zoomed in. Imora: a spinner while the asset info loads, nothing while the full size image loads.
 - [ ] Cast button. Shown only when a Google Cast device is available. Highlighted, with a "connected" icon, while casting. Opens the Cast device picker.
 - [~] Share: creates a shared link for this asset. Owner only (or ownership unknown on a no-metadata shared link). Hidden for trashed or locked assets. Imora: "Share link" item in the overflow menu, owner only, hidden for locked assets, not for trashed ones.
@@ -1175,14 +1176,14 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Favorite / Unfavorite heart. Owner only. Shortcut f. Shows a toast. Imora: owner only with f, no toast.
 - [ ] Rating shortcuts are bound here. Owner only, and only when ratings are enabled in preferences.
 - [ ] Quick rotate right 90 degrees. Owner, editable images only, not on shared links.
-- [ ] Editor button (opens the editor). Owner only. Available for editable images (not live, not 360, not .insp, .gif or .svg) and for videos of 2 seconds or longer. Shortcut e.
+- [~] Editor button (opens the editor). Owner only. Available for editable images (not live, not 360, not .insp, .gif or .svg) and for videos of 2 seconds or longer. Shortcut e. Imora: also hidden for trashed assets, no e shortcut.
 - [x] Delete button. Owner only. Moves to trash, or deletes permanently (with a different icon) when the asset is already trashed or trash is disabled
 - [x] Overflow "More" menu. Hidden on shared links.
 
 ### Overflow menu items
 - [ ] Slideshow: starts a slideshow. Hidden for locked assets.
-- [~] Download (the edited version). Logged-in users. Shortcut Shift+D. Imora: the top bar download gives the original, no Shift+D, edits do not exist.
-- [ ] Download original (the unedited file). Only shown for edited assets. Imora: asset editing is not implemented.
+- [~] Download (the edited version). Logged-in users. Shortcut Shift+D. Imora: the top bar download gives the original, not the edited version, and there is no Shift+D.
+- [ ] Download original (the unedited file). Only shown for edited assets.
 - [ ] Rotate left 90 degrees. Editable images only.
 - [ ] Rotate 180 degrees. Editable images only.
 - [x] Restore from trash. Trashed, non-locked assets only. Shows a toast.
@@ -1211,7 +1212,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] The command palette lists every viewer action, plus Close and Cast, under "Assets".
 
 ### Keyboard shortcuts in the viewer
-- [~] Escape: close the viewer, or close the editor, face editor or slideshow when one is open. Imora: closes the viewer or leaves face tagging, there is no editor or slideshow.
+- [~] Escape: close the viewer, or close the editor, face editor or slideshow when one is open. Imora: closes the viewer, the editor or face tagging, there is no slideshow.
 - [~] ArrowLeft or a: previous asset. Imora: ArrowLeft only, ignored while zoomed.
 - [~] ArrowRight or d: next asset. Imora: ArrowRight only, ignored while zoomed.
 - [x] ArrowUp / ArrowDown: previous / next asset inside a stack.
@@ -1258,12 +1259,12 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Fullscreen button and a settings menu. The main viewer only. Imora: fullscreen through the native controls, no settings menu.
 - [~] Playback speed menu: 0.5x, 1x, 1.5x, 2x. Imora: only where the browser's native controls offer it.
 - [ ] Video quality (rendition) menu. Shown when realtime HLS transcoding is enabled.
-- [ ] Realtime HLS streaming with adaptive quality. Keeps only efficient renditions, restarts the session on a 404 and releases the session when you leave. Imora: the HLS stream routes are not implemented.
+- [~] Realtime HLS streaming with adaptive quality. Keeps only efficient renditions, restarts the session on a 404 and releases the session when you leave. Imora: every rendition is kept, and a 404 rebuilds the session only once.
 - [ ] Scrub bar that seeks only when you release it, and debounces keyboard seeking.
 - [ ] Loop video preference. Looping is off during a slideshow.
 - [~] Autoplay preference. If the browser blocks autoplay, it retries muted. Imora: always autoplays, no preference and no muted retry.
 - [ ] Mute state and volume are remembered across videos.
-- [~] Plays the transcoded file by default, or the original when toggled or when "always load original video" is on. Imora: always plays `/video/playback`, no toggle or preference.
+- [~] Plays the transcoded file by default, or the original when toggled or when "always load original video" is on. Imora: plays `/video/playback`, or the HLS stream when realtime transcoding is on, no toggle or preference.
 - [~] Preview image as poster, a loading spinner, and picture-in-picture disabled. Imora: preview poster and a spinner while the asset loads, picture-in-picture left on.
 - [x] Hovering a video in the stack strip previews it, looping.
 
@@ -1323,12 +1324,12 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] Megapixels, dimensions and file size.
 - [x] Camera make and model, exposure time and ISO.
 - [x] Lens model, f-number and focal length.
-- [~] Location as city, state and country. The owner gets a pencil to edit it. Imora: shown read-only.
-- [ ] "Add a location" button for an owner's asset with no location.
-- [ ] Location picker modal: place search with suggestions, "lat, lng" input, click on the map, and coordinate inputs.
-- [ ] "View in map" pin that keeps the current space and filters. [fork] Imora: no map page.
-- [~] Embedded mini map with a location pin. The popup shows coordinates and links to Google Maps, Apple Maps and OpenStreetMap. Imora: no map, the coordinates link to OpenStreetMap.
-- [ ] Mini map button that opens the full map view, keeping context.
+- [x] Location as city, state and country. The owner gets a pencil to edit it.
+- [x] "Add a location" button for an owner's asset with no location.
+- [x] Location picker modal: place search with suggestions, "lat, lng" input, click on the map, and coordinate inputs.
+- [ ] "View in map" pin that keeps the current space and filters. [fork] Imora: only the mini map's button opens the map.
+- [~] Embedded mini map with a location pin. The popup shows coordinates and links to Google Maps, Apple Maps and OpenStreetMap. Imora: no popup, the coordinates under the place link to OpenStreetMap.
+- [~] Mini map button that opens the full map view, keeping context. Imora: opens /map at the photo's position, without the page's filters.
 - [x] "Shared by" owner avatar and name, shown in albums with several members.
 - [~] "Appears in" list of albums with thumbnail, item count and a shared marker. Refreshes after the asset is added to an album. Imora: "In albums" with thumbnail and count, refreshed after adding, no shared marker.
 - [~] Whether the panel is open is remembered as a user preference. Imora: remembered in the browser's local storage.
@@ -1374,25 +1375,25 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] Settings are remembered. Saving restarts the slideshow.
 
 ### Editor (non-destructive)
-- [ ] Editor panel with close, Save (Enter) and "Reset changes". Escape closes it. Imora: asset editing is not implemented.
-- [ ] Asks before closing if there are unsaved edits.
-- [ ] Previous edits load when the editor opens. Saving waits for the server, then shows a success or error toast.
-- [ ] Opens the transform tool for images and the trim tool for videos.
-- [ ] Rotate left and right buttons. Keys [ and ].
-- [ ] Flip horizontally and vertically.
-- [ ] Crop aspect ratios: free, original, 5:4, 4:5, 4:3, 3:4, 3:2, 2:3, 16:9, 9:16, square. Ratios swap when the image is rotated.
-- [ ] Crop frame you can drag to move, with edge and corner handles to resize, a grid while dragging, a dimmed outside area and a 50 px minimum size.
+- [~] Editor panel with close, Save (Enter) and "Reset changes". Escape closes it. Imora: a full screen editor with Cancel, Reset and Save, no Enter shortcut for Save.
+- [~] Asks before closing if there are unsaved edits. Imora: the Cancel button asks, Escape closes without asking.
+- [x] Previous edits load when the editor opens. Saving waits for the server, then shows a success or error toast.
+- [x] Opens the transform tool for images and the trim tool for videos.
+- [~] Rotate left and right buttons. Keys [ and ]. Imora: no [ and ] keys.
+- [x] Flip horizontally and vertically.
+- [~] Crop aspect ratios: free, original, 5:4, 4:5, 4:3, 3:4, 3:2, 2:3, 16:9, 9:16, square. Ratios swap when the image is rotated. Imora: free, original, square, 4:3, 3:2 and 16:9, no 5:4 or portrait ratios, and they do not swap when rotated.
+- [~] Crop frame you can drag to move, with edge and corner handles to resize, a grid while dragging, a dimmed outside area and a 50 px minimum size. Imora: the grid always shows and the minimum size is 24 px.
 - [ ] Quick rotate from the top bar or menu adds to the rotation already saved.
-- [ ] Download gives the edited version, and "download original" gives the unedited file.
-- [ ] No filters or light and color adjustments exist. Only crop, rotate, flip and trim.
+- [ ] Download gives the edited version, and "download original" gives the unedited file. Imora: the download is always the unedited file.
+- [x] No filters or light and color adjustments exist. Only crop, rotate, flip and trim.
 
 ### Video trim
-- [ ] Trim timeline with draggable start and end handles, a playhead, dimmed trimmed-off parts and time labels. Imora: asset editing is not implemented.
+- [~] Trim timeline with draggable start and end handles, a playhead, dimmed trimmed-off parts and time labels. Imora: start and end sliders with time labels, no timeline, handles, playhead or dimmed parts.
 - [ ] Click the timeline to seek. Arrow keys nudge the focused handle by 0.5 s.
 - [ ] Keys I and O set the in and out points at the playhead. Space plays or pauses.
-- [ ] Trimmed duration readout, editable in and out times (m:ss.t), and "Set In" / "Set Out" buttons.
-- [ ] Shows the original duration. "Reset to full duration" button.
-- [ ] Preview plays only within the trimmed range. A trim must be at least 1 s. Earlier trims load when you reopen.
+- [~] Trimmed duration readout, editable in and out times (m:ss.t), and "Set In" / "Set Out" buttons. Imora: only the kept duration readout.
+- [~] Shows the original duration. "Reset to full duration" button. Imora: Reset restores the full duration along with every other change, the original duration is not shown on its own.
+- [~] Preview plays only within the trimmed range. A trim must be at least 1 s. Earlier trims load when you reopen. Imora: a trim can be as short as 0.1 s.
 
 ### Casting (Google Cast)
 - [ ] Loads the Cast framework and offers the device picker.
@@ -1403,7 +1404,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Other viewer behaviors
 - [ ] Undo after deleting or archiving can bring the viewer back to that asset.
 - [~] Permanent delete asks for confirmation when that preference is on. Trashing shows an undo toast. Imora: undo toast and confirmation, the confirmation cannot be turned off
-- [~] Only one of detail panel, activity panel or editor is open at a time. Imora: the detail panel is the only panel.
+- [~] Only one of detail panel, activity panel or editor is open at a time. Imora: there is no activity panel, and the editor opens full screen over the viewer.
 - [ ] Mobile "open in app" banner on viewer links. It hands off to the `noodle-gallery://` app, shows dark over the viewer, and can be dismissed for 30 days. [fork]
 - [ ] Wake lock is used only while uploads are running, not in the viewer. Imora: uploads hold no wake lock.
 - [ ] Description modal used by the multi-select action.
@@ -1512,7 +1513,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] The Cast button is shown.
 - [x] The "Add photos" button opens the picker and appears for the owner and editors.
 - [~] The "Share" button opens the album options and appears for the owner only. Imora: shown to every member, read-only members list for viewers.
-- [ ] The Map button opens a map modal of the album's markers. It follows the active album filters and appears only when the map feature is on. Clicking a marker opens the asset, and closing the viewer returns to the map. Imora: the map markers API exists, no UI.
+- [ ] The Map button opens a map modal of the album's markers. It follows the active album filters and appears only when the map feature is on. Clicking a marker opens the asset, and closing the viewer returns to the map. Imora: no map button on albums.
 - [ ] The Slideshow button starts from the first asset, or from a random one in shuffle mode. It appears only when the album has photos.
 - [x] The Download button downloads the whole album as an archive and appears only when the album has photos.
 - [~] The "Album options" menu appears for the owner, or when the album has editors. Imora: the menu is always shown, with "Leave album" for non-owners.
@@ -1665,7 +1666,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The album link toolbar has an "Add photos" button when uploads are allowed. Imora: an "Upload" button in the page header, for album and individual links
 - [ ] The album link toolbar has a Slideshow button when downloads are allowed and the album has photos
 - [~] The album link toolbar has a download-album button when downloads are allowed and the album has photos. Imora: "Download all" shows whenever downloads are allowed
-- [ ] The album link toolbar has a Map button when metadata is shown and the map feature is on. Imora: needs map
+- [ ] The album link toolbar has a Map button when metadata is shown and the map feature is on
 - [~] The album link toolbar has a theme toggle and a logo that links home. Imora: logo only
 - [x] Files dropped onto an album link are uploaded into the album
 - [ ] When photos are selected on an album link, a bar offers select all and download (download only when downloads are allowed). Imora: no selection on share pages
@@ -2009,56 +2010,56 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ## 13. Utilities
 
 ### Utilities menu
-- [ ] "Organize your library" group: Review duplicates, Review large files, Manage geolocation, Workflows. Imora: no utilities page
+- [~] "Organize your library" group: Review duplicates, Review large files, Manage geolocation, Workflows. Imora: no Workflows entry
 - [ ] Download group: Obtainium configurator and App download links
 - [ ] The utility pages are also available as command palette entries
 
 ### Duplicates
-- [ ] Title shows the duplicate group count; groups are paged via `?index=`. Imora: no /duplicates routes
-- [ ] First, Previous, Next and Last buttons with an "N / total" indicator
-- [ ] Left and Right arrows move between groups
-- [ ] "Deduplicate all" keeps the suggested assets and trashes the rest in every group after confirmation; it deletes permanently when trash is off
-- [ ] "Keep all" dismisses every duplicate group after confirmation
+- [x] Title shows the duplicate group count; groups are paged via `?index=`
+- [x] First, Previous, Next and Last buttons with an "N / total" indicator
+- [x] Left and Right arrows move between groups
+- [x] "Deduplicate all" keeps the suggested assets and trashes the rest in every group after confirmation; it deletes permanently when trash is off
+- [x] "Keep all" dismisses every duplicate group after confirmation
 - [ ] Keyboard button opens the duplicate-specific shortcuts modal
-- [ ] Description text links to the docs; empty state reads "No duplicates found"
-- [ ] Suggested keep assets are preselected, or the first asset when there is no suggestion
-- [ ] "Select keep all" and "Select trash all" buttons
-- [ ] Resolve button reads "Keep all", "Trash all" or "Trash N" depending on the selection; permanent delete asks for confirmation when trash is off
-- [ ] Stack button, enabled when exactly one asset is kept; it stacks the group and clears the duplicate flag
-- [ ] Click a card to toggle Keep or To trash, shown as a green or red chip
-- [ ] Card badges: favorite heart, External library, and stack count
-- [ ] Magnifier button opens the asset viewer with navigation and random within the group
-- [ ] Only metadata that differs across the group is shown: file name, path, size, resolution, dates, time zone, location, GPS, camera, lens, exposure, description, rating, orientation, projection
-- [ ] "Show N more fields" or "Show less" after the first 5 differing rows
-- [ ] An albums row is always shown: album name or "in N albums" with the list as a tooltip
-- [ ] Shortcut a: select all to keep
-- [ ] Shortcut s: view the first asset
-- [ ] Shortcut d: unselect all
-- [ ] Shortcut Shift+c: resolve
-- [ ] Shortcut Shift+s: stack
+- [~] Description text links to the docs; empty state reads "No duplicates found". Imora: the description has no docs link, and the empty state reads "No duplicates were found."
+- [x] Suggested keep assets are preselected, or the first asset when there is no suggestion
+- [x] "Select keep all" and "Select trash all" buttons
+- [x] Resolve button reads "Keep all", "Trash all" or "Trash N" depending on the selection; permanent delete asks for confirmation when trash is off
+- [x] Stack button, enabled when exactly one asset is kept; it stacks the group and clears the duplicate flag
+- [x] Click a card to toggle Keep or To trash, shown as a green or red chip
+- [~] Card badges: favorite heart, External library, and stack count. Imora: no External library badge
+- [~] Magnifier button opens the asset viewer with navigation and random within the group. Imora: no random
+- [x] Only metadata that differs across the group is shown: file name, path, size, resolution, dates, time zone, location, GPS, camera, lens, exposure, description, rating, orientation, projection
+- [x] "Show N more fields" or "Show less" after the first 5 differing rows
+- [~] An albums row is always shown: album name or "in N albums" with the list as a tooltip. Imora: no tooltip listing the albums
+- [x] Shortcut a: select all to keep
+- [x] Shortcut s: view the first asset
+- [x] Shortcut d: unselect all
+- [x] Shortcut Shift+c: resolve
+- [x] Shortcut Shift+s: stack
 
 ### Large files
-- [~] Grid of the largest assets with thumbnail, file name and size. Imora: the API answers /search/large-assets, there is no page
+- [x] Grid of the largest assets with thumbnail, file name and size
 - [ ] External library badge; hover tooltip shows the asset JSON
-- [ ] Click opens the asset viewer with next, previous and random, all addressable by URL
-- [ ] Trashing in the viewer moves to the adjacent asset and removes the item from the grid
+- [~] Click opens the asset viewer with next, previous and random, all addressable by URL. Imora: no random
+- [x] Trashing in the viewer moves to the adjacent asset and removes the item from the grid
 - [ ] Empty state: "No assets to show"
 
 ### Geolocation
-- [ ] Timeline in selection mode, including partner assets, with a GPS chip showing the city or a red "GPS missing" chip. Imora: no geolocation page
-- [ ] Other users' assets are dimmed and not selectable or updatable
-- [ ] Clicking an asset that has GPS copies its coordinates as the selected point, with a flash animation
-- [ ] Shift+click selects assets
-- [ ] Clicking an own asset without GPS toggles its selection
-- [ ] Header shows the selected coordinates, or "None"
-- [ ] "Choose on map" opens the point picker modal
-- [ ] Point picker: place search with 5 suggestions and arrow key navigation
-- [ ] Point picker: typing "lat, lng" in the search jumps straight to those coordinates
-- [ ] Point picker: click the map to drop a pin
-- [ ] Point picker: manual latitude and longitude inputs
-- [ ] Point picker remembers the last picked point as the next center
-- [ ] "Unselect all" button, and Escape clears the selection
-- [ ] "Apply (N)" confirms, warning when some assets already have a location, then updates own assets and refreshes the thumbnails
+- [x] Timeline in selection mode, including partner assets, with a GPS chip showing the city or a red "GPS missing" chip. Imora: the red chip reads "No GPS"
+- [x] Other users' assets are dimmed and not selectable or updatable
+- [x] Clicking an asset that has GPS copies its coordinates as the selected point, with a flash animation
+- [x] Shift+click selects assets
+- [x] Clicking an own asset without GPS toggles its selection
+- [x] Header shows the selected coordinates, or "None"
+- [x] "Choose on map" opens the point picker modal
+- [~] Point picker: place search with 5 suggestions and arrow key navigation. Imora: no arrow key navigation
+- [x] Point picker: typing "lat, lng" in the search jumps straight to those coordinates
+- [x] Point picker: click the map to drop a pin
+- [x] Point picker: manual latitude and longitude inputs
+- [x] Point picker remembers the last picked point as the next center
+- [x] "Unselect all" button, and Escape clears the selection
+- [x] "Apply (N)" confirms, warning when some assets already have a location, then updates own assets and refreshes the thumbnails
 - [ ] `/utilities/geolocation/photos/:id` redirects to the asset view
 
 Notes from the Gallery inventory, not scored:
@@ -2108,7 +2109,7 @@ Notes from the Gallery inventory, not scored:
 - [~] [fork] Face statistics popover on the People page: detected faces, assigned to visible people, named visible people, assigned to hidden people, unassigned. Imora: the API answers /people/face-statistics, no popover
 
 #### Map clusters
-- [ ] [fork] Clicking a map cluster opens a side timeline panel with its photo count, a menu and selection actions. Imora: no map page
+- [~] [fork] Clicking a map cluster opens a side timeline panel with its photo count, a menu and selection actions. Imora: the panel has no photo count, menu or selection actions
 - [ ] [fork] The cluster panel recomputes from the current markers when filters change, so it can grow as well as shrink
 
 #### Views, recently added and sidebar
@@ -2133,7 +2134,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] Legacy `/admin/user-management` redirects to Users
 - [x] Admin sidebar link: Users
 - [ ] Admin sidebar link: Job Queues. Imora: no queues, Imora runs no jobs
-- [ ] Admin sidebar link: Face cleanup [fork]
+- [x] Admin sidebar link: Face cleanup [fork]
 - [x] Admin sidebar link: Settings
 - [ ] Admin sidebar link: Maintenance
 - [ ] Admin sidebar link: Storage Migration, with a hardcoded English label [fork]
@@ -2526,82 +2527,82 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 ### Admin face cleanup [fork]
 
 #### Overview (entry page)
-- [ ] [fork] "Face cleanup" item in the admin sidebar nav (face recognition icon) links to /admin/face-cleanup. Imora: no /admin/face-repair routes
-- [ ] [fork] Admin-only page: load calls authenticate with admin: true, lists all users (including deleted) and fetches the latest scan
-- [ ] [fork] Header shows a "Last scan · date" chip once a scan has finished
-- [ ] [fork] Intro text that is always shown, with three explainer points: "A scan finds the doubtful calls", "Every face is yours to route", "Or audit anyone, any time"
-- [ ] [fork] "Guided cleanup" card with a live status panel covering five states: never scanned ("Needs a scan first"), queued or running (progress count out of total faces, plus a progress bar), failed (error message), flagged (flagged count "across N people"), clean ("Nothing flagged")
-- [ ] [fork] The guided card button changes with state: "Run first scan", "View progress", "View details", "Continue" or "Re-scan". Every one opens /scan
+- [x] [fork] "Face cleanup" item in the admin sidebar nav (face recognition icon) links to /admin/face-cleanup
+- [~] [fork] Admin-only page: load calls authenticate with admin: true, lists all users (including deleted) and fetches the latest scan. Imora: the API refuses non admins, and the page loads only the latest scan
+- [~] [fork] Header shows a "Last scan · date" chip once a scan has finished. Imora: a "Last scan" line in the scan card, not a chip
+- [~] [fork] Intro text that is always shown, with three explainer points: "A scan finds the doubtful calls", "Every face is yours to route", "Or audit anyone, any time". Imora: one intro paragraph, no explainer points
+- [~] [fork] "Guided cleanup" card with a live status panel covering five states: never scanned ("Needs a scan first"), queued or running (progress count out of total faces, plus a progress bar), failed (error message), flagged (flagged count "across N people"), clean ("Nothing flagged"). Imora: one scan card on the same page shows the five states in its own words
+- [~] [fork] The guided card button changes with state: "Run first scan", "View progress", "View details", "Continue" or "Re-scan". Every one opens /scan. Imora: "Run first scan" or "Re-scan" starts a scan, and the results show on the same page
 - [ ] [fork] "Manual review" card shows "No scan needed: start right away" before any scan, and "N users with recognised people" after one
-- [ ] [fork] "Browse people" button on the manual card opens /people
+- [~] [fork] "Browse people" button on the manual card opens /people. Imora: the button sits in the page header
 - [ ] [fork] While a scan is pending or running, the manual card is truly disabled (no link, no keyboard focus) and says "Available once the current scan finishes"
 
 #### Scan (guided cleanup)
-- [ ] [fork] Guided cleanup page at /admin/face-cleanup/scan, admin only
-- [ ] [fork] Header shows the summary "{flagged} flagged faces across {people} people" once a scan has completed
-- [ ] [fork] Header shows a "Last scan · date" chip
-- [ ] [fork] "View resolutions" button links to /resolutions
-- [ ] [fork] "Advanced" button (tune icon) opens the advanced scan modal. It is dimmed to a ghost style before the first scan and disabled while a scan runs
-- [ ] [fork] "Re-scan" button, labelled "Run first scan" with a radar icon when no scan exists yet. Disabled while a scan runs
-- [ ] [fork] Starting a scan shows a toast on conflict ("A scan or recognition job is already running") and a separate toast for a generic failure
-- [ ] [fork] Empty state when no scan has ever run: "Run your first scan" explainer with a large "Run first scan" button
-- [ ] [fork] Progress view shows "Scan queued..." or "Scan running...", the count of scanned faces out of the total, and a progress bar
-- [ ] [fork] Progress refreshes automatically, starting every 2s and backing off to 15s, and stops once the scan finishes
-- [ ] [fork] Failed scan state shows the error and a "Retry scan" button
-- [ ] [fork] Error banner with a Retry button when the initial status load fails, kept separate from the "no scan yet" state
-- [ ] [fork] Clean result: "Nothing to clean up" empty state
-- [ ] [fork] A completed scan is split into two lanes, confident and review first
+- [~] [fork] Guided cleanup page at /admin/face-cleanup/scan, admin only. Imora: the scan lives on /admin/face-cleanup itself, there is no /scan page
+- [x] [fork] Header shows the summary "{flagged} flagged faces across {people} people" once a scan has completed
+- [~] [fork] Header shows a "Last scan · date" chip. Imora: a "Last scan" line in the scan card, not a chip
+- [x] [fork] "View resolutions" button links to /resolutions. Imora: labelled "Resolutions"
+- [~] [fork] "Advanced" button (tune icon) opens the advanced scan modal. It is dimmed to a ghost style before the first scan and disabled while a scan runs. Imora: no ghost style before the first scan
+- [x] [fork] "Re-scan" button, labelled "Run first scan" with a radar icon when no scan exists yet. Disabled while a scan runs. Imora: no radar icon
+- [~] [fork] Starting a scan shows a toast on conflict ("A scan or recognition job is already running") and a separate toast for a generic failure. Imora: one toast with the server's message
+- [~] [fork] Empty state when no scan has ever run: "Run your first scan" explainer with a large "Run first scan" button. Imora: "No scan yet" in the scan card, no explainer
+- [~] [fork] Progress view shows "Scan queued..." or "Scan running...", the count of scanned faces out of the total, and a progress bar. Imora: "Scanning faces..." for both states
+- [x] [fork] Progress refreshes automatically, starting every 2s and backing off to 15s, and stops once the scan finishes
+- [~] [fork] Failed scan state shows the error and a "Retry scan" button. Imora: the button reads "Re-scan"
+- [ ] [fork] Error banner with a Retry button when the initial status load fails, kept separate from the "no scan yet" state. Imora: a toast only
+- [x] [fork] Clean result: "Nothing to clean up" empty state
+- [x] [fork] A completed scan is split into two lanes, confident and review first
 - [ ] [fork] Footnotes show how many faces the scan re-homed automatically and how many had no clear owner and were left untouched
-- [ ] [fork] Dismissible error banner after a bulk approve that failed or partly failed, keeping both lanes on screen
+- [~] [fork] Dismissible error banner after a bulk approve that failed or partly failed, keeping both lanes on screen. Imora: a toast instead of a banner
 
 #### Confident lane ("Ready to auto-fix")
-- [ ] [fork] Lane header shows the cluster count and "Single clean owner, unnamed: safe to re-home their flagged faces in one pass"
-- [ ] [fork] "Review them" / "Hide" toggle expands the spot-check grid
-- [ ] [fork] Each spot-check chip shows the thumbnail, name or "Unnamed cluster", face count, flagged percent and the target owner. Clicking a chip opens that cluster's review page
-- [ ] [fork] "Exclude from this batch" (X) button on each chip. Excluded chips are dimmed but can still be clicked
-- [ ] [fork] Exclusions are kept in sessionStorage per scan id, so they survive opening a cluster and coming back
-- [ ] [fork] Exclusions carry over across refetches and dismissals, and only for clusters that are still confident
-- [ ] [fork] Summary line: "{approved} of {total} will be approved · {excluded} excluded"
-- [ ] [fork] "Approve all N" button, which becomes "Approve N" when some clusters are excluded. Disabled while applying or when nothing is approved
-- [ ] [fork] Approve asks for confirmation first: "Approve N clusters?"
-- [ ] [fork] Approve re-attributes each cluster's flagged faces to their own suspected owners, grouped per owner, and skips clusters that no longer have flagged faces
-- [ ] [fork] Approve result: a success toast, a partial-failure banner naming the clusters that failed, or a conflict banner when a job is running
+- [~] [fork] Lane header shows the cluster count and "Single clean owner, unnamed: safe to re-home their flagged faces in one pass". Imora: the heading "Safe to re-home" with the summary line, no explanation
+- [ ] [fork] "Review them" / "Hide" toggle expands the spot-check grid. Imora: the chips are always shown
+- [~] [fork] Each spot-check chip shows the thumbnail, name or "Unnamed cluster", face count, flagged percent and the target owner. Clicking a chip opens that cluster's review page. Imora: thumbnail, name, flagged count and target owner, no face count or percent
+- [x] [fork] "Exclude from this batch" (X) button on each chip. Excluded chips are dimmed but can still be clicked
+- [ ] [fork] Exclusions are kept in sessionStorage per scan id, so they survive opening a cluster and coming back. Imora: kept in memory, lost when leaving the page
+- [~] [fork] Exclusions carry over across refetches and dismissals, and only for clusters that are still confident. Imora: kept across refetches while the page stays open, stale ones are not pruned
+- [x] [fork] Summary line: "{approved} of {total} will be approved · {excluded} excluded"
+- [x] [fork] "Approve all N" button, which becomes "Approve N" when some clusters are excluded. Disabled while applying or when nothing is approved
+- [x] [fork] Approve asks for confirmation first: "Approve N clusters?". Imora: "Approve N people?"
+- [x] [fork] Approve re-attributes each cluster's flagged faces to their own suspected owners, grouped per owner, and skips clusters that no longer have flagged faces
+- [~] [fork] Approve result: a success toast, a partial-failure banner naming the clusters that failed, or a conflict banner when a job is running. Imora: one toast with the moved count and how many failed, no names or banners
 
 #### Review first lane ("Needs your review")
-- [ ] [fork] Lane header shows the cluster count and "Named, large, or an uncertain owner"
-- [ ] [fork] Search box that filters clusters by person name or suspected owner name
+- [~] [fork] Lane header shows the cluster count and "Named, large, or an uncertain owner". Imora: no count
+- [x] [fork] Search box that filters clusters by person name or suspected owner name
 - [ ] [fork] Column headers: Cluster, Flagged, Move to, Why flagged
-- [ ] [fork] Each row shows the thumbnail, name or italic "Unnamed cluster", the owning user's avatar and name, a short id and the face count
-- [ ] [fork] Flagged column shows the percent, flagged/total, and a bar that turns red when the target is also flagged
-- [ ] [fork] Destination column shows the target name with its face count, a "also flagged" warning, or "No clean owner"
-- [ ] [fork] Reason pill with "+N" and a tooltip listing all reasons: over capacity, named, large cluster, multiple owners, also flagged
-- [ ] [fork] Clicking anywhere on a row opens the per cluster review page
-- [ ] [fork] "Dismiss" (X) button appears on row hover. After a native confirm ("Stop flagging {name} until a new owner is suspected?") it declines the suggestion and refetches
-- [ ] [fork] "No results match this filter." empty state for the search
+- [~] [fork] Each row shows the thumbnail, name or italic "Unnamed cluster", the owning user's avatar and name, a short id and the face count. Imora: thumbnail, name and face count, no owning user or short id
+- [~] [fork] Flagged column shows the percent, flagged/total, and a bar that turns red when the target is also flagged. Imora: the flagged count and percent as text, no bar
+- [~] [fork] Destination column shows the target name with its face count, a "also flagged" warning, or "No clean owner". Imora: up to two suggested owners with the faces going to each, no "also flagged" warning
+- [~] [fork] Reason pill with "+N" and a tooltip listing all reasons: over capacity, named, large cluster, multiple owners, also flagged. Imora: every reason is its own chip
+- [~] [fork] Clicking anywhere on a row opens the per cluster review page. Imora: only the name part of the row is a link
+- [~] [fork] "Dismiss" (X) button appears on row hover. After a native confirm ("Stop flagging {name} until a new owner is suspected?") it declines the suggestion and refetches. Imora: an always visible "Dismiss" button with its own confirm wording
+- [x] [fork] "No results match this filter." empty state for the search
 
 #### Advanced scan modal
-- [ ] [fork] "Advanced scan" form modal: "Fine-tune this scan. Applies to this run only."
-- [ ] [fork] "Match sensitivity" slider for maxDistance, range 0.1 to 1 in steps of 0.01, with a live value
-- [ ] [fork] "Matching faces required" number input for minFaces, minimum 1
-- [ ] [fork] "Contamination cap" slider for maxFlaggedFraction, range 0 to 1 in steps of 0.01, with a live value
-- [ ] [fork] Help text under each setting
-- [ ] [fork] Values start from the server defaults, falling back to 0.5, 3 and 0.5
-- [ ] [fork] "Reset to defaults" link reloads the server defaults
-- [ ] [fork] "Run scan" submit starts a scan with these settings
+- [~] [fork] "Advanced scan" form modal: "Fine-tune this scan. Applies to this run only.". Imora: a "Scan settings" dialog without the description
+- [~] [fork] "Match sensitivity" slider for maxDistance, range 0.1 to 1 in steps of 0.01, with a live value. Imora: a number input in steps of 0.05
+- [x] [fork] "Matching faces required" number input for minFaces, minimum 1
+- [~] [fork] "Contamination cap" slider for maxFlaggedFraction, range 0 to 1 in steps of 0.01, with a live value. Imora: a number input in steps of 0.05
+- [x] [fork] Help text under each setting
+- [x] [fork] Values start from the server defaults, falling back to 0.5, 3 and 0.5
+- [x] [fork] "Reset to defaults" link reloads the server defaults
+- [x] [fork] "Run scan" submit starts a scan with these settings
 
 #### Person review (guided, per cluster)
-- [ ] [fork] Review page at /admin/face-cleanup/{personId}. It has a back link to Guided cleanup and a header "Reviewing: {name}" with the flagged count, face count and short id
-- [ ] [fork] Loading, load error with Retry, and "No flagged faces" states. The last one has a button back to Guided cleanup
+- [~] [fork] Review page at /admin/face-cleanup/{personId}. It has a back link to Guided cleanup and a header "Reviewing: {name}" with the flagged count, face count and short id. Imora: no short id
+- [~] [fork] Loading, load error with Retry, and "No flagged faces" states. The last one has a button back to Guided cleanup. Imora: a load error is a toast without Retry, and the empty state has no button
 - [ ] [fork] Warning banner "N faces need review. Every one leaves the queue once you apply", with the destination cards and an explanation
 - [ ] [fork] Info button "What do these actions do?" in the banner opens the actions help modal
-- [ ] [fork] Flagged face grid titled "Faces flagged on {name}" with the hint "Tap to select · Shift-tap for a range"
-- [ ] [fork] Clicking a tile toggles its selection. Selected tiles get a highlight border and tint
-- [ ] [fork] Each tile shows a state badge (its own icon and color) and a ribbon: "→ owner", "→ chosen person", "Keeps here", "Locked", "Detached" or "→ Unknown person"
+- [~] [fork] Flagged face grid titled "Faces flagged on {name}" with the hint "Tap to select · Shift-tap for a range". Imora: the hint sits in the header, no grid title
+- [x] [fork] Clicking a tile toggles its selection. Selected tiles get a highlight border and tint
+- [~] [fork] Each tile shows a state badge (its own icon and color) and a ribbon: "→ owner", "→ chosen person", "Keeps here", "Locked", "Detached" or "→ Unknown person". Imora: a colored ribbon with the destination or the action, no icon badge
 - [ ] [fork] Faces staged as detached are shown greyed out
-- [ ] [fork] Every flagged face starts in the "move to owner" state
-- [ ] [fork] "Select all N" button selects every flagged face, including ones not loaded yet
+- [x] [fork] Every flagged face starts in the "move to owner" state
+- [x] [fork] "Select all N" button selects every flagged face, including ones not loaded yet
 - [ ] [fork] "Reset" button returns every face to the default state and clears the selection
-- [ ] [fork] "Load more (N remaining)" loads the flagged grid in chunks of 48
+- [ ] [fork] "Load more (N remaining)" loads the flagged grid in chunks of 48. Imora: every flagged face loads at once
 - [ ] [fork] "Rest of this cluster (N)" section lists faces the scan did not flag, 48 per page, so they can be added to the move
 - [ ] [fork] Rest tiles can be ticked to add them to the same Apply. They show a "→ {destination}" or "Staged" ribbon plus an "Added to Apply: N" counter
 - [ ] [fork] Rest tiles can only be added once a valid destination is chosen. Unticking always works
@@ -2609,21 +2610,21 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] [fork] "Load more (N remaining)" for the rest section
 - [ ] [fork] Rest load error with Retry. "Move entire cluster" stays disabled until the rest loads
 - [ ] [fork] "The scan flagged every face in this cluster" empty state for the rest section
-- [ ] [fork] "Move entire cluster" button. After confirmation ("Move the entire cluster?", "Move all N") it moves every face to the chosen destination and removes the empty cluster
+- [~] [fork] "Move entire cluster" button. After confirmation ("Move the entire cluster?", "Move all N") it moves every face to the chosen destination and removes the empty cluster. Imora: no confirmation after picking the person
 - [ ] [fork] Warnings for a self-destination ("That's the cluster you're reviewing") and for no destination ("Pick a destination before adding faces")
-- [ ] [fork] Apply button "Apply · N faces" (or "+ M added") sends one resolve request covering every staged state plus the added rest faces
+- [~] [fork] Apply button "Apply · N faces" (or "+ M added") sends one resolve request covering every staged state plus the added rest faces. Imora: the button reads "Apply", without a face count
 - [ ] [fork] Apply is blocked when added faces have no valid destination, with an explanation next to the button
-- [ ] [fork] An Apply that includes detached faces asks for a red confirmation first: "Discard N faces as 'not a face'?"
-- [ ] [fork] After a successful apply, a toast reports moved, kept, locked, new cluster, detached and skipped counts, then the page returns to /scan
-- [ ] [fork] Dismissible apply error banner with translated reasons: job conflict, cluster gone, destination gone, stale page, too many faces (with the limit), or the server message
+- [x] [fork] An Apply that includes detached faces asks for a red confirmation first: "Discard N faces as 'not a face'?". Imora: titled "Remove faces for good?"
+- [x] [fork] After a successful apply, a toast reports moved, kept, locked, new cluster, detached and skipped counts, then the page returns to /scan
+- [~] [fork] Dismissible apply error banner with translated reasons: job conflict, cluster gone, destination gone, stale page, too many faces (with the limit), or the server message. Imora: a toast with the server's message
 
 #### Guided actions (bulk bar on the selection)
-- [ ] [fork] "Move to owner": send the selected faces to the scan's suspected owner. This is the default
-- [ ] [fork] "Keep here": the face stays, and the scan's suggestion is declined
-- [ ] [fork] "Confirm & lock": pin the face to this person permanently so no future scan flags it
-- [ ] [fork] "Move to person...": opens the person picker and moves the faces to any person, with an optional lock
-- [ ] [fork] "Unknown person": move the faces into a new unnamed cluster and lock them there
-- [ ] [fork] "Not a face": detach the faces permanently. This is the one irreversible action and its button is tinted red
+- [x] [fork] "Move to owner": send the selected faces to the scan's suspected owner. This is the default
+- [x] [fork] "Keep here": the face stays, and the scan's suggestion is declined
+- [x] [fork] "Confirm & lock": pin the face to this person permanently so no future scan flags it
+- [x] [fork] "Move to person...": opens the person picker and moves the faces to any person, with an optional lock
+- [x] [fork] "Unknown person": move the faces into a new unnamed cluster and lock them there
+- [x] [fork] "Not a face": detach the faces permanently. This is the one irreversible action and its button is tinted red
 
 #### Destinations
 - [ ] [fork] Destination cards are sorted by how many faces route to each
@@ -2636,51 +2637,51 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] [fork] "Choose someone else..." button opens the person picker (without the lock option) to pick any destination
 
 #### Person picker
-- [ ] [fork] Picker modal "Move N faces to...": "Any person or cluster in the library, including ones this scan did not suggest"
-- [ ] [fork] Search box queries that owner's people on the server
-- [ ] [fork] Each row shows a thumbnail, the name or "Unnamed cluster", and the face count (with a short id for unnamed people)
+- [~] [fork] Picker modal "Move N faces to...": "Any person or cluster in the library, including ones this scan did not suggest". Imora: no subtitle
+- [x] [fork] Search box queries that owner's people on the server
+- [~] [fork] Each row shows a thumbnail, the name or "Unnamed cluster", and the face count (with a short id for unnamed people). Imora: no short id for unnamed people
 - [ ] [fork] The scan's suggested person is labelled "this scan's suggestion"
-- [ ] [fork] "Lock so it won't re-flag" checkbox, on by default. It is hidden when the picker only chooses a destination
-- [ ] [fork] "Create new person '{query}'" row creates a named person for that owner and picks it
-- [ ] [fork] Load error, create error and "No matches" states
+- [x] [fork] "Lock so it won't re-flag" checkbox, on by default. It is hidden when the picker only chooses a destination. Imora: a "Confirm & lock the moved faces" toggle
+- [x] [fork] "Create new person '{query}'" row creates a named person for that owner and picks it
+- [x] [fork] Load error, create error and "No matches" states
 
 #### People list (manual review browser)
-- [ ] [fork] "Browse people" page at /admin/face-cleanup/people
-- [ ] [fork] Owner dropdown listing all users. It only appears when there is more than one user
-- [ ] [fork] Starting owner: the last owner browsed (saved across reloads), else the admin's own account, else the first user
-- [ ] [fork] Search of this owner's people, with a 300ms delay after typing
-- [ ] [fork] Count of loaded people out of the total
-- [ ] [fork] Grid of people tiles showing a thumbnail or placeholder, the name or "Unnamed cluster", and the face count. Each tile opens manual review
-- [ ] [fork] More people load automatically as you scroll
-- [ ] [fork] Error states: first page failed (full-page Retry) and a later page failed (inline Retry, already loaded rows stay)
-- [ ] [fork] Empty states: "No users found.", "This owner has no recognized people yet.", "No people match your search."
+- [x] [fork] "Browse people" page at /admin/face-cleanup/people
+- [x] [fork] Owner dropdown listing all users. It only appears when there is more than one user
+- [x] [fork] Starting owner: the last owner browsed (saved across reloads), else the admin's own account, else the first user
+- [x] [fork] Search of this owner's people, with a 300ms delay after typing
+- [x] [fork] Count of loaded people out of the total
+- [x] [fork] Grid of people tiles showing a thumbnail or placeholder, the name or "Unnamed cluster", and the face count. Each tile opens manual review
+- [~] [fork] More people load automatically as you scroll. Imora: a "Load more" button
+- [ ] [fork] Error states: first page failed (full-page Retry) and a later page failed (inline Retry, already loaded rows stay). Imora: a toast only
+- [~] [fork] Empty states: "No users found.", "This owner has no recognized people yet.", "No people match your search." Imora: "No people yet." and "Nobody matches that name.", no empty state for users
 
 #### Manual review (per person)
-- [ ] [fork] Manual review page at /admin/face-cleanup/people/{personId}. It has a back link to Manual review and a header with the name, the loaded count out of the total, the face count and the owner id
-- [ ] [fork] Face grid of all the person's faces, 48 per page, loading more as you scroll
-- [ ] [fork] Every face starts as "Keep", shown by having no badge
-- [ ] [fork] Click a tile to select it. Shift-click selects a range
-- [ ] [fork] "Select all loaded (N)" button
-- [ ] [fork] "Clear" selection button
-- [ ] [fork] "Move entire cluster": pick a person, confirm, then every face in the cluster moves there
+- [~] [fork] Manual review page at /admin/face-cleanup/people/{personId}. It has a back link to Manual review and a header with the name, the loaded count out of the total, the face count and the owner id. Imora: the header shows the name and face count only
+- [~] [fork] Face grid of all the person's faces, 48 per page, loading more as you scroll. Imora: a "Load more" button
+- [x] [fork] Every face starts as "Keep", shown by having no badge
+- [x] [fork] Click a tile to select it. Shift-click selects a range
+- [x] [fork] "Select all loaded (N)" button
+- [x] [fork] "Clear" selection button
+- [~] [fork] "Move entire cluster": pick a person, confirm, then every face in the cluster moves there. Imora: no confirmation after picking the person
 - [ ] [fork] Info button opens the help modal in manual mode, with "Keep" marked as the default
-- [ ] [fork] Bulk actions: "Move to person..." (picker with lock option), "Confirm & lock", "Unknown person", "Not a face", "Unmark" (returns the selection to Keep)
-- [ ] [fork] Tally chips for moved, locked, unknown and detached faces
-- [ ] [fork] "Apply · N faces" is enabled only when something is staged. Kept faces are never sent
-- [ ] [fork] Detached faces need a red confirmation before applying
-- [ ] [fork] After apply, a summary toast appears and the page reloads. If the person is now gone or empty, it returns to the people list
-- [ ] [fork] Dismissible apply error banner, with a separate message for a job conflict
-- [ ] [fork] Load error with Retry, and a "No faces to review" empty state
+- [x] [fork] Bulk actions: "Move to person..." (picker with lock option), "Confirm & lock", "Unknown person", "Not a face", "Unmark" (returns the selection to Keep)
+- [~] [fork] Tally chips for moved, locked, unknown and detached faces. Imora: a line of text instead of chips
+- [~] [fork] "Apply · N faces" is enabled only when something is staged. Kept faces are never sent. Imora: "Apply" is enabled whenever faces are listed and does nothing when nothing is staged
+- [x] [fork] Detached faces need a red confirmation before applying
+- [~] [fork] After apply, a summary toast appears and the page reloads. If the person is now gone or empty, it returns to the people list. Imora: always goes back to the people list
+- [~] [fork] Dismissible apply error banner, with a separate message for a job conflict. Imora: a toast with the server's message
+- [~] [fork] Load error with Retry, and a "No faces to review" empty state. Imora: a toast without Retry
 
 #### Resolutions
-- [ ] [fork] Resolutions page at /admin/face-cleanup/resolutions lists "not this person" decisions. The subtitle explains that moves and confirmations are not listed here
-- [ ] [fork] Source filter chips: All sources, Admin cleanup, User reviews
-- [ ] [fork] Each row shows a colored source marker (violet for cleanup, green for user review), the face thumbnail, "not {name}", "in {space}", the source label, "by {actor}", the date and the target's thumbnail
-- [ ] [fork] Target labels tell an unnamed person ("Unnamed cluster") apart from a deleted one ("Deleted target")
-- [ ] [fork] "Undo" button on each row removes that decision, shows the toast "Undone" and reloads
-- [ ] [fork] "Load more (N remaining)" loads 50 rows at a time
-- [ ] [fork] Empty state "No decisions recorded yet" with a button back to Face cleanup
-- [ ] [fork] Empty state when the filter hides every row: it says which source is empty and how many rows are hidden, with "Show all sources" and Load more buttons
+- [~] [fork] Resolutions page at /admin/face-cleanup/resolutions lists "not this person" decisions. The subtitle explains that moves and confirmations are not listed here. Imora: the subtitle does not mention moves and confirmations
+- [x] [fork] Source filter chips: All sources, Admin cleanup, User reviews
+- [~] [fork] Each row shows a colored source marker (violet for cleanup, green for user review), the face thumbnail, "not {name}", "in {space}", the source label, "by {actor}", the date and the target's thumbnail. Imora: no colored source marker
+- [x] [fork] Target labels tell an unnamed person ("Unnamed cluster") apart from a deleted one ("Deleted target")
+- [x] [fork] "Undo" button on each row removes that decision, shows the toast "Undone" and reloads
+- [~] [fork] "Load more (N remaining)" loads 50 rows at a time. Imora: no remaining count
+- [~] [fork] Empty state "No decisions recorded yet" with a button back to Face cleanup. Imora: "No resolutions yet." without a button
+- [~] [fork] Empty state when the filter hides every row: it says which source is empty and how many rows are hidden, with "Show all sources" and Load more buttons. Imora: no hidden row count
 - [ ] [fork] Load error with Retry
 
 #### Declined
@@ -2691,24 +2692,24 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] [fork] The crumb for the current page is never a link. Earlier crumbs are
 
 #### Face photo modal
-- [ ] [fork] Each face tile shows a month and year pill and a magnifier button, "View the original photo"
+- [~] [fork] Each face tile shows a month and year pill and a magnifier button, "View the original photo". Imora: the date pill only, no magnifier
 - [ ] [fork] "Original photo" modal shows the full preview with a box around the clicked face and "Taken {date}"
 - [ ] [fork] Previous and next buttons with an "i / N" counter move through the faces loaded in that grid
 - [ ] [fork] "Select this face" toggle in the modal. It follows the same add rule as the grid it was opened from
 
 #### Review dock and help modal
-- [ ] [fork] Bottom dock pinned as the page footer. With nothing selected it shows the tally chips (faded when zero), "every face accounted for" and the Apply button
-- [ ] [fork] With a selection, the dock becomes a bulk bar: "N selected", the action buttons, a help button and "Clear"
-- [ ] [fork] Hovering or focusing an action shows a tip popover, and a hint row describes "{action} · On apply: {effect}"
-- [ ] [fork] Guided tally chips: → owner (or "→ suggested owner" when there are several), Keep, Locked, → other, Unknown, Detach, plus "+N added → name"
+- [~] [fork] Bottom dock pinned as the page footer. With nothing selected it shows the tally chips (faded when zero), "every face accounted for" and the Apply button. Imora: a sticky bar with a text tally and Apply
+- [~] [fork] With a selection, the dock becomes a bulk bar: "N selected", the action buttons, a help button and "Clear". Imora: no help button
+- [~] [fork] Hovering or focusing an action shows a tip popover, and a hint row describes "{action} · On apply: {effect}". Imora: a native tooltip with a short hint, on hover only
+- [~] [fork] Guided tally chips: → owner (or "→ suggested owner" when there are several), Keep, Locked, → other, Unknown, Detach, plus "+N added → name". Imora: a line of text, nothing for added faces
 - [ ] [fork] Help modal "What do these actions do?" explains each action: its colored rail, what it means, what happens on apply, a "(default)" badge in manual mode, and a footer saying where undo lives
 
 #### Keyboard shortcuts
-- [ ] [fork] Shift+click a face tile to select the range from the last clicked tile, in the guided flagged grid and the manual grid
+- [x] [fork] Shift+click a face tile to select the range from the last clicked tile, in the guided flagged grid and the manual grid
 - [ ] [fork] ArrowLeft / ArrowRight in the face photo modal go to the previous / next face
 - [ ] [fork] Space in the face photo modal toggles selection of the current face
-- [ ] [fork] Escape or a backdrop click cancels the confirm dialogs (approve, move entire cluster, not a face confirmation)
-- [ ] [fork] Bulk bar actions can be reached with the keyboard, and focusing one shows the same hint as hovering
+- [~] [fork] Escape or a backdrop click cancels the confirm dialogs (approve, move entire cluster, not a face confirmation). Imora: moving an entire cluster has no confirmation
+- [~] [fork] Bulk bar actions can be reached with the keyboard, and focusing one shows the same hint as hovering. Imora: reachable, but the hint is a hover tooltip only
 
 ### Imora only
 - [x] Creating a user also sets their storage label.
