@@ -3,8 +3,11 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Mutex,
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -23,14 +26,80 @@ pub enum Payload {
     Image(Vec<u8>),
 }
 
+/// `/server/ml-health` answers from a 30 second cache.
+const HEALTH_TTL: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub struct MachineLearning {
     http: reqwest::Client,
     healthy: Mutex<HashMap<String, bool>>,
     cache: Mutex<VecDeque<(String, String)>>,
+    /// with availability checks off every server counts as healthy, tried in the configured order.
+    checks_enabled: AtomicBool,
+    health: tokio::sync::Mutex<Option<(bool, Instant)>>,
+}
+
+/// `IMMICH_MACHINE_LEARNING_CLOSE_CONNECTIONS` asks for `Connection: close` on every request.
+fn close_connections() -> bool {
+    std::env::var("IMMICH_MACHINE_LEARNING_CLOSE_CONNECTIONS").is_ok_and(|v| v == "true")
 }
 
 impl MachineLearning {
+    fn with_headers(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if close_connections() { request.header("connection", "close") } else { request }
+    }
+
+    /// `setHealthy`, logging each change like gallery.
+    fn set_healthy(&self, url: &str, healthy: bool) {
+        let mut map = self.healthy.lock().unwrap();
+        if map.get(url) != Some(&healthy) {
+            tracing::info!("Machine learning server became {} ({url}).", if healthy { "healthy" } else { "unhealthy" });
+        }
+        map.insert(url.to_string(), healthy);
+    }
+
+    fn is_healthy(&self, url: &str) -> bool {
+        !self.checks_enabled.load(Ordering::Relaxed) || self.healthy.lock().unwrap().get(url).copied().unwrap_or(false)
+    }
+
+    /// `GET <url>/ping`, true on a 2xx answer within `timeout`.
+    async fn ping_url(&self, url: &str, timeout: Duration) -> bool {
+        let Ok(endpoint) = url::Url::parse(url).and_then(|base| base.join("ping")) else { return false };
+        let request = self.with_headers(self.http.get(endpoint)).timeout(timeout).send();
+        matches!(request.await, Ok(response) if response.status().is_success())
+    }
+
+    /// `ping` for `getMlHealth`: the first configured server, cached for 30 seconds, concurrent
+    /// callers share one request.
+    pub async fn health(&self, urls: &[String]) -> bool {
+        let mut cached = self.health.lock().await;
+        if let Some((value, at)) = *cached
+            && at.elapsed() < HEALTH_TTL
+        {
+            return value;
+        }
+        let value = match urls.first() {
+            Some(url) => self.ping_url(url, Duration::from_millis(2000)).await,
+            None => false,
+        };
+        *cached = Some((value, Instant::now()));
+        value
+    }
+
+    /// one round of `tick`: forgets servers no longer configured and pings the others.
+    async fn check_all(&self, config: &crate::system_config::MachineLearningConfig) {
+        self.healthy.lock().unwrap().retain(|url, _| config.urls.contains(url));
+        let enabled = config.enabled && config.availability_checks.enabled;
+        self.checks_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            return;
+        }
+        let timeout = Duration::from_millis(config.availability_checks.timeout);
+        let checks = config.urls.iter().map(|url| async move { (url, self.ping_url(url, timeout).await) });
+        for (url, healthy) in futures_util::future::join_all(checks).await {
+            self.set_healthy(url, healthy);
+        }
+    }
     fn cached(&self, key: &str) -> Option<String> {
         let mut cache = self.cache.lock().unwrap();
         let index = cache.iter().position(|(k, _)| k == key)?;
@@ -59,11 +128,8 @@ impl MachineLearning {
         timeout: Option<Duration>,
     ) -> anyhow::Result<Value> {
         let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-        let ordered: Vec<&String> = {
-            let healthy = self.healthy.lock().unwrap();
-            let is_healthy = |url: &String| healthy.get(url).copied().unwrap_or(false);
-            urls.iter().filter(|u| is_healthy(u)).chain(urls.iter().filter(|u| !is_healthy(u))).collect()
-        };
+        let ordered: Vec<&String> =
+            urls.iter().filter(|u| self.is_healthy(u)).chain(urls.iter().filter(|u| !self.is_healthy(u))).collect();
         async fn within<T>(
             deadline: Option<tokio::time::Instant>,
             future: impl std::future::Future<Output = T>,
@@ -77,7 +143,7 @@ impl MachineLearning {
         for url in ordered {
             // `new URL('predict', url)`, which replaces the last path segment.
             let Ok(endpoint) = url::Url::parse(url).and_then(|base| base.join("predict")) else {
-                self.healthy.lock().unwrap().insert(url.clone(), false);
+                self.set_healthy(url, false);
                 continue;
             };
             let form = reqwest::multipart::Form::new().text("entries", entries.to_string());
@@ -90,7 +156,7 @@ impl MachineLearning {
                         .mime_str("application/octet-stream")?,
                 ),
             };
-            let request = self.http.post(endpoint).multipart(form).send();
+            let request = self.with_headers(self.http.post(endpoint)).multipart(form).send();
             match within(deadline, request).await {
                 // the budget is spent, the remaining servers cannot be tried.
                 Err(()) => anyhow::bail!("machine learning request timed out"),
@@ -98,7 +164,7 @@ impl MachineLearning {
                     let body = within(deadline, response.json::<Value>())
                         .await
                         .map_err(|()| anyhow::anyhow!("machine learning request timed out"))??;
-                    self.healthy.lock().unwrap().insert(url.clone(), true);
+                    self.set_healthy(url, true);
                     return Ok(body);
                 }
                 Ok(Ok(response)) => {
@@ -110,7 +176,7 @@ impl MachineLearning {
                 }
                 Ok(Err(error)) => tracing::warn!("Machine learning request to \"{url}\" failed {error}"),
             }
-            self.healthy.lock().unwrap().insert(url.clone(), false);
+            self.set_healthy(url, false);
         }
         anyhow::bail!("Machine learning request '{entries}' failed for all URLs")
     }
@@ -155,4 +221,26 @@ impl MachineLearning {
         self.remember(key, embedding.clone());
         Ok(embedding)
     }
+}
+
+/// gallery's availability checks, `setup` on every config load: pings each server on the configured
+/// interval, the config is read again every round so changes apply on the next one.
+pub fn start_checks(state: crate::state::AppState) {
+    tokio::spawn(async move {
+        loop {
+            let config = crate::system_config::SystemConfig::load(&mut state.db()).await;
+            let interval = match config {
+                Ok(config) => {
+                    let ml = config.machine_learning;
+                    state.machine_learning.check_all(&ml).await;
+                    ml.availability_checks.interval
+                }
+                Err(error) => {
+                    tracing::warn!("could not read the config for machine learning checks: {error:?}");
+                    30_000
+                }
+            };
+            tokio::time::sleep(Duration::from_millis(interval.max(1_000))).await;
+        }
+    });
 }

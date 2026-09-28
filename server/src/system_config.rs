@@ -147,7 +147,6 @@ pub async fn load_value(db: &mut toasty::Db) -> ApiResult<Value> {
 pub struct SystemConfig {
     pub oauth: OAuthConfig,
     pub password_login: Toggle,
-    pub image: ImageConfig,
     pub server: ServerConfig,
     pub trash: TrashConfig,
     pub user: UserConfig,
@@ -158,16 +157,6 @@ pub struct SystemConfig {
     pub ffmpeg: FfmpegConfig,
     pub machine_learning: MachineLearningConfig,
     pub memories: MemoriesConfig,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ImageConfig {
-    pub thumbnail: ThumbnailConfig,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ThumbnailConfig {
-    pub quality: u8,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -255,10 +244,20 @@ pub struct FfmpegConfig {
 pub struct MachineLearningConfig {
     pub enabled: bool,
     pub urls: Vec<String>,
+    pub availability_checks: AvailabilityChecks,
     pub clip: ClipConfig,
     pub duplicate_detection: Toggle,
     pub facial_recognition: FacialRecognitionConfig,
     pub ocr: Toggle,
+}
+
+/// `machineLearning.availabilityChecks`, times in milliseconds.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailabilityChecks {
+    pub enabled: bool,
+    pub timeout: u64,
+    pub interval: u64,
 }
 
 /// the memory type switches, `types` wins over the legacy `birthday` and `recentTrips`.
