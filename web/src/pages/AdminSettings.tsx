@@ -1,12 +1,13 @@
 import { Title } from "@solidjs/meta";
 import { revalidate, useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
 
 import { ApiError } from "../api";
 import { type SystemConfig, systemConfig } from "../admin/api";
 import Alert from "../components/Alert";
 import ConfirmDialog from "../components/ConfirmDialog";
+import StorageTemplate, { type StorageTemplateValue, templateOptions } from "../admin/StorageTemplate";
 import Dialog from "../components/Dialog";
 import { ADMIN_SETTINGS } from "../components/Sidebar";
 import Spinner from "../components/Spinner";
@@ -94,6 +95,23 @@ function Select(props: {
         <For each={props.options}>{([value, label]) => <option value={value}>{label}</option>}</For>
       </select>
     </label>
+  );
+}
+
+function StorageTemplateSection(props: {
+  value: StorageTemplateValue;
+  onChange: (value: StorageTemplateValue) => void;
+}) {
+  const options = createMemo(() => templateOptions());
+  const me = createMemo(() => getMe());
+  return (
+    <StorageTemplate
+      value={props.value}
+      onChange={props.onChange}
+      options={options()}
+      label={me()?.storageLabel || me()?.id || ""}
+      userId={me()?.id ?? ""}
+    />
   );
 }
 
@@ -443,6 +461,20 @@ const SECTIONS: Section[] = [
           checked={c.server.publicUsers}
           onChange={(v) => set("server.publicUsers", v)}
         />
+      </Group>
+    ),
+  },
+  {
+    key: "storage-template",
+    paths: ["storageTemplate"],
+    render: (c, set) => (
+      <Group title="Storage template">
+        <p class="pt-2 text-[14px] muted">
+          Organizes the files of new uploads into folders built from the template, like Gallery's storage template.
+        </p>
+        <Loading fallback={<Spinner />}>
+          <StorageTemplateSection value={c.storageTemplate} onChange={(v) => set("storageTemplate", v)} />
+        </Loading>
       </Group>
     ),
   },
