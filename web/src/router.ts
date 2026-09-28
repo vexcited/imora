@@ -24,6 +24,17 @@ export const Router = createRouter({
         { path: ["/search", "/search/photos/:assetId"], component: lazy(() => import("./pages/Search")) },
         { path: "/explore", component: lazy(() => import("./pages/Explore")) },
         { path: "/places", component: lazy(() => import("./pages/Places")) },
+        { path: ["/map", "/map/photos/:assetId"], component: lazy(() => import("./pages/MapPage")) },
+        { path: "/utilities", component: lazy(() => import("./pages/Utilities")) },
+        { path: "/utilities/geolocation", component: lazy(() => import("./pages/Geolocation")) },
+        {
+          path: ["/utilities/duplicates", "/utilities/duplicates/photos/:assetId"],
+          component: lazy(() => import("./pages/Duplicates")),
+        },
+        {
+          path: ["/utilities/large-files", "/utilities/large-files/photos/:assetId"],
+          component: lazy(() => import("./pages/LargeFiles")),
+        },
         {
           path: ["/recently-added", "/recently-added/photos/:assetId"],
           component: lazy(() => import("./pages/RecentlyAdded")),
@@ -42,6 +53,11 @@ export const Router = createRouter({
         { path: "/admin/queues/:name", component: lazy(() => import("./pages/AdminQueue")) },
         { path: "/admin/server-status", component: lazy(() => import("./pages/AdminServerStats")) },
         { path: "/admin/storage-migration", component: lazy(() => import("./pages/AdminStorageMigration")) },
+        { path: "/admin/face-cleanup", component: lazy(() => import("./pages/AdminFaceCleanup")) },
+        { path: "/admin/face-cleanup/people", component: lazy(() => import("./pages/AdminFacePeople")) },
+        { path: "/admin/face-cleanup/resolutions", component: lazy(() => import("./pages/AdminFaceResolutions")) },
+        { path: "/admin/face-cleanup/people/:personId", component: lazy(() => import("./pages/AdminFaceReview")) },
+        { path: "/admin/face-cleanup/:personId", component: lazy(() => import("./pages/AdminFaceReview")) },
         {
           path: ["/admin/settings", "/admin/settings/:section"],
           component: lazy(() => import("./pages/AdminSettings")),

@@ -15,10 +15,13 @@ import IconCompass from "~icons/tabler/compass";
 import IconHeart from "~icons/tabler/heart";
 import IconAlbum from "~icons/tabler/library-photo";
 import IconLink from "~icons/tabler/link";
+import IconMap from "~icons/tabler/map-2";
+import IconTools from "~icons/tabler/tool";
 import IconPhoto from "~icons/tabler/photo";
 import IconSettings from "~icons/tabler/settings";
 import IconShield from "~icons/tabler/shield-lock";
 import IconStack from "~icons/tabler/stack-2";
+import IconFaceId from "~icons/tabler/face-id";
 import IconTransfer from "~icons/tabler/transfer";
 import IconUserCog from "~icons/tabler/user-cog";
 import IconUsers from "~icons/tabler/users";
@@ -205,6 +208,7 @@ export default function Sidebar(props: { user: User; open: boolean; onClose: () 
         ],
       },
     ];
+    if (features()?.map) items.push({ href: "/map", label: "Map", icon: IconMap });
     if (p.memories.enabled && p.memories.sidebarWeb)
       items.push({ href: "/memories", label: "Memories", icon: IconCards });
     if (p.people.enabled && p.people.sidebarWeb) items.push({ href: "/people", label: "People", icon: IconUsers });
@@ -227,6 +231,7 @@ export default function Sidebar(props: { user: User; open: boolean; onClose: () 
     ];
     if (preferences().recentlyAdded.sidebarWeb)
       items.push({ href: "/recently-added", label: "Recently added", icon: IconClockPlus });
+    items.push({ href: "/utilities", label: "Utilities", icon: IconTools });
     items.push({ href: "/archive", label: "Archive", icon: IconArchive });
     items.push({ href: "/locked", label: "Locked folder", icon: IconLock });
     if (features()?.trash) items.push({ href: "/trash", label: "Trash", icon: IconTrash });
@@ -241,6 +246,7 @@ export default function Sidebar(props: { user: User; open: boolean; onClose: () 
     { href: "/admin/queues", label: "Job queues", icon: IconStack },
     { href: "/admin/server-status", label: "Server stats", icon: IconChartBar },
     { href: "/admin/storage-migration", label: "Storage migration", icon: IconTransfer },
+    { href: "/admin/face-cleanup", label: "Face cleanup", icon: IconFaceId },
     { href: "/admin/settings", label: "System settings", icon: IconShield, children: () => ADMIN_SETTINGS },
   ];
 
