@@ -162,6 +162,9 @@ pub mod perm {
       AssetUpdate => Some("asset.update");
       AssetDelete => Some("asset.delete");
       StackRead => Some("stack.read");
+      StackCreate => Some("stack.create");
+      StackUpdate => Some("stack.update");
+      StackDelete => Some("stack.delete");
       PersonRead => Some("person.read");
       PersonCreate => Some("person.create");
       PersonUpdate => Some("person.update");

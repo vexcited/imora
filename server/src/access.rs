@@ -29,6 +29,8 @@ pub enum Permission {
     ActivityCreate,
     ActivityDelete,
     StackRead,
+    StackUpdate,
+    StackDelete,
     TimelineRead,
     TimelineDownload,
     ArchiveRead,
@@ -66,6 +68,8 @@ impl Permission {
             Self::ActivityCreate => "activity.create",
             Self::ActivityDelete => "activity.delete",
             Self::StackRead => "stack.read",
+            Self::StackUpdate => "stack.update",
+            Self::StackDelete => "stack.delete",
             Self::TimelineRead => "timeline.read",
             Self::TimelineDownload => "timeline.download",
             Self::ArchiveRead => "archive.read",
@@ -144,7 +148,7 @@ pub async fn check(
             person_owner(db, user, ids).await?
         }
         Permission::PersonCreate | Permission::FaceDelete => face_owner(db, user, ids).await?,
-        Permission::StackRead => {
+        Permission::StackRead | Permission::StackUpdate | Permission::StackDelete => {
             let mut sql = Sql::default();
             let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
             sql.push(&format!(r#"select "stack"."id" from "stack" where "stack"."id" = any({ids}) and "stack"."ownerId" = {user}::uuid"#));

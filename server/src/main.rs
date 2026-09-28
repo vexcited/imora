@@ -27,6 +27,7 @@ mod server_stats;
 mod shared_links;
 mod smtp;
 mod socket;
+mod stacks;
 mod state;
 mod storage_migration;
 mod system_config;

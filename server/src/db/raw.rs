@@ -50,6 +50,11 @@ impl Sql {
         Ok(self.try_rows(db).await?)
     }
 
+    /// runs the statement and returns how many rows it returned.
+    pub async fn execute(self, db: &mut dyn toasty::Executor) -> ApiResult<usize> {
+        Ok(self.rows(db).await?.len())
+    }
+
     /// runs the statement, handing database errors back as text, to tell constraint violations apart.
     pub async fn try_execute(self, db: &mut dyn toasty::Executor) -> Result<usize, String> {
         self.try_rows(db).await.map(|rows| rows.len()).map_err(|error| format!("{error:?}"))

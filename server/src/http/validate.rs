@@ -1024,6 +1024,27 @@ impl Validator<'_> {
         Some(ids)
     }
 
+    /// `z.array(z.uuidv4()).min(min)`. like zod, the minimum still runs after a type error on any value
+    /// with a `length`: a string counts its utf-16 units, other objects compare their `length` key.
+    pub fn uuid_list_min(&mut self, key: &str, min: usize) -> Option<Vec<Uuid>> {
+        let value = self.field(key).cloned();
+        let ids = self.uuid_list(key, false);
+        let short = match &value {
+            Some(Value::Array(items)) => (items.len() < min).then_some("array"),
+            Some(Value::String(text)) => (text.encode_utf16().count() < min).then_some("string"),
+            Some(Value::Object(object)) => match object.get("length") {
+                None | Some(Value::Null) => None,
+                Some(length) => (!length.as_f64().is_some_and(|l| l >= min as f64)).then_some("unknown"),
+            },
+            _ => None,
+        };
+        if let Some(origin) = short {
+            let path = self.path(key);
+            self.issues.push(too_small(origin, min, path));
+        }
+        ids
+    }
+
     /// gallery's `toEmail.optional()`, lowercased.
     pub fn optional_email(&mut self, key: &str) -> Option<String> {
         self.field(key)?;

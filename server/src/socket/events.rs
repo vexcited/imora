@@ -72,6 +72,11 @@ pub fn assets_restored(state: &AppState, user_id: Uuid, asset_ids: &[Uuid]) {
 }
 
 /// `AlbumUpdate`, every member of the album is told, the one who changed it included.
+/// `onStackCreate`, `onStackUpdate`, `onStackDelete` and `onStacksDelete`.
+pub fn stack_updated(state: &AppState, user_id: Uuid) {
+    state.socket.send("on_asset_stack_update", &user_id.to_string(), vec![]);
+}
+
 pub fn album_updated(state: &AppState, album_id: Uuid, user_ids: &[Uuid]) {
     for user in user_ids {
         state.socket.send("on_album_update", &user.to_string(), vec![Value::from(album_id.to_string())]);

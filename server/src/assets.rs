@@ -791,49 +791,6 @@ pub async fn ocr(db: &mut toasty::Db, auth: &AuthContext, id: Uuid) -> ApiResult
     Ok(sql.text(db).await?.unwrap_or_else(|| "[]".into()))
 }
 
-/// `StackService.get`: the primary asset first, then the others.
-pub async fn stack(db: &mut toasty::Db, auth: &AuthContext, id: Uuid) -> ApiResult<Value> {
-    access::require(db, auth, Permission::StackRead, &[id]).await?;
-    let mut sql = Sql::default();
-    let stack = sql.param(id);
-    sql.push(&format!(
-        r#"select row_to_json(t)::text from (
-        select "stack".*, (select coalesce(json_agg(agg), '[]') from (
-          select "asset".*, (select coalesce(json_agg(agg), '[]') from (
-            select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag"
-            inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "tag_asset"."assetId" = "asset"."id"
-          ) as agg) as "tags", to_json("exifInfo") as "exifInfo"
-          from "asset" inner join lateral (
-            select "asset_exif"."assetId", "asset_exif"."autoStackId", "asset_exif"."bitsPerSample", "asset_exif"."city",
-              "asset_exif"."colorspace", "asset_exif"."country", "asset_exif"."dateTimeOriginal", "asset_exif"."description",
-              "asset_exif"."exifImageHeight", "asset_exif"."exifImageWidth", "asset_exif"."exposureTime",
-              "asset_exif"."fileSizeInByte", "asset_exif"."fNumber", "asset_exif"."focalLength", "asset_exif"."fps",
-              "asset_exif"."iso", "asset_exif"."latitude", "asset_exif"."lensModel", "asset_exif"."livePhotoCID",
-              "asset_exif"."longitude", "asset_exif"."make", "asset_exif"."model", "asset_exif"."modifyDate",
-              "asset_exif"."orientation", "asset_exif"."profileDescription", "asset_exif"."projectionType",
-              "asset_exif"."rating", "asset_exif"."state", "asset_exif"."tags", "asset_exif"."timeZone"
-            from "asset_exif" where "asset_exif"."assetId" = "asset"."id"
-          ) as "exifInfo" on true
-          where "asset"."deletedAt" is null and "asset"."stackId" = "stack"."id" and "asset"."visibility" in ('archive', 'timeline')
-          order by "asset"."fileCreatedAt" asc
-        ) as agg) as "assets"
-        from "stack" where "id" = {stack}::uuid
-      ) as t"#
-    ));
-    let text = sql.text(db).await?.ok_or_else(|| ApiError::bad_request("Asset stack not found"))?;
-    let stack: Value = serde_json::from_str(&text)?;
-    let primary = stack["primaryAssetId"].clone();
-    let assets = stack["assets"].as_array().cloned().unwrap_or_default();
-    let options = MapOptions { viewer: Some(auth.user.id), ..Default::default() };
-    let ordered: Vec<Value> = assets
-        .iter()
-        .filter(|a| a["id"] == primary)
-        .chain(assets.iter().filter(|a| a["id"] != primary))
-        .map(|asset| map_asset(asset, &options))
-        .collect();
-    Ok(json!({ "id": stack["id"], "primaryAssetId": primary, "assets": ordered }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
