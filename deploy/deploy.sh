@@ -14,22 +14,33 @@ cargo zigbuild --release --target "$target.2.36"
 
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-cp "target/$target/release/imora" deploy/imora.service "$staging/"
+cp "target/$target/release/imora" deploy/imora.service deploy/imora-ml.service "$staging/"
 cp -R web/dist "$staging/web"
 
 tar czf - -C "$staging" . | ssh "$host" "pct exec $ct -- bash -c '
   set -euo pipefail
   rm -rf /opt/imora.next && mkdir -p /opt/imora.next && tar xzf - -C /opt/imora.next
   install -m 0644 /opt/imora.next/imora.service /etc/systemd/system/imora.service
+  install -m 0644 /opt/imora.next/imora-ml.service /etc/systemd/system/imora-ml.service
+  # onnx runtime and openvino for the machine learning service, taken once from the wheel gallery
+  # installed, the libraries find each other next to themselves.
+  wheel=/opt/immich/app/machine-learning/ml-venv/lib/python3.13/site-packages/onnxruntime/capi
+  if [ ! -e /opt/imora-onnxruntime/libonnxruntime.so ] && [ -d \$wheel ]; then
+    mkdir -p /opt/imora-onnxruntime
+    cp -a \$wheel/lib*.so* /opt/imora-onnxruntime/
+    ln -sf \$(cd /opt/imora-onnxruntime && ls libonnxruntime.so.* | head -1) /opt/imora-onnxruntime/libonnxruntime.so
+    chown -R root:root /opt/imora-onnxruntime && chmod -R u=rwX,go=rX /opt/imora-onnxruntime
+  fi
   rm -rf /opt/imora.previous
   if [ -d /opt/imora ]; then mv /opt/imora /opt/imora.previous; fi
   mv /opt/imora.next /opt/imora
   chown -R root:root /opt/imora && chmod -R u=rwX,go=rX /opt/imora && chmod 0755 /opt/imora/imora
   systemctl daemon-reload
-  # imora replaces gallery on its port, gallery stays installed but stopped. its ml service keeps running.
+  # imora replaces gallery on its ports, gallery stays installed but stopped.
   systemctl disable --now --quiet immich-web 2>/dev/null || true
-  systemctl enable --quiet imora
-  systemctl restart imora
+  systemctl disable --now --quiet immich-ml 2>/dev/null || true
+  systemctl enable --quiet imora imora-ml
+  systemctl restart imora-ml imora
   sleep 2
-  systemctl is-active imora
+  systemctl is-active imora imora-ml
 '"
