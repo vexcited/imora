@@ -1,7 +1,9 @@
+import { Show } from "solid-js";
+
 /** a labelled switch, a checkbox styled as a toggle. */
 export default function Toggle(props: {
   label: string;
-  hint: string;
+  hint?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (value: boolean) => void;
@@ -10,7 +12,9 @@ export default function Toggle(props: {
     <label class={["flex items-center gap-3 py-2.5", props.disabled ? "opacity-50" : "cursor-pointer"]}>
       <span class="min-w-0 flex-1">
         <span class="block text-[15px] font-medium">{props.label}</span>
-        <span class="block text-[13px] muted">{props.hint}</span>
+        <Show when={props.hint}>
+          <span class="block text-[13px] muted">{props.hint}</span>
+        </Show>
       </span>
       <input
         type="checkbox"

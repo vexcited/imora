@@ -34,6 +34,18 @@ const ADMIN_SECTIONS: Record<string, string> = {
   memories: "memories",
   trash: "trash",
   "user-settings": "users",
+  "machine-learning": "machine-learning",
+  classification: "classification",
+  image: "image",
+  "video-transcoding": "video-transcoding",
+  location: "location",
+  metadata: "metadata",
+  "nightly-tasks": "nightly-tasks",
+  "integrity-checks": "integrity-checks",
+  "storage-usage": "storage-usage",
+  logging: "logging",
+  theme: "theme",
+  "version-check": "version-check",
 };
 
 const opened = (search: URLSearchParams) => search.get("isOpen")?.split(" ").filter(Boolean) ?? [];

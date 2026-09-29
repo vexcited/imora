@@ -179,6 +179,11 @@ export const systemConfig = {
   unlinkAllOAuth: () => api<void>("POST", "/admin/auth/unlink-all"),
 };
 
+export const classification = {
+  /** gallery's "scan all libraries": classifies every photo again. */
+  scan: () => api<void>("POST", "/classification/scan"),
+};
+
 export type IntegrityType = "untracked_file" | "missing_file" | "checksum_mismatch";
 export type IntegrityItem = { id: string; type: IntegrityType; path: string };
 export type IntegrityPage = { items: IntegrityItem[]; nextCursor?: string };

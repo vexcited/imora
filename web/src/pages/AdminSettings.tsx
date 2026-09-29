@@ -18,87 +18,11 @@ import Toggle from "../components/Toggle";
 import { notificationAdmin } from "../notifications/api";
 import { getFeatures, getMe, getServerConfig } from "../queries";
 import { MEMORY_TYPES } from "../settings/api";
+import { get, Group, NumberField, type Section, Select, Text } from "../admin/fields";
+import { MORE_SECTIONS } from "../admin/sections";
 
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
 const GIB = 1024 ** 3;
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Section = {
-  key: string;
-  paths: string[];
-  render: (draft: SystemConfig, set: (path: string, value: any) => void, save: () => Promise<void>) => JSX.Element;
-};
-
-const get = (config: SystemConfig, path: string) => path.split(".").reduce((value, key) => value?.[key], config);
-
-function Text(props: {
-  label: string;
-  hint?: string;
-  value: string;
-  onChange: (value: string) => void;
-  type?: string;
-  placeholder?: string;
-}) {
-  return (
-    <label class="flex flex-col gap-1.5 py-2">
-      <span class="text-[13px] font-medium">{props.label}</span>
-      <input
-        class="field"
-        type={props.type ?? "text"}
-        value={props.value ?? ""}
-        placeholder={props.placeholder}
-        onInput={(e) => props.onChange(e.currentTarget.value)}
-      />
-      <Show when={props.hint}>
-        <span class="text-[12px] muted">{props.hint}</span>
-      </Show>
-    </label>
-  );
-}
-
-function NumberField(props: {
-  label: string;
-  hint?: string;
-  value: number | null;
-  onChange: (value: number | null) => void;
-  nullable?: boolean;
-  min?: number;
-}) {
-  return (
-    <label class="flex flex-col gap-1.5 py-2">
-      <span class="text-[13px] font-medium">{props.label}</span>
-      <input
-        class="field max-w-48"
-        type="number"
-        min={props.min}
-        value={props.value ?? ""}
-        onInput={(e) => {
-          const raw = e.currentTarget.value.trim();
-          props.onChange(raw === "" && props.nullable ? null : Number(raw));
-        }}
-      />
-      <Show when={props.hint}>
-        <span class="text-[12px] muted">{props.hint}</span>
-      </Show>
-    </label>
-  );
-}
-
-function Select(props: {
-  label: string;
-  value: string;
-  options: [string, string][];
-  onChange: (value: string) => void;
-}) {
-  return (
-    <label class="flex flex-col gap-1.5 py-2">
-      <span class="text-[13px] font-medium">{props.label}</span>
-      <select class="field max-w-72" value={props.value} onChange={(e) => props.onChange(e.currentTarget.value)}>
-        <For each={props.options}>{([value, label]) => <option value={value}>{label}</option>}</For>
-      </select>
-    </label>
-  );
-}
 
 function StorageTemplateSection(props: {
   value: StorageTemplateValue;
@@ -150,20 +74,6 @@ function UnlinkAllOAuth() {
         undone.
       </ConfirmDialog>
     </div>
-  );
-}
-
-function Group(props: { title: string; description?: string; children: JSX.Element }) {
-  return (
-    <section>
-      <h2 class="section-label">{props.title}</h2>
-      <div class="surface px-5 py-3 sm:px-6">
-        <Show when={props.description}>
-          <p class="pb-1 pt-2 text-[14px] muted">{props.description}</p>
-        </Show>
-        {props.children}
-      </div>
-    </section>
   );
 }
 
@@ -668,7 +578,7 @@ export default function AdminSettings() {
     },
   );
 
-  const section = createMemo(() => SECTIONS.find((s) => s.key === params.section));
+  const section = createMemo(() => [...SECTIONS, ...MORE_SECTIONS].find((s) => s.key === params.section));
   const label = () => ADMIN_SETTINGS.find((item) => item.href.endsWith(`/${params.section}`))?.label ?? "Settings";
   const dirty = createMemo(() => {
     const s = section();
@@ -677,9 +587,15 @@ export default function AdminSettings() {
     return !!(s && d && c && s.paths.some((path) => JSON.stringify(get(d, path)) !== JSON.stringify(get(c, path))));
   });
 
+  // signal writes apply on the next flush, so writes made in a row build on the pending draft rather
+  // than on `draft()`, which would still be the old one and drop all but the last write.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let pending: any = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const set = (path: string, value: any) => {
-    const next = structuredClone(draft()!);
+    if (!pending) queueMicrotask(() => (pending = null));
+    const next = structuredClone(pending ?? draft()!);
+    pending = next;
     const keys = path.split(".");
     let target = next;
     for (const key of keys.slice(0, -1)) target = target[key];
