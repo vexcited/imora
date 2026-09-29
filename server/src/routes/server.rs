@@ -234,11 +234,7 @@ async fn about(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> Api
         .iter()
         .filter_map(|(key, var)| std::env::var(var).ok().filter(|v| !v.is_empty()).map(|v| (key.to_string(), v.into())))
         .collect();
-    let repository_url = metadata
-        .get("repositoryUrl")
-        .and_then(Value::as_str)
-        .unwrap_or(REPOSITORY_URL)
-        .to_string();
+    let repository_url = metadata.get("repositoryUrl").and_then(Value::as_str).unwrap_or(REPOSITORY_URL).to_string();
 
     let mut db = state.db();
     let licensed = SystemMetadata::filter_by_key("license").first().exec(&mut db).await?.is_some();
@@ -253,7 +249,8 @@ async fn about(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> Api
     ok(about)
 }
 
-/// `getBuildVersions`, read once: the tools imora really runs. node.js and imagemagick are not among them.
+/// `getBuildVersions`, read once: the tools imora really runs, node.js not among them. imagemagick is
+/// the loader libvips falls back to for formats it cannot read itself.
 async fn build_versions() -> &'static serde_json::Map<String, Value> {
     static VERSIONS: tokio::sync::OnceCell<serde_json::Map<String, Value>> = tokio::sync::OnceCell::const_new();
     VERSIONS
@@ -264,14 +261,16 @@ async fn build_versions() -> &'static serde_json::Map<String, Value> {
                 let text = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
                 text.trim().split('\n').next().unwrap_or_default().to_string()
             };
-            let (exiftool, ffmpeg) = tokio::join!(
+            let (exiftool, ffmpeg, magick) = tokio::join!(
                 first_line(crate::media::exiftool::exiftool_path(), "-ver"),
                 first_line(crate::media::ffmpeg::ffmpeg_path(), "-version"),
+                first_line("magick".into(), "--version"),
             );
             let mut versions = serde_json::Map::new();
             versions.insert("exiftool".into(), exiftool.into());
             versions.insert("ffmpeg".into(), ffmpeg.replace("ffmpeg version ", "").into());
             versions.insert("libvips".into(), crate::media::vips::version().unwrap_or_default().into());
+            versions.insert("imagemagick".into(), magick.replace("Version: ImageMagick ", "").into());
             versions
         })
         .await
