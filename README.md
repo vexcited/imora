@@ -73,7 +73,7 @@ a running instance.
 - search: every `/search` route. Metadata, smart (clip) and random search, statistics, large assets,
   the smart search facets, explore, places, cities and the suggestion lists, all running gallery's
   flat search. Like the fork, the structured `filter` tree is validated and then refused. Smart search
-  asks gallery's machine learning server to encode the text, a request, not a job. Searches that would
+  asks the machine learning server to encode the text, a request, not a job. Searches that would
   reach a shared space fail with a 500. The web app has a search palette in the header (`/` or ⌘K)
   with smart, file name, description and text modes and live people, place, album and tag matches, a
   search page with removable chips and a filter panel, "show similar photos" in the viewer, and
@@ -166,6 +166,18 @@ a running instance.
   keeping, locking, parking or detaching faces, dismissals, resolutions and their undo, owner people)
   and admin pages for the scan results, guided and manual review, and resolutions. `/server/ml-health`
   and gallery's machine learning availability checks come with it.
+
+- machine learning: `imora machine-learning` runs gallery's machine learning api (`/ping`, `/predict`) in
+  rust, in place of the fork's python service: clip image and text embeddings (with the nllb language
+  table), face detection and recognition (scrfd and arcface), ocr (pp-ocrv5 detection and
+  recognition), and the fork's pet detection and recognition. It loads the same models from
+  hugging face and rapidocr, runs them through onnx runtime with the same execution providers
+  (openvino, cuda, rocm, cpu) and options, and unloads idle models the same way. The image
+  preprocessing ports what the python code leans on, pillow's resampling, the opencv and numpy
+  routines, openblas's small solves and numpy's float32 `exp` and sorts, so on 453 previews from the
+  library every answer is byte for byte the one the python service gives. `dev/ml-parity.ts` compares
+  two services request by request and times them. The admin system settings have gallery's machine
+  learning, classification, video, image, job, logging, map and the other sections.
 
 - realtime: a websocket only socket.io 4 server at `/api/socket.io` like gallery's gateway (engine.io
   errors, cors, the client bundles, heartbeats, `error: unauthorized` for bad credentials), sending
@@ -279,5 +291,6 @@ database: the schema belongs to Immich, and Toasty only reads and writes the col
 `deploy/deploy.sh` cross compiles the server with `cargo zigbuild`, builds the web app and installs
 both in the Immich container (`pct 106`) as the `imora` systemd service on port 2283, in place of
 Gallery's server (`immich-web`, stopped and disabled but still installed). Imora reads Gallery's
-settings from `/opt/immich/.env`, uses its machine learning service (`immich-ml`) and works its job
-queues. Caddy (`pct 101`) serves it at `https://photos.vexcited.com`.
+settings from `/opt/immich/.env` and works its job queues. Its machine learning service runs as
+`imora-ml` on port 3003 in place of Gallery's python one (`immich-ml`, stopped and disabled), with the
+onnx runtime and openvino libraries copied once from Gallery's wheel into `/opt/imora-onnxruntime`. Caddy (`pct 101`) serves it at `https://photos.vexcited.com`.

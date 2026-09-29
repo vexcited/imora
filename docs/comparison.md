@@ -23,11 +23,11 @@ out of the counts, so the web lists below hold the remaining 1,733 features.
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
 | Server API operations | 262 | | 1 |
-| Route map | 32 | 2 | 1 |
+| Route map | 33 | 1 | 1 |
 | App shell | 64 | 38 | 61 |
 | Auth | 25 | 3 | 2 |
 | User settings | 14 | 23 | 23 |
-| Timeline and timeline pages | 64 | 62 | 97 |
+| Timeline and timeline pages | 64 | 63 | 96 |
 | Asset viewer | 41 | 71 | 103 |
 | Memories | 21 | 6 | 2 |
 | Albums | 21 | 30 | 50 |
@@ -37,9 +37,9 @@ out of the counts, so the web lists below hold the remaining 1,733 features.
 | Search | 9 | 21 | 14 |
 | Command palette | 5 | 25 | 71 |
 | Utilities | 32 | 7 | 6 |
-| Fork concepts | 4 | 14 | 17 |
-| Administration | 209 | 199 | 73 |
-| **Web total** | **590** | **563** | **580** |
+| Fork concepts | 12 | 9 | 14 |
+| Administration | 298 | 119 | 64 |
+| **Web total** | **688** | **478** | **567** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -48,16 +48,17 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
   migration jobs, each compared against Gallery on real samples, and runs them in production in place of Gallery.
   The notification jobs send Gallery's emails, the nightly scheduler queues Gallery's nightly jobs, the integrity
   checks run on their configured schedules, and deleted users are purged. Memory generation is not ported yet. The
-  web app has admin pages for users, queues, server stats, storage migration and maintenance, but none yet for
-  machine learning, video transcoding or images.
+  web app has admin pages for users, queues, server stats, storage migration and maintenance, and a system
+  settings page for every Gallery section in scope, machine learning, video transcoding and images included.
 - **Upload is done.** The file picker, drag and drop, paste, the upload panel, album and shared link uploads and
   profile pictures work like Gallery's.
 - **Shared spaces are not planned.** Imora's queries still follow Gallery's rules for spaces where they meet them,
   and refuse requests that would reach a space; the production instance has none.
 - **Bulk actions.** Most `[~]` lines in the timeline, viewer and albums are selection bars that offer add to album,
   share and download, while Gallery also offers favorite, archive, trash, stack, rotate, date, location and more.
-- **Admin settings.** Most `[~]` lines in Administration are settings the API already accepts and validates like
-  Gallery, but that Imora's settings page does not show.
+- **Admin settings.** Every system settings section in scope has a page. The settings lines that stay `[~]` differ
+  in details such as help links, confirmations, the auto-classification editor and a few memory and server settings
+  the page does not show yet; most other `[~]` lines in Administration are in face cleanup and user management.
 
 ## Server API
 
@@ -79,8 +80,9 @@ Gallery's OpenAPI schemas.
   against Gallery's own install on 7,980 user agents.
 - [x] Profile pictures, uploaded or imported from the OAuth provider, go through the same libvips pipeline as
   Gallery's and come out byte for byte the same.
-- [x] `/server/about` reports the versions of the tools Imora runs, read like Gallery reads them: ExifTool, FFmpeg
-  and libvips. Node.js and ImageMagick are left out, Imora runs neither.
+- [x] `/server/about` reports the versions of the tools Imora runs, read like Gallery reads them: ExifTool, FFmpeg,
+  libvips and ImageMagick, which libvips loads for formats it cannot read itself. Node.js is left out, Imora does not
+  run it.
 - [x] Visitors of a link that allows uploads can upload, into the link's album or its list of photos.
 - [x] The admin face cleanup routes, including the scan job, answer like Gallery; Nest's `ParseUUIDPipe` errors included.
 - [x] `/sync/stream` sends every shared space and library stream like Gallery (deletes, upserts and backfills), for
@@ -544,7 +546,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] `/admin` redirects to system settings; `/admin/user-management` redirects to /admin/users; `/admin/jobs-status` redirects to /admin/queues
 - [x] `/admin/users`, `/admin/users/new`, `/admin/users/<id>`, `/admin/users/<id>/edit`. Imora: `/new` and `/edit` open the create and edit dialogs over the list and the user's page
 - [x] `/admin/queues` and `/admin/queues/<kebab-queue-name>`
-- [~] `/admin/system-settings` with `?isOpen=`. Imora: redirects to `/admin/settings/<section>`, sections imora does not have open the first one
+- [x] `/admin/system-settings` with `?isOpen=`. Imora: redirects to `/admin/settings/<section>`; every accordion key maps to its section, and backup and external library, which are not planned, open the first one
 - [x] `/admin/server-status`
 - [x] `/admin/maintenance` and `/admin/maintenance/integrity-report/<type>`
 - [x] `/admin/storage-migration` [fork]
@@ -570,7 +572,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] The command palette is enabled globally. Imora: a global search palette, no command palette
 - [~] Upload panel and download panel are mounted globally. Imora: the upload panel is in the signed in layout and on shared link pages; downloads go straight to the browser with a toast
 - [x] A top loading bar appears during route changes after a 100ms delay, so fast loads do not flicker
-- [x] The grid page stays in the DOM but is hidden while the asset viewer is open, and the `?at=` param scrolls the grid to an asset. Imora: the viewer covers the grid, which stays mounted; `?at=` works on the library timelines, not on album, person or search pages
+- [x] The grid page stays in the DOM but is hidden while the asset viewer is open, and the `?at=` param scrolls the grid to an asset. Imora: the viewer covers the grid, which stays mounted; `?at=` works on the library timelines and on album, person, shared link and search pages
 
 ### Global keyboard shortcuts
 - [ ] Ctrl+Shift+M copies a link to the current page on this instance. [fork] Upstream builds a my.immich.app link instead
@@ -902,7 +904,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Month titles are formatted "short month + year" in the user's locale. Imora: long month name plus year, in the browser locale
 - [ ] Assets animate with flip and scale when added or removed, and the animation is suspended while navigating or changing grouping
 - [x] Top section slot for page content such as the memories strip, a retention notice or an empty state. Imora: `header`, `heading` and `empty` props, used by album, person, recently added, archive and favorites
-- [ ] Deep link `?at=<assetId>` scrolls to that asset and focuses it
+- [~] Deep link `?at=<assetId>` scrolls to that asset and focuses it. Imora: scrolls to the asset and flashes its tile on the library timelines and on album, person, shared link and search pages, without giving it focus
 - [~] Scroll position is restored after closing the asset viewer, and the returned-to asset gets focus. Imora: the grid stays mounted under the viewer and scrolls the last shown asset into view, but nothing gets focus
 - [x] Opening an asset in the viewer preloads that asset's month in the timeline
 - [x] Live updates over websocket: uploaded, trashed, updated and deleted assets are applied without a reload. Imora: batched every 2.5s; upload and update events only come from Gallery's workers through the shared redis cluster
@@ -2090,23 +2092,23 @@ Notes from the Gallery inventory, not scored:
 - [ ] [fork] Paw badge on pets in the asset viewer detail panel's people list
 - [x] [fork] Paw badge on pets in the show and hide people modal
 - [ ] [fork] Translated species labels: dog, cat, bird, horse, sheep, cow, elephant, bear, zebra, giraffe. Any other species shows the raw value
-- [~] [fork] Admin ML settings "Pet detection" section: enable switch, model select (includes "rfdetr-small (slower, better with small pets)") and a minimum score. Imora: API only, no UI
-- [~] [fork] Admin ML settings "Pet recognition" section: enable switch, model select (pet-recognition-small, base (recommended) or large), max distance and min faces. Imora: API only, no UI
-- [ ] [fork] Warning "requires detection" when pet recognition is on but pet detection is off
+- [x] [fork] Admin ML settings "Pet detection" section: enable switch, model select (includes "rfdetr-small (slower, better with small pets)") and a minimum score. Imora: on the Machine learning settings page
+- [x] [fork] Admin ML settings "Pet recognition" section: enable switch, model select (pet-recognition-small, base (recommended) or large), max distance and min faces. Imora: on the Machine learning settings page
+- [x] [fork] Warning "requires detection" when pet recognition is on but pet detection is off. Imora: a Needs pet detection hint under the switch
 - [ ] [fork] Changing the pet recognition model asks for confirmation first, because it resets recognition results
-- [ ] [fork] Admin queues "Pet detection" and "Pet recognition" with descriptions. The Pet recognition queue offers "Reset" and "Missing". Imora: needs background jobs, intentionally left out
+- [x] [fork] Admin queues "Pet detection" and "Pet recognition" with descriptions. The Pet recognition queue offers "Reset" and "Missing". Imora: both queues, with descriptions, and Pet recognition offers Reset and Missing
 
 #### Auto-classification
-- [~] [fork] "Classification settings" section in admin system settings: "Manage classification categories for automatic photo tagging". Imora: API only, no UI
-- [~] [fork] Category list shows the name, the prompt count and the similarity label (loose, normal or strict), with an enable switch per category. Imora: API only, no UI
-- [~] [fork] "Add category" and edit (pencil) open an inline form: name, prompts (one per line), similarity slider with a live value and label, action, face exclusion, enabled switch, Cancel and Save. Imora: API only, no UI
-- [~] [fork] Action options: "Tag only" or "Tag and archive". Imora: API only, no UI
-- [~] [fork] Face exclusion options: Off, Any assigned face, Named people, Named visible people. Imora: API only, no UI
+- [x] [fork] "Classification settings" section in admin system settings: "Manage classification categories for automatic photo tagging". Imora: the Auto-classification settings page
+- [~] [fork] Category list shows the name, the prompt count and the similarity label (loose, normal or strict), with an enable switch per category. Imora: each category is an editable card with its name and an Enabled switch, no prompt count or similarity label
+- [~] [fork] "Add category" and edit (pencil) open an inline form: name, prompts (one per line), similarity slider with a live value and label, action, face exclusion, enabled switch, Cancel and Save. Imora: Add category appends a card that is always open, with name, prompts, a similarity number without the label, action, face exclusion and enabled; the section's Discard and Save stand in for Cancel and Save
+- [x] [fork] Action options: "Tag only" or "Tag and archive"
+- [x] [fork] Face exclusion options: Off, Any assigned face, Named people, Named visible people
 - [ ] [fork] Making the similarity stricter on save asks whether to rescan now
-- [~] [fork] Delete a category, with a toast. Imora: API only, no UI
-- [ ] [fork] "Scan All Libraries" button, with a confirm, runs the classification scan. Imora: no /classification/scan route
+- [~] [fork] Delete a category, with a toast. Imora: Delete removes the card, and the change is saved with the section's Save
+- [~] [fork] "Scan All Libraries" button, with a confirm, runs the classification scan. Imora: Scan all libraries runs the scan without a confirm
 - [ ] [fork] The whole form is disabled when the config comes from a config file
-- [~] [fork] "Auto-Classification" queue with its own concurrency in Job settings, and "All" or "Missing" buttons in the queues panel. Imora: the concurrency is accepted by the API, no queues
+- [x] [fork] "Auto-Classification" queue with its own concurrency in Job settings, and "All" or "Missing" buttons in the queues panel. Imora: the Jobs settings page and the queues page
 - [ ] [fork] Classification settings are reachable from the command palette navigation
 
 #### Face identity, suggestions and space face jobs
@@ -2139,14 +2141,14 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [~] Admin area requires an authenticated admin, and the system config is loaded for every admin page. Imora: the API refuses non admins, the web app has no route guard and loads the config only on the pages that need it
 - [x] `/admin` redirects to System Settings
 - [x] Legacy `/admin/jobs-status` redirects to Job Queues
-- [ ] Legacy `/admin/user-management` redirects to Users
+- [x] Legacy `/admin/user-management` redirects to Users
 - [x] Admin sidebar link: Users
-- [ ] Admin sidebar link: Job Queues. Imora: no queues, Imora runs no jobs
+- [x] Admin sidebar link: Job Queues
 - [x] Admin sidebar link: Face cleanup [fork]
 - [x] Admin sidebar link: Settings
 - [x] Admin sidebar link: Maintenance
-- [ ] Admin sidebar link: Storage Migration, with a hardcoded English label [fork]
-- [ ] Admin sidebar link: Server Stats. Imora: no /server/statistics route
+- [x] Admin sidebar link: Storage Migration, with a hardcoded English label [fork]
+- [x] Admin sidebar link: Server Stats
 - [x] Sidebar footer shows the bottom info block
 - [ ] Page header with breadcrumbs, separated by a slash icon. Imora: no breadcrumbs
 - [~] Header action buttons shown inline on desktop and hidden when their condition fails. Imora: only a New user button
@@ -2311,7 +2313,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 
 #### System settings page: global features
 - [ ] "Search settings" bar filters the accordions by title or subtitle
-- [~] Each section is a collapsible accordion; open state is kept in the `?isOpen=` URL parameter, so a section can be deep linked. Imora: each section is its own page at /admin/settings/<section>, deep linkable, no accordions
+- [~] Each section is a collapsible accordion; open state is kept in the `?isOpen=` URL parameter, so a section can be deep linked. Imora: each section is its own page at /admin/settings/<section>, deep linkable, and gallery's `?isOpen=` links redirect there; no accordions
 - [~] Warning "Config is currently set by a config file", and all inputs disabled in that case. Imora: the server refuses saves while IMMICH_CONFIG_FILE is set, the page shows no warning and keeps inputs enabled
 - [ ] Action "Copy to Clipboard" of the full config JSON, Shift+C
 - [ ] Action "Export as JSON" downloads immich-config.json, Shift+S or Shift+D
@@ -2350,96 +2352,96 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [ ] Saving with both login methods off opens the "Disable login" confirmation, which links to the server commands. Imora: saves without a confirmation
 
 #### Settings: Image
-- [~] Thumbnail: Format select, JPEG or WebP; WebP forces progressive off. Imora: API only, no UI
-- [~] Thumbnail: Resolution select, 1080p, 720p, 480p, 250p or 200p. Imora: API only, no UI
-- [~] Thumbnail: Quality number, 1 to 100. Imora: API only, no UI
-- [~] Thumbnail: Progressive toggle, JPEG only. Imora: API only, no UI
-- [~] Preview: Format select, JPEG or WebP. Imora: API only, no UI
-- [~] Preview: Resolution select, 4K, 1440p, 1080p or 720p. Imora: API only, no UI
-- [~] Preview: Quality number. Imora: API only, no UI
-- [~] Preview: Progressive toggle. Imora: API only, no UI
-- [~] Full-size: Enable full-size image generation toggle. Imora: API only, no UI
-- [~] Full-size: Format select, JPEG or WebP. Imora: API only, no UI
-- [~] Full-size: Quality number. Imora: API only, no UI
-- [~] Full-size: Progressive toggle. Imora: API only, no UI
-- [~] Toggle: Prefer wide gamut (Display P3 instead of sRGB). Imora: API only, no UI
-- [~] Toggle: Prefer embedded preview, for RAW files. Imora: API only, no UI
+- [~] Thumbnail: Format select, JPEG or WebP; WebP forces progressive off. Imora: picking WebP disables the progressive toggle but does not turn it off
+- [x] Thumbnail: Resolution select, 1080p, 720p, 480p, 250p or 200p
+- [x] Thumbnail: Quality number, 1 to 100
+- [x] Thumbnail: Progressive toggle, JPEG only
+- [x] Preview: Format select, JPEG or WebP
+- [x] Preview: Resolution select, 4K, 1440p, 1080p or 720p
+- [x] Preview: Quality number
+- [x] Preview: Progressive toggle
+- [x] Full-size: Enable full-size image generation toggle
+- [x] Full-size: Format select, JPEG or WebP
+- [x] Full-size: Quality number
+- [x] Full-size: Progressive toggle
+- [x] Toggle: Prefer wide gamut (Display P3 instead of sRGB)
+- [x] Toggle: Prefer embedded preview, for RAW files
 
 #### Settings: Integrity checks [fork?]
-- [~] Missing files: enable toggle and cron expression. Imora: API only, no UI
-- [~] Untracked files: enable toggle and cron expression. Imora: API only, no UI
-- [~] Checksum files: enable toggle and cron expression. Imora: API only, no UI
-- [~] Checksum files: Time limit number, in ms per run. Imora: API only, no UI
-- [~] Checksum files: Percentage limit number, 0.01 to 1 per run. Imora: API only, no UI
-- [ ] Bug: the Crontab Guru links in this section point at the backup cron expression, not the integrity check's own. Imora: no such UI
+- [x] Missing files: enable toggle and cron expression
+- [x] Untracked files: enable toggle and cron expression
+- [x] Checksum files: enable toggle and cron expression
+- [x] Checksum files: Time limit number, in ms per run
+- [x] Checksum files: Percentage limit number, 0.01 to 1 per run
+- [ ] Bug: the Crontab Guru links in this section point at the backup cron expression, not the integrity check's own. Imora: the cron fields have no Crontab Guru links
 
 #### Settings: Job (concurrency)
-- [~] Concurrency numbers for Generate Thumbnails, Extract metadata, External Libraries, Sidecar, Smart Search, Face detection, Facial Recognition, Transcode videos, Storage template migration, Migration and OCR. Imora: API only, no UI
-- [~] Concurrency numbers for People identity maintenance, Pet Detection, Pet Recognition and Auto-Classification [fork]. Imora: API only, no UI
-- [ ] Queues that are not concurrency-safe show a locked value of 1 with a tooltip
+- [x] Concurrency numbers for Generate Thumbnails, Extract metadata, External Libraries, Sidecar, Smart Search, Face detection, Facial Recognition, Transcode videos, Storage template migration, Migration and OCR. Imora: External Libraries is left out, it is not planned
+- [x] Concurrency numbers for People identity maintenance, Pet Detection, Pet Recognition and Auto-Classification [fork]
+- [x] Queues that are not concurrency-safe show a locked value of 1 with a tooltip
 
 #### Settings: Logging
-- [~] Toggle: Enable logging. Imora: API only, no UI
-- [~] Select: Level, one of Fatal, Error, Warn, Log, Debug, Verbose. Imora: API only, no UI
+- [x] Toggle: Enable logging
+- [x] Select: Level, one of Fatal, Error, Warn, Log, Debug, Verbose
 
 #### Settings: Machine Learning
-- [~] Toggle: Enable machine learning, the master switch. Imora: API only, no UI
-- [~] URL list: several ML server URLs tried in order, with "Add URL" and a remove button per extra URL. Imora: API only, no UI
-- [~] Availability checks: enable toggle, check interval in ms, request timeout in ms. Imora: API only, no UI
-- [~] Smart Search: enable toggle. Imora: API only, no UI
-- [~] Smart Search: CLIP model name text, with a Hugging Face link. Imora: API only, no UI
-- [~] Smart Search: Max search distance number, 0 to 2 [fork?]. Imora: API only, no UI
-- [~] Duplicate Detection: enable toggle and Maximum detection distance, 0.001 to 0.1. Imora: API only, no UI
-- [~] Facial Recognition: enable toggle. Imora: API only, no UI
-- [~] Facial Recognition: model select, one of antelopev2, buffalo_l, buffalo_m, buffalo_s. Imora: API only, no UI
-- [~] Facial Recognition: Minimum detection score, 0.1 to 1. Imora: API only, no UI
-- [~] Facial Recognition: Maximum recognition distance, 0.1 to 2. Imora: API only, no UI
-- [~] Facial Recognition: Enable face suggestions toggle; turning it on scans the library; it works even with the ML master switch off [fork]. Imora: API only, no UI, and turning it on queues no scan
-- [~] Facial Recognition: Suggestion max distance, automatically kept above the recognition distance [fork]. Imora: the server derives the band like gallery when it is unset, no UI
-- [~] Facial Recognition: Minimum recognized faces. Imora: API only, no UI
-- [~] OCR: enable toggle. Imora: API only, no UI
-- [~] OCR: model select, one of PP-OCRv5_server; PP-OCRv5_mobile; or the mobile variants English, Greek, Korean, Latin, East Slavic, Thai. Imora: API only, no UI
-- [~] OCR: Minimum detection score, Minimum recognition score, Maximum resolution. Imora: API only, no UI
-- [~] Pet Detection: enable toggle [fork]. Imora: API only, no UI
-- [~] Pet Detection: model select, rfdetr-nano or rfdetr-small [fork]. Imora: API only, no UI
-- [~] Pet Detection: Minimum detection score [fork]. Imora: API only, no UI
-- [~] Pet Recognition: enable toggle, with a warning when pet detection is off [fork]. Imora: API only, no UI
-- [~] Pet Recognition: model select, pet-recognition-small, base or large [fork]. Imora: API only, no UI
-- [~] Pet Recognition: Maximum recognition distance and Minimum recognized faces (1 to 1000) [fork]. Imora: API only, no UI
+- [x] Toggle: Enable machine learning, the master switch
+- [x] URL list: several ML server URLs tried in order, with "Add URL" and a remove button per extra URL
+- [x] Availability checks: enable toggle, check interval in ms, request timeout in ms
+- [x] Smart Search: enable toggle
+- [~] Smart Search: CLIP model name text, with a Hugging Face link. Imora: the hint names Immich's Hugging Face collection, without a link
+- [x] Smart Search: Max search distance number, 0 to 2 [fork?]
+- [x] Duplicate Detection: enable toggle and Maximum detection distance, 0.001 to 0.1
+- [x] Facial Recognition: enable toggle
+- [x] Facial Recognition: model select, one of antelopev2, buffalo_l, buffalo_m, buffalo_s
+- [x] Facial Recognition: Minimum detection score, 0.1 to 1
+- [x] Facial Recognition: Maximum recognition distance, 0.1 to 2
+- [x] Facial Recognition: Enable face suggestions toggle; turning it on scans the library; it works even with the ML master switch off [fork]
+- [~] Facial Recognition: Suggestion max distance, automatically kept above the recognition distance [fork]. Imora: the field is there and the server derives the band like gallery when it is unset, but the page does not raise it when it is at or below the recognition distance
+- [x] Facial Recognition: Minimum recognized faces
+- [x] OCR: enable toggle
+- [x] OCR: model select, one of PP-OCRv5_server; PP-OCRv5_mobile; or the mobile variants English, Greek, Korean, Latin, East Slavic, Thai
+- [x] OCR: Minimum detection score, Minimum recognition score, Maximum resolution
+- [x] Pet Detection: enable toggle [fork]
+- [x] Pet Detection: model select, rfdetr-nano or rfdetr-small [fork]
+- [x] Pet Detection: Minimum detection score [fork]
+- [x] Pet Recognition: enable toggle, with a warning when pet detection is off [fork]. Imora: a Needs pet detection hint under the switch
+- [x] Pet Recognition: model select, pet-recognition-small, base or large [fork]
+- [x] Pet Recognition: Maximum recognition distance and Minimum recognized faces (1 to 1000) [fork]
 - [ ] Saving a changed pet recognition model asks to confirm, because it deletes pet people and reprocesses everything [fork]
 
 #### Settings: Auto-Classification [fork]
-- [~] Category list showing name, action badge, face exclusion badge, prompt count and similarity label [fork]. Imora: API only, no UI
-- [ ] Empty state "No classification categories yet" [fork]
-- [ ] Add Category button opens the New Category form [fork]
-- [~] Form: Name text, e.g. Screenshots, Receipts, Memes [fork]. Imora: API only, no UI
-- [~] Form: Prompts textarea, one per line [fork]. Imora: API only, no UI
-- [~] Form: Similarity slider, 0.01 to 1, labelled Loose, Normal or Strict [fork]. Imora: API only, no UI
-- [~] Form: Action select, "Tag only" or "Tag and archive" [fork]. Imora: API only, no UI
-- [~] Form: Face exclusion select, one of Off, Any assigned face, Named people, Named visible people [fork]. Imora: API only, no UI
-- [~] Form: Enabled switch, in edit mode only; Cancel and Save buttons [fork]. Imora: API only, no UI
-- [~] Per-category enable switch, which saves immediately [fork]. Imora: API only, no UI
-- [~] Per-category Edit and Delete buttons; delete takes effect at once with a toast [fork]. Imora: API only, no UI
+- [~] Category list showing name, action badge, face exclusion badge, prompt count and similarity label [fork]. Imora: each category is an editable card with its name, without badges, prompt count or similarity label
+- [x] Empty state "No classification categories yet" [fork]. Imora: worded No categories yet
+- [~] Add Category button opens the New Category form [fork]. Imora: Add category appends an empty category card, saved with the section
+- [x] Form: Name text, e.g. Screenshots, Receipts, Memes [fork]
+- [x] Form: Prompts textarea, one per line [fork]
+- [~] Form: Similarity slider, 0.01 to 1, labelled Loose, Normal or Strict [fork]. Imora: a number field from 0.01 to 1, without the Loose, Normal or Strict label
+- [x] Form: Action select, "Tag only" or "Tag and archive" [fork]
+- [x] Form: Face exclusion select, one of Off, Any assigned face, Named people, Named visible people [fork]
+- [~] Form: Enabled switch, in edit mode only; Cancel and Save buttons [fork]. Imora: every card has an Enabled switch, and the section's Discard and Save stand in for Cancel and Save
+- [~] Per-category enable switch, which saves immediately [fork]. Imora: the switch is saved with the section's Save
+- [~] Per-category Edit and Delete buttons; delete takes effect at once with a toast [fork]. Imora: cards are always editable, and Delete removes the card until the section's Save
 - [ ] Making a category stricter offers to remove stale auto tags, unarchive the affected photos and rescan [fork]
-- [ ] "Scan All Libraries" button reclassifies all assets for all users, after a confirmation [fork]. Imora: no /classification/scan route
+- [~] "Scan All Libraries" button reclassifies all assets for all users, after a confirmation [fork]. Imora: Scan all libraries runs the scan without a confirmation
 - [ ] This section saves directly, without the shared Save, Reset or Reset to default row [fork]
 
 #### Settings: Map & GPS
-- [~] Toggle: Enable map features. Imora: API only, no UI
-- [~] Text: Light style URL (style.json). Imora: API only, no UI
-- [~] Text: Dark style URL. Imora: API only, no UI
-- [~] Toggle: Enable reverse geocoding. Imora: API only, no UI
+- [x] Toggle: Enable map features
+- [x] Text: Light style URL (style.json)
+- [x] Text: Dark style URL
+- [x] Toggle: Enable reverse geocoding
 
 #### Settings: Metadata
-- [~] Toggle: Enable face import from EXIF and sidecars. Imora: API only, no UI
+- [x] Toggle: Enable face import from EXIF and sidecars
 
 #### Settings: Nightly Tasks
-- [~] Text: Start time. Imora: API only, no UI
-- [~] Toggle: Database cleanup tasks. Imora: API only, no UI
-- [~] Toggle: Generate missing thumbnails. Imora: API only, no UI
-- [~] Toggle: Cluster new faces. Imora: API only, no UI
-- [~] Toggle: Generate memories. Imora: API only, no UI
-- [~] Toggle: Sync quota usage. Imora: API only, no UI
+- [x] Text: Start time
+- [x] Toggle: Database cleanup tasks
+- [x] Toggle: Generate missing thumbnails
+- [x] Toggle: Cluster new faces
+- [x] Toggle: Generate memories
+- [x] Toggle: Sync quota usage
 
 #### Settings: Memories [fork?]
 - [~] Number: Memory retention in days, 0 means forever [fork?]. Imora: API only, no UI
@@ -2495,41 +2497,41 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 - [x] Minified variant that auto-saves on close, used outside the admin page (e.g. onboarding)
 
 #### Settings: Storage usage [fork]
-- [~] Toggle: Include cached files (thumbnails, transcodes) in storage usage and quota [fork]. Imora: API only, no UI
-- [ ] Hint that usage is recalculated once on change, then by the nightly sync task [fork]
+- [x] Toggle: Include cached files (thumbnails, transcodes) in storage usage and quota [fork]
+- [~] Hint that usage is recalculated once on change, then by the nightly sync task [fork]. Imora: the hint says it takes effect on the next quota sync; a change does not recalculate usage at once
 
 #### Settings: Theme, Trash, User, Version check
-- [~] Theme: Custom CSS textarea. Imora: API only, no UI
+- [x] Theme: Custom CSS textarea
 - [x] Trash: Enable Trash features toggle
 - [x] Trash: Number of days before permanent removal
 - [x] User: Delete delay in days, minimum 1
-- [~] Version Check: Enable version check toggle. Imora: API only, no UI
-- [~] Version Check: Release channel select (Stable or Release candidate) is hidden, because the fork overrides the version URL [fork]. Imora: API only, no UI
+- [x] Version Check: Enable version check toggle
+- [x] Version Check: Release channel select (Stable or Release candidate) is hidden, because the fork overrides the version URL [fork]. Imora: not shown either
 
 #### Settings: Video Transcoding
 - [ ] Docs links for the H.264, HEVC and VP9 codecs
-- [~] Transcode policy select: All videos, Optimal, Bitrate, Required, Disabled. Imora: API only, no UI
-- [~] Accepted video codecs checkboxes: H.264, HEVC, VP9, AV1; the target codec is locked on. Imora: API only, no UI
-- [~] Accepted audio codecs checkboxes: AAC, MP3, Opus, PCM (16 bit); the target is locked on. Imora: API only, no UI
-- [~] Accepted containers checkboxes: MOV, Ogg, WebM. Imora: API only, no UI
-- [~] Video codec select: h264, hevc, vp9, av1; changing it resets the accepted video codecs. Imora: API only, no UI
-- [~] Audio codec select: aac, mp3, opus. Imora: API only, no UI
-- [~] Target resolution select: 4k, 1440p, 1080p, 720p, 480p, original. Imora: API only, no UI
-- [~] Number: Constant rate factor (-crf). Imora: API only, no UI
-- [~] Preset select, from ultrafast through veryslow, 9 options. Imora: API only, no UI
-- [~] Text: Maximum bitrate. Imora: API only, no UI
-- [~] Number: Threads. Imora: API only, no UI
-- [~] Tone-mapping select: Hable, Mobius, Reinhard, Disabled. Imora: API only, no UI
-- [~] Toggle: Two-pass encoding. Imora: API only, no UI
-- [~] Hardware acceleration API select: NVENC, Quick Sync, VAAPI, RKMPP, Disabled. Imora: API only, no UI
-- [~] Toggle: Hardware decoding. Imora: API only, no UI
-- [~] Constant quality mode select: Auto, ICQ, CQP. Imora: API only, no UI
-- [~] Toggle: Temporal AQ, NVENC only. Imora: API only, no UI
-- [~] Text: Preferred hardware device, the dri node. Imora: API only, no UI
-- [~] Advanced: Maximum B-frames, Reference frames, Maximum keyframe interval. Imora: API only, no UI
-- [~] Real-time Transcoding [EXPERIMENTAL]: enable toggle [fork?]. Imora: API only, no UI
-- [~] Real-time video codecs checkboxes: H.264, HEVC, AV1 [fork?]. Imora: API only, no UI
-- [~] Real-time resolutions checkboxes: 480p, 720p, 1080p, 1440p, 2160p [fork?]. Imora: API only, no UI
+- [x] Transcode policy select: All videos, Optimal, Bitrate, Required, Disabled
+- [x] Accepted video codecs checkboxes: H.264, HEVC, VP9, AV1; the target codec is locked on
+- [x] Accepted audio codecs checkboxes: AAC, MP3, Opus, PCM (16 bit); the target is locked on. Imora: labelled with the codec ids, like pcm_s16le
+- [x] Accepted containers checkboxes: MOV, Ogg, WebM
+- [x] Video codec select: h264, hevc, vp9, av1; changing it resets the accepted video codecs
+- [~] Audio codec select: aac, mp3, opus. Imora: picking one does not add it to the accepted audio codecs
+- [x] Target resolution select: 4k, 1440p, 1080p, 720p, 480p, original
+- [x] Number: Constant rate factor (-crf)
+- [x] Preset select, from ultrafast through veryslow, 9 options
+- [x] Text: Maximum bitrate
+- [x] Number: Threads
+- [x] Tone-mapping select: Hable, Mobius, Reinhard, Disabled
+- [x] Toggle: Two-pass encoding
+- [x] Hardware acceleration API select: NVENC, Quick Sync, VAAPI, RKMPP, Disabled
+- [x] Toggle: Hardware decoding
+- [x] Constant quality mode select: Auto, ICQ, CQP
+- [x] Toggle: Temporal AQ, NVENC only
+- [x] Text: Preferred hardware device, the dri node
+- [x] Advanced: Maximum B-frames, Reference frames, Maximum keyframe interval
+- [x] Real-time Transcoding [EXPERIMENTAL]: enable toggle [fork?]
+- [x] Real-time video codecs checkboxes: H.264, HEVC, AV1 [fork?]
+- [x] Real-time resolutions checkboxes: 480p, 720p, 1080p, 1440p, 2160p [fork?]
 
 ### Admin face cleanup [fork]
 
