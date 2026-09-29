@@ -9,10 +9,38 @@ a running instance.
 
 | path      | what                                                                       |
 | --------- | -------------------------------------------------------------------------- |
-| `server/` | the api server: Tokio, axum, and Toasty models mapped onto the Immich schema |
+| `crates/` | the server, a Cargo workspace of the crates below: Tokio, axum, and tokio-postgres on the Immich schema |
 | `web/`    | the web app: Solid 2, `@solidjs/router`, `@solidjs/meta`, UnoCSS, unplugin-icons, Vite, Bun |
 | `dev/`    | local database, mock OpenID provider, e2e and parity checks, Gallery API contract |
+| `bench/`  | benchmarks of each crate against the Gallery code it replaces, see `docs/benchmarks.md` |
 | `deploy/` | systemd unit and deploy script for the Proxmox container                  |
+
+## Crates
+
+The server is split into crates so a change rebuilds only what depends on it, and the crates at the
+same level compile in parallel. The graph is wide and shallow: pure libraries at the bottom, one
+vocabulary crate, feature crates side by side on top of it, then the api and the binary.
+
+| crate | what |
+| --- | --- |
+| `imora-js` | javascript semantics gallery's output depends on: `Number#toString`, `Number()`, `JSON.stringify`, `Date`, lodash and luxon |
+| `imora-html-to-text` | html-to-text 9.0.5 with htmlparser2's tokenizer, the plain text of emails |
+| `imora-emails` | gallery's react email templates, filled like react renders them |
+| `imora-user-agent` | ua-parser-js 2.0.10 with javascript regex semantics, for session device names |
+| `imora-bullmq` | a bullmq 5.81.3 client on gallery's queues in redis |
+| `imora-media` | mime tables, libvips and sharp's pipeline, ffmpeg and ffprobe, exiftool, thumbhash |
+| `imora-ml` | gallery's machine learning service on onnx runtime, and the `imora-ml` binary that serves it |
+| `imora-core` | config, errors, database, request validation, auth and access, system config, jobs and the worker loop, the socket, `AppState` |
+| `imora-people` | people and faces, suggestions, face repair |
+| `imora-assets` | asset details and updates, files, metadata, edits, duplicates, stacks, downloads, hls |
+| `imora-sharing` | albums, activities, shared links, notifications |
+| `imora-sync` | the mobile apps' sync streams |
+| `imora-admin` | user administration, server statistics, storage migration, integrity checks |
+| `imora-upload` | uploads, with multer and busboy's multipart handling |
+| `imora-library` | timeline, search, map, memories |
+| `imora-jobs` | gallery's job handlers and what they hand over to |
+| `imora-api` | the http routes and the web app |
+| `imora` | the binary: the server, the machine learning service and the admin commands |
 
 ## Implemented so far
 
@@ -94,7 +122,7 @@ a running instance.
   every `/admin/users` route (list, create, get, update, delete, restore, sessions, statistics,
   preferences) and `/system-config` (read, defaults, save). The config is validated against gallery's
   own admin schema, dumped from its compiled zod by `dev/gallery-schema.mjs` into
-  `server/src/system_config/gallery.json`, and saved as the part that differs from the defaults like
+  `crates/imora-core/src/system_config/gallery.json`, and saved as the part that differs from the defaults like
   gallery does. A save tells gallery's nodes through the socket cluster, so they reload it at once. Creating a user
   with `notify` queues the welcome email. The erasing job of a forced delete is left out, deleted accounts
   are finished after the configured delay.
@@ -109,9 +137,9 @@ a running instance.
   rather than trashed, files dropped on the page upload as locked, and "Lock" locks the session again.
 - notifications: `/notifications` and `/admin/notifications` (create, test email, template previews),
   the `NotifyAlbumInvite`, `NotifyAlbumUpdate`, `NotifyUserSignup`, `SendMail` and `NotificationsCleanup` jobs, and
-  gallery's emails: `server/src/emails.json` holds gallery's react email templates rendered with marker values
-  (`dev/gallery-emails.mjs`), which `server/src/emails.rs` fills the way react would, so the html is gallery's byte for
-  byte, and `server/src/smtp.rs` sends them like nodemailer. The web app has the notification bell, the email switches
+  gallery's emails: `crates/imora-emails/src/emails.json` holds gallery's react email templates rendered with marker values
+  (`dev/gallery-emails.mjs`), which `crates/imora-emails/src/lib.rs` fills the way react would, so the html is gallery's byte for
+  byte, and `crates/imora-core/src/smtp.rs` sends them like nodemailer. The web app has the notification bell, the email switches
   in user settings, the email and template sections in system settings, and the welcome email switch.
 - trash: `/trash/empty`, `/trash/restore` and `/trash/restore/assets`, and a `/trash` page (when the
   trash is on) with the retention notice, restore all, empty trash, and restoring or deleting a
@@ -167,7 +195,7 @@ a running instance.
   and admin pages for the scan results, guided and manual review, and resolutions. `/server/ml-health`
   and gallery's machine learning availability checks come with it.
 
-- machine learning: `imora machine-learning` runs gallery's machine learning api (`/ping`, `/predict`) in
+- machine learning: the `imora-ml` binary runs gallery's machine learning api (`/ping`, `/predict`) in
   rust, in place of the fork's python service: clip image and text embeddings (with the nllb language
   table), face detection and recognition (scrfd and arcface), ocr (pp-ocrv5 detection and
   recognition), and the fork's pet detection and recognition. It loads the same models from
@@ -184,14 +212,14 @@ a running instance.
   gallery's events from the same actions: `on_server_version` and `on_new_release` on connect,
   `on_session_delete`, `on_asset_trash`, `on_asset_restore`, `on_album_update`, `on_notification` and
   `on_config_update`. Imora joins gallery's `@socket.io/redis-adapter` cluster in its redis
-  (`server/src/socket/cluster.rs`), so events from gallery's workers (finished uploads, portraits,
+  (`crates/imora-core/src/socket/cluster.rs`), so events from gallery's workers (finished uploads, portraits,
   metadata) reach imora's clients, imora's reach gallery's, and cluster requests are answered like a
   node would, `AppRestart` included. Without `REDIS_*` variables events stay on the one server. The
   web app applies timeline changes live (2.5 second batches like gallery), refreshes the open photo,
   new portraits and the admin user list, signs out when its session is deleted elsewhere, shows the
   server status and version in the sidebar, announces new releases to admins and waits out restarts.
 
-- jobs: a bullmq compatible queue client and worker (`server/src/jobs/`) with gallery's queues, job
+- jobs: a bullmq compatible queue client and worker (`crates/imora-bullmq`, `crates/imora-core/src/jobs/`, handlers in `crates/imora-jobs`) with gallery's queues, job
   names, options and follow ups, so imora and gallery can work each other's jobs. The ported jobs are
   thumbnails (libvips loaded at runtime, following sharp's pipeline, and ffmpeg for videos), metadata
   extraction (exiftool with exiftool-vendored's parsing and time zone rules), sidecar check and write,
@@ -199,10 +227,10 @@ a running instance.
   and suggestion scans, OCR, pet detection and recognition, auto classification, video transcoding
   (software, NVENC, QSV, VAAPI and RKMPP), the storage template migration, file migration, and the
   trash (`AssetEmptyTrash`, `AssetDeleteCheck`, `AssetDelete` with its stack, live photo and file
-  cleanup). `server/src/jobs/nightly.rs` queues gallery's nightly jobs at the configured start time when
+  cleanup). `crates/imora-jobs/src/nightly.rs` queues gallery's nightly jobs at the configured start time when
   no gallery api holds its advisory lock, imora skips the ones it has no handler for. The user purge
   (`UserDeleteCheck`, `UserDelete`) removes deleted users after the configured delay, or right away when
-  deleted with force, and tells clients with `on_user_delete`. The integrity checks (`server/src/integrity.rs`)
+  deleted with force, and tells clients with `on_user_delete`. The integrity checks (`crates/imora-admin/src/integrity.rs`)
   report untracked, missing and changed files on their configured cron schedules, and the admin maintenance page
   shows and resolves the reports.
   External libraries and backups are not ported. Like gallery, imora needs its redis (`REDIS_*`, `redis:6379`
@@ -248,21 +276,22 @@ Four tools keep it that way:
   throwaway gallery, then each job runs once on gallery's queues and once on imora's from the same
   snapshot, and the rows it leaves, the follow up jobs it queues and the files it writes are diffed
   (bytes, else image metadata and psnr, or ffprobe streams for videos).
-- `server/src/media/ffmpeg-cases.json.gz` holds 3000 ffmpeg commands and errors from gallery's own
+- `crates/imora-media/src/ffmpeg-cases.json.gz` holds 3000 ffmpeg commands and errors from gallery's own
   builder (`dev/ffmpeg-cases.mjs`), checked by the ffmpeg port's tests.
-- `server/tests/v8_json_errors.json` holds `JSON.parse` messages recorded from node.
+- `crates/imora-core/tests/v8_json_errors.json` holds `JSON.parse` messages recorded from node.
 - `dev/gallery-sql.sh` prints the sql a gallery repository method builds and `dev/gallery-zod.sh`
   runs gallery's compiled zod dtos on an input, both against the deployed gallery source.
 
 ## Development
 
 Requirements: Rust nightly, Bun, Node 22.12+ (Vite), PostgreSQL 17 client and server binaries with pgvector, and Redis
-for the socket cluster (optional).
+for the job queues and the socket cluster.
 
 ```sh
 dev/db.sh start            # local postgres on :5433 with pgvector, the immich schema and seed data, redis on :6390
 cp .env.example .env
-cargo run                  # api on http://localhost:2284
+cargo server               # api on http://localhost:2284
+cargo ml                   # optional, machine learning on http://localhost:3003
 bun dev/mock-oidc.ts       # mock openid provider and clip text encoder on http://localhost:9999
 cd web && bun run dev      # web app on http://localhost:5173, proxies /api
 ```
@@ -280,17 +309,42 @@ dev/db.sh reset && bun dev/e2e.ts           # end to end checks, restart the ser
 bun dev/seed.ts                             # timeline fixtures with thumbnails in .dev/media
 dev/parity-env.sh parity                    # compare single requests with the isolated gallery
 dev/parity-env.sh up && dev/parity-env.sh run  # full flows against an isolated gallery, then `down`
+dev/local-parity.sh up && dev/local-parity.sh run  # the same flows, the previous build against this one
 cd web && bun run build                     # type check and build
 ```
 
-`dev/schema.sql` is the subset of the Gallery schema Imora uses. Imora never migrates the
-database: the schema belongs to Immich, and Toasty only reads and writes the columns it models.
+`dev/local-parity.sh` runs the flows on this machine with two Imora builds in the roles of Gallery
+and Imora: a copy of the build before a change (`.dev/parity/imora-reference`) and the build under
+test. It checks a rewrite changes no answer when the container is out of reach. The flows that need
+the container's sample photos, or Gallery's shared spaces, fail on both sides alike there.
+
+`dev/schema.sql` is Gallery's schema. Imora never migrates the database: the schema belongs to
+Immich. Queries go through tokio-postgres with a `deadpool-postgres` pool, each statement prepared
+once per connection. The auth and settings rows are plain structs with their own sql
+(`crates/imora-core/src/db/models.rs`), everything else is sql written after Gallery's queries.
 
 ## Deployment
 
 `deploy/deploy.sh` cross compiles the server with `cargo zigbuild`, builds the web app and installs
 both in the Immich container (`pct 106`) as the `imora` systemd service on port 2283, in place of
 Gallery's server (`immich-web`, stopped and disabled but still installed). Imora reads Gallery's
-settings from `/opt/immich/.env` and works its job queues. Its machine learning service runs as
-`imora-ml` on port 3003 in place of Gallery's python one (`immich-ml`, stopped and disabled), with the
+settings from `/opt/immich/.env` and works its job queues. Its machine learning service, the
+separate `imora-ml` binary, runs as the `imora-ml` service on port 3003 in place of Gallery's python one (`immich-ml`, stopped and disabled), with the
 onnx runtime and openvino libraries copied once from Gallery's wheel into `/opt/imora-onnxruntime`. Caddy (`pct 101`) serves it at `https://photos.vexcited.com`.
+
+### Machine learning on another machine
+
+The server only talks to `imora-ml` over http, through the urls in System settings > Machine
+learning, so the service can run on any machine with a faster cpu or a gpu. Build it with
+`cargo build --release -p imora-ml`, then run it with the same variables gallery's python service reads:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `IMMICH_HOST`, `IMMICH_PORT` | `[::]`, `3003` | address to listen on |
+| `MACHINE_LEARNING_CACHE_FOLDER` | `~/.cache/immich_ml` | where models are downloaded |
+| `IMORA_ONNXRUNTIME_PATH` | `libonnxruntime.so` (`.dylib` on macos) | the onnx runtime library, a build with the execution providers wanted (openvino, cuda, rocm) |
+| `MACHINE_LEARNING_*` | gallery's | the rest of gallery's settings: idle unloading, preloading, threads, openvino precision and device |
+
+Then add its url (for example `http://gpu-box:3003`) in System settings > Machine learning. Imora pings
+every url, sends requests to the first healthy one and falls back to the next, so the local service can
+stay listed after it.

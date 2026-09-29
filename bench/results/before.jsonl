@@ -1,0 +1,17 @@
+{"crate":"imora-js","case":"stringify search metadata (250 assets, 350 KB)","impl":"imora-before","ns":471097.65625}
+{"crate":"imora-js","case":"stringify timeline bucket (227 assets, 52 KB)","impl":"imora-before","ns":63589.6796875}
+{"crate":"imora-js","case":"number to string x10k","impl":"imora-before","ns":223557.953125}
+{"crate":"imora-js","case":"Number() parse x10k","impl":"imora-before","ns":349050.78125}
+{"crate":"imora-js","case":"Date toISOString x10k","impl":"imora-before","ns":723617.1875}
+{"crate":"imora-user-agent","case":"one chrome agent","impl":"imora-before","ns":23383.544921875}
+{"crate":"imora-user-agent","case":"7898 corpus agents","impl":"imora-before","ns":779360708.0}
+{"crate":"imora-html-to-text","case":"album invite email (8.5 KB)","impl":"imora-before","ns":33176.189453125}
+{"crate":"imora-html-to-text","case":"1318 parity documents","impl":"imora-before","ns":3153937.5}
+{"crate":"imora-emails","case":"album invite, html and text","impl":"imora-before","ns":42573.2421875}
+{"crate":"imora-emails","case":"album invite with a custom template","impl":"imora-before","ns":42216.9609375}
+{"crate":"imora-media","case":"read the exif of a photo","impl":"imora-before","ns":75632042.0}
+{"crate":"imora-media","case":"thumbnails of a 20 MP jpeg","impl":"imora-before","ns":136262084.0,"note":"sequential encodes, operation cache on"}
+{"crate":"imora-media","case":"thumbhash of 100x67 rgba","impl":"imora-before","ns":171565.75}
+{"crate":"imora-sync","case":"rewrite 3000 asset and exif rows (1.8 MB)","impl":"imora","ns":6042854.5}
+{"crate":"imora-core","case":"build the system config","impl":"imora","ns":1860000}
+{"crate":"imora-assets","case":"validate a bulk update of 100 photos","impl":"imora","ns":8040}

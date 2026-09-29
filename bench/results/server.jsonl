@@ -1,0 +1,58 @@
+{"crate":"imora-api","case":"GET /server/ping, 1 in flight","impl":"gallery","ns":315037.0000003022,"p99_ns":596700.9999985748,"per_second":2898.6666666666665,"errors":0}
+{"crate":"imora-api","case":"GET /server/ping, 1 in flight","impl":"imora","ns":87492.00000238488,"p99_ns":173429.99999891617,"per_second":11036,"errors":0}
+{"crate":"imora-api","case":"GET /server/ping, 16 in flight","impl":"gallery","ns":3568032.9999959213,"p99_ns":13191162.999995869,"per_second":3956.6666666666665,"errors":0}
+{"crate":"imora-api","case":"GET /server/ping, 16 in flight","impl":"imora","ns":290395.0000036275,"p99_ns":858789.9999984074,"per_second":51064.666666666664,"errors":0}
+{"crate":"imora-api","case":"GET /server/features, 1 in flight","impl":"gallery","ns":544629.9999894109,"p99_ns":1726957.000006223,"per_second":1645.6666666666667,"errors":0}
+{"crate":"imora-api","case":"GET /server/features, 1 in flight","impl":"imora","ns":174280.0000065472,"p99_ns":312135.9999931883,"per_second":5355,"errors":0}
+{"crate":"imora-api","case":"GET /server/features, 16 in flight","impl":"gallery","ns":4903485.000002547,"p99_ns":17722068.999995828,"per_second":2842,"errors":0}
+{"crate":"imora-api","case":"GET /server/features, 16 in flight","impl":"imora","ns":763705.0000193994,"p99_ns":1672833.0000041751,"per_second":20248.666666666668,"errors":0}
+{"crate":"imora-api","case":"GET /server/config, 1 in flight","impl":"gallery","ns":1108394.999988377,"p99_ns":1737744.9999912642,"per_second":840.6666666666666,"errors":0}
+{"crate":"imora-api","case":"GET /server/config, 1 in flight","impl":"imora","ns":237004.00002417155,"p99_ns":438229.99999974854,"per_second":3917.3333333333335,"errors":0}
+{"crate":"imora-api","case":"GET /server/config, 16 in flight","impl":"gallery","ns":8780840.000021271,"p99_ns":17360110.99998723,"per_second":1750.3333333333333,"errors":0}
+{"crate":"imora-api","case":"GET /server/config, 16 in flight","impl":"imora","ns":1114456.9999887608,"p99_ns":2325842.0000202022,"per_second":13844,"errors":0}
+{"crate":"imora-api","case":"GET /users/me, 1 in flight","impl":"gallery","ns":2174979.000003077,"p99_ns":2931290.0000077207,"per_second":444.3333333333333,"errors":0}
+{"crate":"imora-api","case":"GET /users/me, 1 in flight","impl":"imora","ns":242016.99998229742,"p99_ns":451561.00002350286,"per_second":3824.6666666666665,"errors":0}
+{"crate":"imora-api","case":"GET /users/me, 16 in flight","impl":"gallery","ns":15874568.999977782,"p99_ns":27425086.00000292,"per_second":965,"errors":0}
+{"crate":"imora-api","case":"GET /users/me, 16 in flight","impl":"imora","ns":1141551.000007894,"p99_ns":2293960.999988485,"per_second":13606.333333333334,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/buckets, 1 in flight","impl":"gallery","ns":3481945.0000068173,"p99_ns":4463236.999989022,"per_second":283.6666666666667,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/buckets, 1 in flight","impl":"imora","ns":1626454.0000120178,"p99_ns":2006959.000020288,"per_second":614,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/buckets, 16 in flight","impl":"gallery","ns":22976659.999985714,"p99_ns":41232183.00001463,"per_second":669,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/buckets, 16 in flight","impl":"imora","ns":6064996.000030078,"p99_ns":9638674.999994691,"per_second":2610.3333333333335,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/bucket (95 assets), 1 in flight","impl":"gallery","ns":5540995.999996085,"p99_ns":11356297.000020277,"per_second":175,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/bucket (95 assets), 1 in flight","impl":"imora","ns":2203509.9999629892,"p99_ns":2676269.9999962933,"per_second":449,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/bucket (95 assets), 16 in flight","impl":"gallery","ns":31523677.99996864,"p99_ns":69035438.99999931,"per_second":478,"errors":0}
+{"crate":"imora-api","case":"GET /timeline/bucket (95 assets), 16 in flight","impl":"imora","ns":8936541.000031866,"p99_ns":14078817.999979947,"per_second":1779.6666666666667,"errors":0}
+{"crate":"imora-api","case":"GET /assets/:id, 1 in flight","impl":"gallery","ns":4634515.999990981,"p99_ns":7291905.999998562,"per_second":209,"errors":0}
+{"crate":"imora-api","case":"GET /assets/:id, 1 in flight","impl":"imora","ns":1098501.9999789074,"p99_ns":1460392.9999866523,"per_second":911.3333333333334,"errors":0}
+{"crate":"imora-api","case":"GET /assets/:id, 16 in flight","impl":"gallery","ns":28714808.00001882,"p99_ns":55078142.999962434,"per_second":541,"errors":0}
+{"crate":"imora-api","case":"GET /assets/:id, 16 in flight","impl":"imora","ns":4274503.000022378,"p99_ns":7197301.000007428,"per_second":3592.3333333333335,"errors":0}
+{"crate":"imora-api","case":"GET /assets/:id/thumbnail, 1 in flight","impl":"gallery","ns":3249102.999980096,"p99_ns":4446649.000048637,"per_second":294.3333333333333,"errors":2682}
+{"crate":"imora-api","case":"GET /assets/:id/thumbnail, 1 in flight","impl":"imora","ns":686446.0000069812,"p99_ns":950270.0000302866,"per_second":1435.3333333333333,"errors":12926}
+{"crate":"imora-api","case":"GET /assets/:id/thumbnail, 16 in flight","impl":"gallery","ns":23289302.99996864,"p99_ns":33145759.000093676,"per_second":673,"errors":6068}
+{"crate":"imora-api","case":"GET /assets/:id/thumbnail, 16 in flight","impl":"imora","ns":2659427.000093274,"p99_ns":4763286.000001244,"per_second":5943.666666666667,"errors":52386}
+{"crate":"imora-api","case":"POST /search/metadata (250), 1 in flight","impl":"gallery","ns":21849038.999993354,"p99_ns":25818020.000006072,"per_second":45,"errors":0}
+{"crate":"imora-api","case":"POST /search/metadata (250), 1 in flight","impl":"imora","ns":18913816.999993287,"p99_ns":20681377.000059,"per_second":53,"errors":0}
+{"crate":"imora-api","case":"POST /search/metadata (250), 16 in flight","impl":"gallery","ns":232165090.00002408,"p99_ns":328110846.99991626,"per_second":70.66666666666667,"errors":0}
+{"crate":"imora-api","case":"POST /search/metadata (250), 16 in flight","impl":"imora","ns":80188531.00005072,"p99_ns":128906966.99998808,"per_second":198.33333333333334,"errors":0}
+{"crate":"imora-api","case":"GET /albums, 1 in flight","impl":"gallery","ns":6762697.999947704,"p99_ns":8224293.00006479,"per_second":145.33333333333334,"errors":0}
+{"crate":"imora-api","case":"GET /albums, 1 in flight","impl":"imora","ns":2262559.000053443,"p99_ns":2761158.9999869466,"per_second":440.6666666666667,"errors":0}
+{"crate":"imora-api","case":"GET /albums, 16 in flight","impl":"gallery","ns":36641265.99999145,"p99_ns":58977120.99994533,"per_second":427,"errors":0}
+{"crate":"imora-api","case":"GET /albums, 16 in flight","impl":"imora","ns":8939206.999959424,"p99_ns":12776653.999928385,"per_second":1775,"errors":0}
+{"crate":"imora-api","case":"GET /people, 1 in flight","impl":"gallery","ns":10399459.999985993,"p99_ns":24693499.99993574,"per_second":89.33333333333333,"errors":0}
+{"crate":"imora-api","case":"GET /people, 1 in flight","impl":"imora","ns":2544218.000024557,"p99_ns":3074126.9999416545,"per_second":387.6666666666667,"errors":0}
+{"crate":"imora-api","case":"GET /people, 16 in flight","impl":"gallery","ns":48611717.0000216,"p99_ns":73861723.0000673,"per_second":324.6666666666667,"errors":0}
+{"crate":"imora-api","case":"GET /people, 16 in flight","impl":"imora","ns":10117777.99995616,"p99_ns":15167700.999998488,"per_second":1549.3333333333333,"errors":0}
+{"crate":"imora-api","case":"GET /memories, 1 in flight","impl":"gallery","ns":13306289.999978617,"p99_ns":19501280.99997528,"per_second":73.33333333333333,"errors":0}
+{"crate":"imora-api","case":"GET /memories, 1 in flight","impl":"imora","ns":22466447.000042535,"p99_ns":24366007.999982685,"per_second":44.333333333333336,"errors":0}
+{"crate":"imora-api","case":"GET /memories, 16 in flight","impl":"gallery","ns":67344775.00000504,"p99_ns":125038792.99992695,"per_second":233.66666666666666,"errors":0}
+{"crate":"imora-api","case":"GET /memories, 16 in flight","impl":"imora","ns":90920363.00001201,"p99_ns":135134927.00003552,"per_second":174,"errors":0}
+{"crate":"imora-api","case":"GET /map/markers, 1 in flight","impl":"gallery","ns":5292006.000061519,"p99_ns":10309422.999969684,"per_second":181.66666666666666,"errors":0}
+{"crate":"imora-api","case":"GET /map/markers, 1 in flight","impl":"imora","ns":3632954.000029713,"p99_ns":4345800.000010058,"per_second":272,"errors":0}
+{"crate":"imora-api","case":"GET /map/markers, 16 in flight","impl":"gallery","ns":41624377.9999204,"p99_ns":57091429.99991309,"per_second":381.3333333333333,"errors":0}
+{"crate":"imora-api","case":"GET /map/markers, 16 in flight","impl":"imora","ns":15479731.99991975,"p99_ns":25425701.00002922,"per_second":1028.6666666666667,"errors":0}
+{"crate":"imora-api","case":"POST /sync/stream (full), 1 in flight","impl":"gallery","ns":70468363.99997118,"p99_ns":122030677.99995187,"per_second":14,"errors":0}
+{"crate":"imora-api","case":"POST /sync/stream (full), 1 in flight","impl":"imora","ns":35637161.00004967,"p99_ns":40000450.00005048,"per_second":28,"errors":0}
+{"crate":"imora-api","case":"POST /sync/stream (full), 16 in flight","impl":"gallery","ns":652920310.9999653,"p99_ns":904734551.0000596,"per_second":26.666666666666668,"errors":0}
+{"crate":"imora-api","case":"POST /sync/stream (full), 16 in flight","impl":"imora","ns":159002274.99997708,"p99_ns":219705043.0000527,"per_second":101.33333333333333,"errors":0}
+{"crate":"imora-api","case":"resident memory after the runs","impl":"gallery","bytes":601600000,"ns":0}
+{"crate":"imora-api","case":"resident memory after the runs","impl":"imora","bytes":455942144,"ns":0}
