@@ -37,6 +37,16 @@ function metricsFor(width: number): Metrics {
   };
 }
 
+/** marks a tile for a moment, where gallery's `?at=` focuses it. */
+export function flashTile(root: ParentNode, id: string) {
+  root
+    .querySelector(`[data-asset="${id}"]`)
+    ?.animate([{ boxShadow: "inset 0 0 0 3px #ab73f2" }, { boxShadow: "inset 0 0 0 3px transparent" }], {
+      duration: 1800,
+      easing: "ease-out",
+    });
+}
+
 const placeholders = new Map<string, string>();
 export function placeholder(thumbhash: string) {
   let url = placeholders.get(thumbhash);
@@ -454,12 +464,7 @@ export default function Timeline(props: TimelineProps) {
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
       reveal(id);
       await new Promise((done) => requestAnimationFrame(done));
-      scroller
-        .querySelector(`[data-asset="${id}"]`)
-        ?.animate([{ boxShadow: "inset 0 0 0 3px #ab73f2" }, { boxShadow: "inset 0 0 0 3px transparent" }], {
-          duration: 1800,
-          easing: "ease-out",
-        });
+      flashTile(scroller, id);
     },
   });
 

@@ -32,7 +32,12 @@ export function createViewerRoute(base: () => string) {
 
   return {
     props,
-    bind: (bound: TimelineController) => (controller = bound),
+    bind: (bound: TimelineController) => {
+      controller = bound;
+      // gallery's `?at=<id>` scrolls the grid to an asset, on every timeline page.
+      const at = new URLSearchParams(window.location.search).get("at");
+      if (at) void bound.show(at);
+    },
     /** fetches the page's loaded months again. */
     refresh: () => controller?.refresh(),
     open: (asset: Pick<TimelineAsset, "id">) => {

@@ -18,6 +18,7 @@ import { type Filters, search, type SearchTerms, toTile } from "../search/api";
 import FilterPanel from "../search/FilterPanel";
 import { resolveNames } from "../search/names";
 import ResultsGrid, { type ResultsController } from "../search/ResultsGrid";
+import { flashTile } from "../timeline/Timeline";
 import { chips, readTerms, rememberSearch, searchUrl, textOf } from "../search/terms";
 import { downloadArchive, formatBytes, sharedLinks } from "../sharing/api";
 import LinkDialog from "../sharing/LinkDialog";
@@ -72,12 +73,33 @@ export default function Search() {
     }
   };
 
+  // gallery's `?at=<id>`: pages load until the asset shows up, ten at most, then it is scrolled to.
+  let seeking = new URLSearchParams(window.location.search).get("at");
+  const frame = () => new Promise((done) => requestAnimationFrame(done));
+  const seek = async () => {
+    for (let pages = 0; seeking && pages < 10; pages++) {
+      await frame();
+      const id = seeking;
+      if (tiles().some((tile) => tile.id === id)) {
+        seeking = null;
+        await frame();
+        grid?.reveal(id);
+        await frame();
+        flashTile(document, id);
+        return;
+      }
+      if (!nextPage()) break;
+      await load(nextPage()!);
+    }
+    seeking = null;
+  };
+
   createEffect(terms, (current) => {
     setResults([]);
     setNextPage(null);
     setFilters(undefined);
     picked.clear();
-    void load(1, current);
+    void load(1, current).then(seek);
     search.filters(current, language()).then(setFilters, () => undefined);
     resolveNames(current).then(setNames);
   });

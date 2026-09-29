@@ -299,12 +299,7 @@ export default function LibraryPage(props: LibraryPageProps) {
                   <Timeline
                     selection={picked.selection}
                     onOpen={viewer.open}
-                    controller={(controller) => {
-                      viewer.bind(controller);
-                      // gallery's `?at=<id>` scrolls the grid to an asset.
-                      const at = new URLSearchParams(window.location.search).get("at");
-                      if (at) void controller.show(at);
-                    }}
+                    controller={viewer.bind}
                     header={filterBar()}
                     heading={props.heading}
                     empty={
