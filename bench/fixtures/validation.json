@@ -1,0 +1,4 @@
+{
+  "timeBucketQuery": { "visibility": "timeline", "timeBucket": "2024-06-01", "withStacked": "true", "withPartners": "true", "isFavorite": "false" },
+  "badTimeBucketQuery": { "visibility": "sometimes", "timeBucket": "2024-06-01", "albumId": "not-a-uuid", "isFavorite": "maybe" }
+}
