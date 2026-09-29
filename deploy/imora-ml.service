@@ -10,8 +10,8 @@ Group=immich
 EnvironmentFile=/opt/immich/.env
 # onnx runtime with the openvino provider, copied once from the onnxruntime-openvino wheel.
 Environment=IMORA_ONNXRUNTIME_PATH=/opt/imora-onnxruntime/libonnxruntime.so
-Environment=RUST_LOG=imora=info
-ExecStart=/opt/imora/imora machine-learning
+Environment=RUST_LOG=imora_ml=info
+ExecStart=/opt/imora/imora-ml
 Restart=on-failure
 NoNewPrivileges=true
 ProtectSystem=strict

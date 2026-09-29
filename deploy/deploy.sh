@@ -14,7 +14,7 @@ cargo zigbuild --release --target "$target.2.36"
 
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-cp "target/$target/release/imora" deploy/imora.service deploy/imora-ml.service "$staging/"
+cp "target/$target/release/imora" "target/$target/release/imora-ml" deploy/imora.service deploy/imora-ml.service "$staging/"
 cp -R web/dist "$staging/web"
 
 tar czf - -C "$staging" . | ssh "$host" "pct exec $ct -- bash -c '
@@ -34,7 +34,7 @@ tar czf - -C "$staging" . | ssh "$host" "pct exec $ct -- bash -c '
   rm -rf /opt/imora.previous
   if [ -d /opt/imora ]; then mv /opt/imora /opt/imora.previous; fi
   mv /opt/imora.next /opt/imora
-  chown -R root:root /opt/imora && chmod -R u=rwX,go=rX /opt/imora && chmod 0755 /opt/imora/imora
+  chown -R root:root /opt/imora && chmod -R u=rwX,go=rX /opt/imora && chmod 0755 /opt/imora/imora /opt/imora/imora-ml
   systemctl daemon-reload
   # imora replaces gallery on its ports, gallery stays installed but stopped.
   systemctl disable --now --quiet immich-web 2>/dev/null || true
