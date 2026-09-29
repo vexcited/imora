@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", features = ["macros", "ws"] }
+axum = { version = "0.8", features = ["macros", "ws", "multipart"] }
 axum-extra = { version = "0.12", features = ["cookie", "typed-header"] }
 base64 = "0.23"
 bcrypt = "0.19"
@@ -46,3 +46,7 @@ brotli = "9"
 indexmap = "2"
 libloading = "0.9"
 libc = "0.2"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-24", "openvino", "cuda", "migraphx", "coreml"] }
+tokenizers = { version = "=0.23.1", default-features = false, features = ["onig"] }
+ryu = "1.0.23"
+turbojpeg = { version = "1.5.1", default-features = false, features = ["cmake"] }

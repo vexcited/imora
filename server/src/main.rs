@@ -23,6 +23,7 @@ mod http;
 mod integrity;
 mod jobs;
 mod lodash;
+mod machine_learning;
 mod maintenance;
 mod map;
 mod media;
@@ -69,6 +70,13 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("ml-debug") {
+        return machine_learning::debug(&args[1..]);
+    }
+    // gallery's machine learning service on its own, `immich_ml`.
+    if args.first().map(String::as_str) == Some("machine-learning") {
+        return machine_learning::serve().await;
+    }
     if args.first().map(String::as_str) == Some("exif") {
         exif::print(&args[1..]).await;
         return Ok(());
