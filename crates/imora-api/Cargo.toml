@@ -1,0 +1,33 @@
+[package]
+name = "imora-api"
+description = "the http api and the web app, routed like gallery's"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+axum-extra.workspace = true
+futures-util.workspace = true
+imora-admin = { path = "../imora-admin" }
+imora-assets = { path = "../imora-assets" }
+imora-core = { path = "../imora-core" }
+imora-jobs = { path = "../imora-jobs" }
+imora-js = { path = "../imora-js" }
+imora-library = { path = "../imora-library" }
+imora-media = { path = "../imora-media" }
+imora-people = { path = "../imora-people" }
+imora-sharing = { path = "../imora-sharing" }
+imora-sync = { path = "../imora-sync" }
+imora-upload = { path = "../imora-upload" }
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true

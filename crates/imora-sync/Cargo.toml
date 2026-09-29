@@ -1,0 +1,28 @@
+[package]
+name = "imora-sync"
+description = "the mobile apps' sync streams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+imora-core = { path = "../imora-core" }
+imora-js = { path = "../imora-js" }
+jiff.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+imora-bench.workspace = true
+
+[[bench]]
+name = "sync"
+harness = false

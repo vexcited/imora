@@ -1,0 +1,30 @@
+[package]
+name = "imora-jobs"
+description = "gallery's job handlers and the jobs they hand over to"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+futures-util.workspace = true
+handlebars.workspace = true
+imora-admin = { path = "../imora-admin" }
+imora-assets = { path = "../imora-assets" }
+imora-core = { path = "../imora-core" }
+imora-js = { path = "../imora-js" }
+imora-media = { path = "../imora-media" }
+imora-people = { path = "../imora-people" }
+imora-sharing = { path = "../imora-sharing" }
+jiff.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

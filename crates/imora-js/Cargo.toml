@@ -1,0 +1,27 @@
+[package]
+name = "imora-js"
+description = "javascript semantics gallery's output depends on: number printing, json, dates, lodash and luxon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+itoa.workspace = true
+jiff.workspace = true
+memchr.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+ryu-js.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+imora-bench.workspace = true
+
+[[bench]]
+name = "js"
+harness = false

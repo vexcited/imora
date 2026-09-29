@@ -1,0 +1,35 @@
+[package]
+name = "imora-ml"
+description = "gallery's machine learning service, clip, faces, ocr and pets on onnx runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "imora-ml"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+mimalloc.workspace = true
+dotenvy.workspace = true
+tracing-subscriber.workspace = true
+const-hex.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+imora-media = { path = "../imora-media" }
+libloading.workspace = true
+ort.workspace = true
+reqwest.workspace = true
+ryu.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokenizers.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+turbojpeg.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

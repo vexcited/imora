@@ -1,0 +1,55 @@
+[package]
+name = "imora-core"
+description = "what every imora crate shares: config, errors, database, request validation, auth, jobs, socket, app state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+axum-extra.workspace = true
+base64.workspace = true
+bytes.workspace = true
+bcrypt.workspace = true
+brotlic.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+handlebars.workspace = true
+imora-bullmq = { path = "../imora-bullmq" }
+imora-js = { path = "../imora-js" }
+imora-media = { path = "../imora-media" }
+imora-user-agent = { path = "../imora-user-agent" }
+indexmap.workspace = true
+jiff.workspace = true
+jsonwebtoken.workspace = true
+lettre.workspace = true
+memchr.workspace = true
+rand.workspace = true
+redis.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rmpv.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+deadpool-postgres.workspace = true
+tokio-postgres.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+imora-bench.workspace = true
+
+[[bench]]
+name = "core"
+harness = false

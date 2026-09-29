@@ -1,0 +1,24 @@
+[package]
+name = "imora-bullmq"
+description = "a bullmq 5.81.3 client sharing gallery's queues in redis, the same lua scripts and msgpack arguments"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+jiff.workspace = true
+redis.workspace = true
+rmpv.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+imora-bench.workspace = true
+tokio.workspace = true
+
+[[bench]]
+name = "bullmq"
+harness = false

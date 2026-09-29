@@ -1,0 +1,24 @@
+[package]
+name = "imora"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mimalloc.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+dotenvy.workspace = true
+imora-admin = { path = "../imora-admin" }
+imora-api = { path = "../imora-api" }
+imora-assets = { path = "../imora-assets" }
+imora-core = { path = "../imora-core" }
+imora-jobs = { path = "../imora-jobs" }
+imora-media = { path = "../imora-media" }
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

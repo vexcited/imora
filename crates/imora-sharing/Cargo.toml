@@ -1,0 +1,25 @@
+[package]
+name = "imora-sharing"
+description = "albums, their activity, shared links and notifications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+imora-core = { path = "../imora-core" }
+imora-emails = { path = "../imora-emails" }
+imora-js = { path = "../imora-js" }
+jiff.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true

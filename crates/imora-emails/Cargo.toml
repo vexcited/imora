@@ -1,0 +1,22 @@
+[package]
+name = "imora-emails"
+description = "gallery's react email templates, filled like react renders them, with their plain text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+imora-html-to-text = { path = "../imora-html-to-text" }
+serde_json.workspace = true
+
+[dev-dependencies]
+imora-bench.workspace = true
+sha2.workspace = true
+
+[[bench]]
+name = "emails"
+harness = false
