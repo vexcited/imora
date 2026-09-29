@@ -1,6 +1,6 @@
 // prints gallery's hls ffmpeg commands, codec strings and output sizes from its compiled `utils/media.js`,
 // the expected output of the rust port's `matches_gallery_hls` test.
-// run on the gallery container: node hls-cases.mjs | gzip > server/src/media/hls-cases.json.gz
+// run on the gallery container: node hls-cases.mjs | gzip > crates/imora-media/src/hls-cases.json.gz
 const { BaseConfig, getCodecString, getOutputSize } = await import("/opt/immich/app/dist/utils/media.js");
 
 let seed = 7;

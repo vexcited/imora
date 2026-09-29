@@ -1,5 +1,5 @@
 // dumps a compiled gallery zod dto as json for imora's schema interpreter. run on the gallery container:
-// node gallery-schema.mjs            the admin config schema and defaults (`server/src/system_config/gallery.json`)
+// node gallery-schema.mjs            the admin config schema and defaults (`crates/imora-core/src/system_config/gallery.json`)
 // node gallery-schema.mjs <file> <class>   any other dto, like `user-preferences UserPreferencesUpdateDto`
 const [file, name] = process.argv.slice(2);
 

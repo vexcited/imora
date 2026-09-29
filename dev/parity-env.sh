@@ -3,7 +3,7 @@
 # both servers share an empty `imora_parity` database, a private redis on :6380
 # and a mock oidc provider, so flows can write freely without touching the
 # real instance. nothing here reads or writes the `immich` database.
-# usage: dev/parity-env.sh up|run [flow filter]|jobs [job filter]|parity|logs|down [ssh host] [container id]
+# usage: dev/parity-env.sh up|run [flow filter]|jobs [job filter]|parity|bench [endpoint filter]|logs|down [ssh host] [container id]
 set -euo pipefail
 
 cmd="${1:-up}"
@@ -96,6 +96,12 @@ ExecStart=$dir/imora\"
     cd "$root"
     upload
     remote "cd $dir/dev && PARITY_API_KEY=${PARITY_API_KEY:-} ../bin/bun parity.ts"
+    ;;
+
+  bench)
+    cd "$root"
+    upload
+    remote "cd $dir/dev && BENCH_SECONDS=${BENCH_SECONDS:-} ROUNDS=${ROUNDS:-} CONCURRENCY=${CONCURRENCY:-} ../bin/bun http-bench.ts ${2:-}"
     ;;
   jobs)
     cd "$root"

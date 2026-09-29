@@ -1,6 +1,6 @@
 // prints ffmpeg transcode commands from gallery's compiled `utils/media.js` for a spread of configs,
 // the expected output of the rust port's `matches_gallery_commands` test.
-// run on the gallery container: node ffmpeg-cases.mjs > server/src/media/ffmpeg-cases.json
+// run on the gallery container: node ffmpeg-cases.mjs > crates/imora-media/src/ffmpeg-cases.json
 const { BaseConfig } = await import("/opt/immich/app/dist/utils/media.js");
 
 let seed = 42;

@@ -10,19 +10,22 @@ import { chownSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { checkResponse } from "./contract";
 import { seedAssets } from "./fixtures";
 
-const servers = { gallery: "http://127.0.0.1:2285", imora: "http://127.0.0.1:2286" };
+// the defaults are the container's, see dev/parity-env.sh. `dev/local-parity.sh` points them at two
+// local imora builds instead, to check a rewrite against the build before it.
+const servers = { gallery: process.env.PARITY_GALLERY ?? "http://127.0.0.1:2285", imora: process.env.PARITY_IMORA ?? "http://127.0.0.1:2286" };
 const oidc = "http://127.0.0.1:9999";
 const web = "https://parity.imora.local";
 const filter = process.argv[2];
 
 const env = Object.fromEntries(
-  (await Bun.file("/opt/immich/.env").text())
+  (await Bun.file(process.env.PARITY_ENV_FILE ?? "/opt/immich/.env").text())
     .split("\n")
     .filter((line) => /^\w+=/.test(line))
     .map((line) => line.split(/=(.*)/s).slice(0, 2)),
 );
 const sql = new SQL({
   hostname: "127.0.0.1",
+  port: Number(env.DB_PORT ?? 5432),
   database: "imora_parity",
   username: env.DB_USERNAME,
   password: env.DB_PASSWORD,
@@ -32,7 +35,8 @@ const sql = new SQL({
 // imora runs no jobs, so gallery's queues stay paused and only its api is compared. the notification
 // queue still runs, imora writes those rows itself.
 // gallery's queues are in database 0, imora's in database 1, both under gallery's prefix.
-const redises = [new RedisClient("redis://127.0.0.1:6380/0"), new RedisClient("redis://127.0.0.1:6380/1")];
+const redises = (process.env.PARITY_REDIS ?? "redis://127.0.0.1:6380/0 redis://127.0.0.1:6380/1").split(" ").map((url) => new RedisClient(url));
+const MEDIA = process.env.PARITY_MEDIA ?? "/opt/imora-parity/upload";
 const QUEUES = [
   "thumbnailGeneration", "metadataExtraction", "videoConversion", "faceDetection", "facialRecognition",
   "smartSearch", "duplicateDetection", "backgroundTask", "peopleBackfill", "storageTemplateMigration", "migration",
@@ -482,9 +486,9 @@ async function bootstrap() {
   await sql`update shared_link set "expiresAt" = now() - interval '1 day' where id = ${expired.id}`;
   Object.assign(fixture.ids, { album: album.id, openLink: open.key, lockedLink: locked.key, expiredLink: expired.key });
 
-  const seeded = await seedAssets(sql, { owners: [me.id, user.id], mediaDir: "/opt/imora-parity/upload/fixtures", count: 600 });
+  const seeded = await seedAssets(sql, { owners: [me.id, user.id], mediaDir: `${MEDIA}/fixtures`, count: 600 });
   // gallery's workers write sidecars next to originals, as the immich user.
-  Bun.spawnSync(["chown", "-R", "immich:immich", "/opt/imora-parity/upload/fixtures"]);
+  if (process.getuid?.() === 0) Bun.spawnSync(["chown", "-R", "immich:immich", `${MEDIA}/fixtures`]);
   Object.assign(fixture.ids, {
     fixtureAlbum: seeded.albumId,
     parentTag: seeded.tagIds[0],
@@ -1728,7 +1732,7 @@ flow("asset trash", async ({ login, ids, db, run }) => {
   // a throwaway asset with its own file, gallery's worker deletes files for good.
   const [template] = await sql`select * from asset where id = ${mine[3]}`;
   const doomed = crypto.randomUUID();
-  const original = `/opt/imora-parity/upload/fixtures/${doomed}-original.png`;
+  const original = `${MEDIA}/fixtures/${doomed}-original.png`;
   await Bun.write(original, png);
   Bun.spawnSync(["chown", "immich:immich", original]);
   await sql`insert into asset ${sql({ ...template, id: doomed, originalPath: original, checksum: Buffer.from(doomed.replaceAll("-", ""), "hex"), stackId: null, livePhotoVideoId: null, updateId: undefined, duplicateId: null })}`;
@@ -3223,7 +3227,7 @@ flow("asset files", async ({ login, client, ids, run }) => {
   await keyed.get(`/asset-files/${preview}/download`);
   await keyed.delete(`/asset-files/${preview}`);
 
-  const [sidecar] = await sql`insert into asset_file ("assetId", type, path) values (${asset}, 'sidecar', ${"/opt/imora-parity/upload/fixtures/side.xmp"}) returning id`;
+  const [sidecar] = await sql`insert into asset_file ("assetId", type, path) values (${asset}, 'sidecar', ${`${MEDIA}/fixtures/side.xmp`}) returning id`;
   await admin.delete(`/asset-files/${sidecar.id}`);
   await user.delete(`/asset-files/${preview}`);
   if (thumbnail) await admin.delete(`/asset-files/${thumbnail}`);
@@ -3660,7 +3664,7 @@ flow("socket config events", async ({ login, listen, client }) => {
 
 // uploads.
 
-const SAMPLES = "/opt/imora-samples";
+const SAMPLES = process.env.PARITY_SAMPLES ?? "/opt/imora-samples";
 const sample = (name: string) => new Uint8Array(readFileSync(`${SAMPLES}/${name}`));
 const samples = {
   jpg: "7cadbfa1-ab27-4705-b583-3125766f5422.JPG",
@@ -3993,12 +3997,12 @@ flow("integrity reports and users by id", async ({ login, client, ids, db, run }
   await client("other").apiKey(limited.secret).get(`/users/${ids.admin}`);
   await client().apiKey(limited.secret).get("/admin/integrity/summary");
 
-  const dir = "/opt/imora-parity/upload/upload/integrity-api";
+  const dir = `${MEDIA}/upload/integrity-api`;
   mkdirSync(dir, { recursive: true });
   writeFileSync(`${dir}/stray.jpg`, "stray bytes");
   writeFileSync(`${dir}/kept.jpg`, "kept bytes");
   const uid = Number(Bun.spawnSync(["id", "-u", "immich"]).stdout.toString());
-  for (const path of [dir, `${dir}/stray.jpg`, `${dir}/kept.jpg`]) chownSync(path, uid, uid);
+  if (process.getuid?.() === 0) for (const path of [dir, `${dir}/stray.jpg`, `${dir}/kept.jpg`]) chownSync(path, uid, uid);
   const mine = await assetsOf(sql`select id from asset where "ownerId" = ${ids.admin} and "deletedAt" is null and visibility = 'timeline' order by id limit 3`);
   const [file] = await sql`select id, path from asset_file where "assetId" = ${mine[2]} order by id limit 1`;
   const [original] = await sql`select "originalPath" as path from asset where id = ${mine[0]}`;
