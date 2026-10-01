@@ -117,5 +117,12 @@ mod tests {
         assert!(names.contains(&"UserSyncUsage") && names.contains(&"PetRecognitionQueueAll"));
         assert!(!names.contains(&"MemoryGenerate") && !names.contains(&"FacialRecognitionQueueAll"));
         assert_eq!(start_time(&json!({ "nightlyTasks": { "startTime": "03:30" } })), Some((3, 30)));
+
+        let config = json!({ "nightlyTasks": { "databaseCleanup": true, "generateMemories": true }});
+        let names: Vec<&str> = nightly_jobs(&config).iter().map(|j| j.name).collect();
+        assert!(names.contains(&"MemoryCleanup") && names.contains(&"MemoryGenerate"));
+        // both now have a worker to run them.
+        assert!(crate::handlers::HANDLERS.jobs.contains_key("MemoryGenerate"));
+        assert!(crate::handlers::HANDLERS.jobs.contains_key("MemoryCleanup"));
     }
 }

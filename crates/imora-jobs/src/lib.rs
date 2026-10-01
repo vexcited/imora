@@ -9,6 +9,7 @@ mod files;
 mod follow_up;
 pub mod handlers;
 mod identity;
+mod memories;
 pub(crate) mod metadata;
 mod migration;
 pub mod nightly;

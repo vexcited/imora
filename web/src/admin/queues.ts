@@ -119,6 +119,8 @@ export const VISIBLE_QUEUES: [QueueName, QueueButtons][] = [
 export const MANUAL_JOBS: [string, string][] = [
   ["person-cleanup", "Person cleanup"],
   ["user-cleanup", "User cleanup"],
+  ["memory-cleanup", "Memory cleanup"],
+  ["memory-create", "Memory generation"],
   ["integrity-missing-files", "Check for missing files"],
   ["integrity-untracked-files", "Check for untracked files"],
   ["integrity-checksum-mismatch", "Check for checksum mismatches"],

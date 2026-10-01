@@ -4,7 +4,7 @@
 use std::{collections::HashMap, sync::LazyLock};
 
 use super::{
-    classification, duplicates, faces, files, identity, metadata, migration, ocr, pets, recognition, sidecar,
+    classification, duplicates, faces, files, identity, memories, metadata, migration, ocr, pets, recognition, sidecar,
     smart_search, storage_template, suggestions, thumbnails, transcode, trash, users,
     worker::{Handler, Handlers},
 };
@@ -94,6 +94,8 @@ fn jobs() -> HashMap<&'static str, Handler> {
         .insert("IntegrityDeleteReports", |state, data| Box::pin(imora_admin::integrity::delete_reports(state, data)));
     handlers.insert("UserDeleteCheck", |state, data| Box::pin(users::check(state, data)));
     handlers.insert("UserDelete", |state, data| Box::pin(users::delete(state, data)));
+    handlers.insert("MemoryGenerate", |state, data| Box::pin(memories::generate(state, data)));
+    handlers.insert("MemoryCleanup", |state, data| Box::pin(memories::cleanup(state, data)));
     handlers.insert("AssetDeleteCheck", |state, data| Box::pin(trash::check(state, data)));
     handlers.insert("AssetDelete", |state, data| Box::pin(trash::delete(state, data)));
     handlers.insert("NotifyAlbumInvite", |state, data| {
