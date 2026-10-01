@@ -2,11 +2,15 @@
 //! rows whose file is gone, and originals whose checksum no longer matches, kept as reports an admin
 //! reviews, downloads or deletes.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tokio::io::AsyncReadExt;
+use unicode_normalization::UnicodeNormalization;
 
 use imora_core::{
     db::raw::iso_sql,
@@ -29,7 +33,7 @@ fn failure(error: anyhow::Error) -> ApiError {
     ApiError::internal(error)
 }
 
-/// `IntegrityGetReportDto`: a query string never passes `z.int()`, so `limit` only works absent.
+/// `IntegrityGetReportDto`.
 pub struct GetReport {
     kind: String,
     cursor: Option<String>,
@@ -40,7 +44,7 @@ impl Dto for GetReport {
     fn validate(v: &mut Validator) -> Self {
         let kind = v.enum_value("type", &TYPES);
         let cursor = v.optional_string("cursor");
-        let limit = v.optional_int_min("limit", 1).unwrap_or(500);
+        let limit = v.optional_coerced_positive_int("limit").unwrap_or(500);
         Self { kind, cursor, limit }
     }
 }
@@ -319,12 +323,26 @@ pub async fn untracked_queue_all(state: AppState, data: Value) -> anyhow::Result
     Ok(JobStatus::Success)
 }
 
-/// `IntegrityUntrackedFiles`: the paths no asset, asset file or person thumbnail references.
+fn nfc(path: &str) -> String {
+    path.nfc().collect()
+}
+
+/// `IntegrityUntrackedFiles`: the paths no asset, asset file or person thumbnail references, whatever
+/// unicode normalization the rows and the disk use.
 pub async fn untracked(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     let paths: Vec<String> = serde_json::from_value(data["paths"].clone()).unwrap_or_default();
     tracing::info!("Processing batch of {} files to check if they are untracked.", paths.len());
-    let array = text_array(&paths);
-    let mut tracked = std::collections::HashSet::new();
+    let mut lookup: Vec<String> = Vec::new();
+    let mut forms = HashSet::new();
+    for path in &paths {
+        for form in [path.clone(), nfc(path), path.nfd().collect()] {
+            if forms.insert(form.clone()) {
+                lookup.push(form);
+            }
+        }
+    }
+    let array = text_array(&lookup);
+    let mut tracked = HashSet::new();
     if data["type"] == "asset" {
         let rows = db::rows(
             &state,
@@ -335,14 +353,14 @@ pub async fn untracked(state: AppState, data: Value) -> anyhow::Result<JobStatus
         )
         .await?;
         for row in &rows {
-            tracked.extend(row["originalPath"].as_str().map(str::to_string));
-            tracked.extend(row["encodedVideoPath"].as_str().map(str::to_string));
+            tracked.extend(row["originalPath"].as_str().map(nfc));
+            tracked.extend(row["encodedVideoPath"].as_str().map(nfc));
         }
     } else {
         let rows =
             db::rows(&state, r#"select "path" from "asset_file" where "path" = any($1::text[])"#, vec![array.clone()])
                 .await?;
-        tracked.extend(rows.iter().filter_map(|r| r["path"].as_str().map(str::to_string)));
+        tracked.extend(rows.iter().filter_map(|r| r["path"].as_str().map(nfc)));
     }
     let people = db::rows(
         &state,
@@ -350,12 +368,12 @@ pub async fn untracked(state: AppState, data: Value) -> anyhow::Result<JobStatus
         vec![array],
     )
     .await?;
-    tracked.extend(people.iter().filter_map(|r| r["path"].as_str().map(str::to_string)));
+    tracked.extend(people.iter().filter_map(|r| r["path"].as_str().map(nfc)));
 
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let untracked: Vec<Value> = paths
         .iter()
-        .filter(|path| !tracked.contains(*path) && seen.insert((*path).clone()))
+        .filter(|path| seen.insert(path.as_str()) && !tracked.contains(&nfc(path)))
         .map(|path| json!({ "type": "untracked_file", "path": path, "assetId": null, "fileAssetId": null }))
         .collect();
     create(&state, &untracked).await?;
@@ -748,6 +766,51 @@ mod tests {
     #[test]
     fn quotes_text_arrays() {
         assert_eq!(text_array(&["/a b".into(), "x\"y".into()]), r#"{"/a b","x\"y"}"#);
+    }
+
+    /// the answers of zod 4.4.3 for `z.coerce.number().int().positive().default(500).optional()`.
+    #[test]
+    fn coerces_the_report_limit_like_zod() {
+        let parse = |limit: Option<Value>| {
+            let mut query = serde_json::Map::from_iter([("type".to_string(), json!("missing_file"))]);
+            query.extend(limit.map(|limit| ("limit".to_string(), limit)));
+            match imora_core::http::validate::parse_query::<GetReport>(&query) {
+                Ok(dto) => json!(dto.limit),
+                Err(error) => error.errors.unwrap(),
+            }
+        };
+        assert_eq!(parse(None), json!(500));
+        for (limit, expected) in [("10", 10), ("1e3", 1000), ("0x10", 16), (" 5 ", 5)] {
+            assert_eq!(parse(Some(json!(limit))), json!(expected), "{limit}");
+        }
+        assert_eq!(parse(Some(json!(["3"]))), json!(3));
+
+        let positive = r#"[{"origin":"number","code":"too_small","minimum":0,"inclusive":false,"path":["limit"],"message":"Too small: expected number to be >0"}]"#;
+        let int = r#"[{"expected":"int","format":"safeint","code":"invalid_type","path":["limit"],"message":"Invalid input: expected int, received number"}]"#;
+        let nan = r#"[{"expected":"number","code":"invalid_type","received":"NaN","path":["limit"],"message":"Invalid input: expected number, received NaN"}]"#;
+        for (limit, expected) in [
+            (json!("0"), positive),
+            (json!("-1"), positive),
+            (json!(""), positive),
+            (json!("1.5"), int),
+            (json!("-0.5"), int),
+            (json!("abc"), nan),
+            (json!(["1", "2"]), nan),
+            (
+                json!("Infinity"),
+                r#"[{"expected":"number","code":"invalid_type","received":"Infinity","path":["limit"],"message":"Invalid input: expected number, received number"}]"#,
+            ),
+            (
+                json!("9007199254740993"),
+                r#"[{"code":"too_big","maximum":9007199254740991,"note":"Integers must be within the safe integer range.","origin":"int","inclusive":true,"path":["limit"],"message":"Too big: expected int to be <=9007199254740991"}]"#,
+            ),
+            (
+                json!("-9007199254740993"),
+                r#"[{"code":"too_small","minimum":-9007199254740991,"note":"Integers must be within the safe integer range.","origin":"int","inclusive":true,"path":["limit"],"message":"Too small: expected int to be >=-9007199254740991"},{"origin":"number","code":"too_small","minimum":0,"inclusive":false,"path":["limit"],"message":"Too small: expected number to be >0"}]"#,
+            ),
+        ] {
+            assert_eq!(parse(Some(limit.clone())).to_string(), expected, "{limit}");
+        }
     }
 
     #[test]

@@ -55,6 +55,7 @@ tower-http = { version = "0.7", features = ["fs", "trace", "set-header", "catch-
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 turbojpeg = { version = "1.5.1", default-features = false, features = ["cmake"] }
+unicode-normalization = "0.1.25"
 url = "2"
 tokio-postgres = { version = "0.7.18", features = ["with-jiff-0_2", "with-uuid-1", "with-serde_json-1"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }

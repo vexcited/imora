@@ -575,6 +575,16 @@ impl Validator<'_> {
 
     /// `z.coerce.number().int().min(min).max(max).optional()`.
     pub fn optional_coerced_int(&mut self, key: &str, min: i64, max: i64) -> Option<i64> {
+        self.coerced_int_value(key, Some(min), max)
+    }
+
+    /// `z.coerce.number().int().positive().optional()`.
+    pub fn optional_coerced_positive_int(&mut self, key: &str) -> Option<i64> {
+        self.coerced_int_value(key, None, i64::MAX)
+    }
+
+    /// a coerced int at least `min`, or above zero without one.
+    fn coerced_int_value(&mut self, key: &str, min: Option<i64>, max: i64) -> Option<i64> {
         let value = self.field(key)?;
         // `Number(array)` goes through `String(array)`, which joins the items with commas.
         let text = match value {
@@ -626,8 +636,18 @@ impl Validator<'_> {
                 "message": format!("Too small: expected int to be >=-{safe}")}));
         }
 
-        if number < min as f64 {
+        if let Some(min) = min
+            && number < min as f64
+        {
             self.issues.push(too_small("number", min, path));
+        } else if min.is_none() && number <= 0.0 {
+            self.issues.push(json!({
+                "origin": "number",
+                "code": "too_small",
+                "minimum": 0,
+                "inclusive": false,
+                "path": path,
+                "message": "Too small: expected number to be >0"}));
         } else if number > max as f64 {
             self.issues.push(json!({
                 "origin": "number",
