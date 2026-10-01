@@ -193,6 +193,28 @@ pub async fn find_full(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> A
     Ok(Some(asset))
 }
 
+/// the asset rows with javascript dates, with their exif when asked: `getByIds`, or what
+/// `assetRepository.update` returns, whose faces and edits never reach `mapAsset`'s output.
+async fn find_rows(db: &mut imora_core::db::Db, ids: &[Uuid], exif: bool) -> ApiResult<Vec<Value>> {
+    let mut sql = Sql::default();
+    let list = sql.uuids(ids);
+    let (column, join) = if exif {
+        (
+            r#", to_json("asset_exif") as "exifInfo""#,
+            r#" left join "asset_exif" on "asset"."id" = "asset_exif"."assetId""#,
+        )
+    } else {
+        ("", "")
+    };
+    sql.push(&format!(
+        r#"select row_to_json(t)::text from (select {}{column} from "asset"{join} where "asset"."id" = any({list})) as t"#,
+        asset_columns()
+    ));
+    let mut rows = sql.json_rows(db).await?;
+    rows.iter_mut().for_each(use_iso_dates);
+    Ok(rows)
+}
+
 /// the plain asset row, `getById` without relations.
 async fn find_plain(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Option<Value>> {
     let mut sql = Sql::default();
@@ -665,7 +687,8 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
         None => {}
     }
 
-    if update_exif(db, id, &dto.fields).await? {
+    let wrote_metadata = update_exif(db, id, &dto.fields).await?;
+    if wrote_metadata {
         queue(state, vec![JobItem::new("SidecarWrite", json!({ "id": id }))]).await?;
     }
 
@@ -683,7 +706,7 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
     }
     set_assets(db, &[id], &sets).await?;
 
-    let asset = find_plain(db, id).await?;
+    let asset = find_rows(db, &[id], true).await?.into_iter().next();
     if let (Some(motion), Some(asset)) = (previous_motion, &asset) {
         let visibility = asset["visibility"].as_str().unwrap_or("timeline").to_string();
         set_assets(db, &[motion], &[("visibility", Some(visibility), "::asset_visibility_enum")]).await?;
@@ -691,12 +714,17 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
         visibility_side_effects(db, &[motion], "timeline", &HashMap::from([(motion, "hidden".into())])).await?;
         queue(state, vec![JobItem::new("AssetGenerateThumbnails", json!({ "id": motion, "notify": true }))]).await?;
     }
-    if asset.is_none() {
+    let Some(asset) = asset else {
         return Err(ApiError::bad_request("Asset not found"));
-    }
+    };
 
     if let Some(visibility) = &dto.fields.visibility {
         visibility_side_effects(db, &[id], visibility, &prior).await?;
+    }
+
+    if !wrote_metadata {
+        let mapped = map_asset(&asset, &MapOptions { viewer: Some(user), ..Default::default() });
+        state.socket.send("on_asset_update", &user.to_string(), vec![mapped]);
     }
 
     get(db, auth, id, None).await
@@ -785,7 +813,18 @@ pub async fn update_all(state: &AppState, auth: &AuthContext, dto: BulkUpdate) -
         visibility_side_effects(db, &ids, visibility, &prior).await?;
     }
 
-    queue(state, ids.iter().map(|id| JobItem::new("SidecarWrite", json!({ "id": id }))).collect()).await
+    if !writes.is_empty() || shifted {
+        return queue(state, ids.iter().map(|id| JobItem::new("SidecarWrite", json!({ "id": id }))).collect()).await;
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let user = auth.user.id;
+    for asset in find_rows(db, &ids, false).await? {
+        let mapped = map_asset(&asset, &MapOptions { viewer: Some(user), ..Default::default() });
+        state.socket.send("on_asset_update", &user.to_string(), vec![mapped]);
+    }
+    Ok(())
 }
 
 /// `AssetService.deleteAll`: to the trash, or marked deleted for gallery's trash job.
