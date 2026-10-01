@@ -291,6 +291,7 @@ fn read_args(path: &Path, is_video: bool) -> Vec<String> {
                 "--MWG:Orientation",
                 "--IFD1:ImageWidth",
                 "--IFD1:ImageHeight",
+                "--Samsung:Rotation",
             ]
             .map(String::from),
         );

@@ -565,18 +565,21 @@ fn extract_asset<'a>(
             Some(rate) => Some(number(rate)),
             None => validate(Some(number(js_number(&get(&tags, "VideoFrameRate"))))),
         };
+        // samsung videos only name the model, in `SamsungModel` or `Author`.
         let make = coalesce([
             get(&tags, "Make"),
             tags.get("Device").and_then(|d| d.get("Manufacturer")).map(Tag::to_json),
             get(&tags, "AndroidMake"),
-        ])
-        .or_else(|| get(&tags, "DeviceManufacturer").filter(|v| truthy(&Some(v.clone()))));
+            get(&tags, "DeviceManufacturer"),
+            truthy(&get(&tags, "SamsungModel")).then(|| json!("Samsung")),
+        ]);
         let model = coalesce([
             get(&tags, "Model"),
             tags.get("Device").and_then(|d| d.get("ModelName")).map(Tag::to_json),
             get(&tags, "AndroidModel"),
-        ])
-        .or_else(|| get(&tags, "DeviceModelName").filter(|v| truthy(&Some(v.clone()))));
+            get(&tags, "DeviceModelName"),
+            get(&tags, "Author"),
+        ]);
         let projection =
             get(&tags, "ProjectionType").filter(|v| truthy(&Some(v.clone()))).map(|v| js::to_string(&v).to_uppercase());
         let colorspace = get(&tags, "ColorSpace").map(|v| js::to_string(&v));
