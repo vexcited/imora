@@ -1,6 +1,8 @@
 //! `imora-media` against gallery's sharp 0.35.3, thumbhash 0.1.1 and exiftool-vendored 35.21.0,
 //! see `bench/js/media.mjs`. `bench/fixtures/fetch.sh` downloads the photo. `IMORA_LIBVIPS`
-//! picks the libvips imora loads, sharp's own bundled build for a like for like comparison.
+//! picks the libvips imora loads, sharp's own bundled build for a like for like comparison. the
+//! thumbnails resample in linear light like immich v3.3, `dev/immich-thumbnails.mjs --bench` times
+//! that pipeline on sharp.
 
 use std::path::{Path, PathBuf};
 
@@ -56,26 +58,12 @@ fn main() {
         let base = Options { colorspace: Some(Colorspace::P3), ..Options::default() };
         let raw = sharp::decode(Input::File(&photo), &Options { size: Some(1440), ..base.clone() }).expect("decode");
         let path = out.join("step");
-        bench.run("step: thumbhash", || sharp::thumbhash(Input::Raw(&raw), &base).expect("hash"));
+        bench.run("step: thumbhash", || sharp::thumbhash(&raw, &base).expect("hash"));
         bench.run("step: 250 webp", || {
-            sharp::thumbnail(
-                Input::Raw(&raw),
-                &Options { size: Some(250), ..base.clone() },
-                Format::Webp,
-                80,
-                false,
-                &path,
-            )
+            sharp::thumbnail(&raw, &Options { size: Some(250), ..base.clone() }, Format::Webp, 80, false, &path)
         });
         bench.run("step: 1440 jpeg", || {
-            sharp::thumbnail(
-                Input::Raw(&raw),
-                &Options { size: Some(1440), ..base.clone() },
-                Format::Jpeg,
-                80,
-                false,
-                &path,
-            )
+            sharp::thumbnail(&raw, &Options { size: Some(1440), ..base.clone() }, Format::Jpeg, 80, false, &path)
         });
     }
 

@@ -65,7 +65,7 @@ fn crop(old: (f64, f64), new: (u32, u32), (x1, y1, x2, y2): (f64, f64, f64, f64)
 }
 
 /// `generateFaceThumbnailResponse`: the source decoded like sharp, then the face cropped out and
-/// written as a jpeg, the same pipeline gallery runs.
+/// written as a jpeg, gallery's pipeline with immich v3.3's linear light resampling.
 pub fn render(
     source: &std::path::Path,
     face: (f64, f64, f64, f64, f64, f64),
@@ -94,7 +94,7 @@ pub fn render(
     };
     let dir = tempfile_dir()?;
     let output = dir.join("thumbnail.jpeg");
-    let result = sharp::thumbnail(Input::Raw(&raw), &options, Format::Jpeg, quality, false, &output)
+    let result = sharp::thumbnail(&raw, &options, Format::Jpeg, quality, false, &output)
         .and_then(|()| Ok(std::fs::read(&output)?));
     let _ = std::fs::remove_dir_all(&dir);
     result

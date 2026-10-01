@@ -27,6 +27,7 @@ pub const INTERPRETATION_LABS: c_int = 21;
 pub const INTERPRETATION_SRGB: c_int = 22;
 pub const INTERPRETATION_RGB16: c_int = 25;
 pub const INTERPRETATION_GREY16: c_int = 26;
+pub const INTERPRETATION_SCRGB: c_int = 28;
 const INTENT_PERCEPTUAL: c_int = 0;
 const KERNEL_LANCZOS3: c_int = 5;
 const FAIL_ON_NONE: c_int = 0;
@@ -43,6 +44,9 @@ struct Api {
     new_from_file: unsafe extern "C" fn(*const c_char, ...) -> *mut VImage,
     new_from_buffer: unsafe extern "C" fn(*const c_void, usize, *const c_char, ...) -> *mut VImage,
     new_from_memory_copy: unsafe extern "C" fn(*const c_void, usize, c_int, c_int, c_int, c_int) -> *mut VImage,
+    new_matrix: unsafe extern "C" fn(c_int, c_int) -> *mut VImage,
+    new_from_image: unsafe extern "C" fn(*mut VImage, *const c_double, c_int) -> *mut VImage,
+    getpoint: unsafe extern "C" fn(*mut VImage, *mut *mut c_double, *mut c_int, c_int, c_int, ...) -> c_int,
     write_to_memory: unsafe extern "C" fn(*mut VImage, *mut usize) -> *mut c_void,
     g_free: unsafe extern "C" fn(*mut c_void),
     unref: unsafe extern "C" fn(*mut c_void),
@@ -134,6 +138,9 @@ fn bind(lib: Library) -> Result<Api, libloading::Error> {
         new_from_file: sym!("vips_image_new_from_file"),
         new_from_buffer: sym!("vips_image_new_from_buffer"),
         new_from_memory_copy: sym!("vips_image_new_from_memory_copy"),
+        new_matrix: sym!("vips_image_new_matrix"),
+        new_from_image: sym!("vips_image_new_from_image"),
+        getpoint: sym!("vips_getpoint"),
         write_to_memory: sym!("vips_image_write_to_memory"),
         g_free: sym!("g_free"),
         unref: sym!("g_object_unref"),
@@ -243,10 +250,15 @@ impl Image {
         let ptr = unsafe {
             (api.new_from_memory_copy)(data.as_ptr().cast(), data.len(), width, height, channels, FORMAT_UCHAR)
         };
-        let image = wrap(api, ptr, "open raw")?;
-        let interpretation = if channels < 3 { INTERPRETATION_B_W } else { INTERPRETATION_SRGB };
+        wrap(api, ptr, "open raw")?.raw_interpretation()
+    }
+
+    /// the interpretation sharp gives raw pixels: sRGB for 3 or more bands, else black and white.
+    pub fn raw_interpretation(&self) -> anyhow::Result<Self> {
+        let api = api()?;
+        let interpretation = if self.bands() < 3 { INTERPRETATION_B_W } else { INTERPRETATION_SRGB };
         let mut out = ptr::null_mut();
-        let status = unsafe { (api.copy)(image.ptr, &mut out, c"interpretation".as_ptr(), interpretation, END) };
+        let status = unsafe { (api.copy)(self.ptr, &mut out, c"interpretation".as_ptr(), interpretation, END) };
         output(api, status, out, "raw interpretation")
     }
 
@@ -312,55 +324,74 @@ impl Image {
         output(api, status, out, "rot")
     }
 
-    /// sharp's `affine(matrix)`: bilinear, the background black and opaque when there is alpha.
-    pub fn affine(&self, matrix: [f64; 4]) -> anyhow::Result<Self> {
+    /// sharp's `affine(matrix)`: bilinear, on the default black and opaque background that
+    /// `ApplyAlpha` puts in the image's colourspace, premultiplied when the pipeline is.
+    pub fn affine(&self, matrix: [f64; 4], premultiplied: bool) -> anyhow::Result<Self> {
         let api = api()?;
-        let mut out = ptr::null_mut();
+        let background = self.background(premultiplied)?;
+        let array = unsafe { (api.array_double_new)(background.as_ptr(), background.len() as c_int) };
         let interpolate = unsafe { (api.interpolate_new)(c"bilinear".as_ptr()) };
-        let status = if self.has_alpha() {
-            // `ApplyAlpha` scales the opaque alpha up for 16-bit images.
-            let opaque = if matches!(self.interpretation(), INTERPRETATION_RGB16 | INTERPRETATION_GREY16) {
-                255.0 * 256.0
-            } else {
-                255.0
-            };
-            let background: Vec<f64> =
-                (0..self.bands()).map(|i| if i + 1 == self.bands() { opaque } else { 0.0 }).collect();
-            let array = unsafe { (api.array_double_new)(background.as_ptr(), background.len() as c_int) };
-            let status = unsafe {
-                (api.affine)(
-                    self.ptr,
-                    &mut out,
-                    matrix[0],
-                    matrix[1],
-                    matrix[2],
-                    matrix[3],
-                    c"interpolate".as_ptr(),
-                    interpolate,
-                    c"background".as_ptr(),
-                    array,
-                    END,
-                )
-            };
-            unsafe { (api.area_unref)(array) };
-            status
-        } else {
-            unsafe {
-                (api.affine)(
-                    self.ptr,
-                    &mut out,
-                    matrix[0],
-                    matrix[1],
-                    matrix[2],
-                    matrix[3],
-                    c"interpolate".as_ptr(),
-                    interpolate,
-                    END,
-                )
-            }
+        let mut out = ptr::null_mut();
+        let status = unsafe {
+            (api.affine)(
+                self.ptr,
+                &mut out,
+                matrix[0],
+                matrix[1],
+                matrix[2],
+                matrix[3],
+                c"interpolate".as_ptr(),
+                interpolate,
+                c"background".as_ptr(),
+                array,
+                END,
+            )
         };
         unsafe { (api.unref)(interpolate) };
+        unsafe { (api.area_unref)(array) };
         output(api, status, out, "affine")
+    }
+
+    /// `ApplyAlpha` of black and opaque: 16-bit scaled up, then `GetRgbaAsColourspace`'s one pixel
+    /// image moved from srgb to the image's colourspace.
+    fn background(&self, premultiplied: bool) -> anyhow::Result<Vec<f64>> {
+        let api = api()?;
+        let multiplier =
+            if matches!(self.interpretation(), INTERPRETATION_RGB16 | INTERPRETATION_GREY16) { 256.0 } else { 1.0 };
+        let mut colour = vec![0.0; if self.bands() > 2 { 3 } else { 1 }];
+        if self.has_alpha() {
+            let extra = if self.bands() > 4 { self.bands() - 3 } else { 1 };
+            colour.extend(std::iter::repeat_n(255.0 * multiplier, extra as usize));
+        }
+        if colour.len() < 3 {
+            return Ok(colour);
+        }
+        let matrix = wrap(api, unsafe { (api.new_matrix)(1, 1) }, "new_matrix")?;
+        let pixel = unsafe { (api.new_from_image)(matrix.ptr, colour.as_ptr(), colour.len() as c_int) };
+        let pixel = wrap(api, pixel, "new_from_image")?;
+        let mut out = ptr::null_mut();
+        let status = unsafe {
+            (api.colourspace)(
+                pixel.ptr,
+                &mut out,
+                self.interpretation(),
+                c"source_space".as_ptr(),
+                INTERPRETATION_SRGB,
+                END,
+            )
+        };
+        let mut pixel = output(api, status, out, "colourspace")?;
+        if premultiplied {
+            pixel = pixel.premultiply()?;
+        }
+        let mut vector = ptr::null_mut();
+        let mut n = 0;
+        if unsafe { (api.getpoint)(pixel.ptr, &mut vector, &mut n, 0, 0, END) } != 0 {
+            return Err(error(api, "getpoint"));
+        }
+        let values = unsafe { std::slice::from_raw_parts(vector, n as usize) }.to_vec();
+        unsafe { (api.g_free)(vector.cast()) };
+        Ok(values)
     }
 
     pub fn flip(&self, direction: c_int) -> anyhow::Result<Self> {

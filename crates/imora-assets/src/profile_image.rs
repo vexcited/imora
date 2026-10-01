@@ -46,19 +46,16 @@ pub async fn generate(state: &AppState, user: Uuid, source: Source) -> anyhow::R
     std::fs::create_dir_all(&folder)?;
     let output = folder.join(format!("{}.{}", Uuid::new_v4(), format.extension()));
 
-    let options = sharp::Options {
-        colorspace: Some(colorspace),
-        process_invalid_images: false,
-        size: Some(size),
-        ..Default::default()
-    };
+    let decode = sharp::Options { colorspace: Some(colorspace), process_invalid_images: false, ..Default::default() };
+    let options = sharp::Options { size: Some(size), ..decode.clone() };
     let path = output.clone();
     tokio::task::spawn_blocking(move || {
         let input = match &source {
             Source::File(path) => Input::File(path),
             Source::Buffer(bytes) => Input::Buffer(bytes),
         };
-        sharp::thumbnail(input, &options, format, quality, progressive, &path)
+        let decoded = sharp::decode(input, &decode)?;
+        sharp::thumbnail(&decoded, &options, format, quality, progressive, &path)
     })
     .await??;
     Ok(output)

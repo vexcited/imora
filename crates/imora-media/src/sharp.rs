@@ -1,25 +1,28 @@
-//! gallery's `MediaRepository` image pipeline, sharp's steps replayed on libvips: open, move to the
-//! pipeline colourspace, convert the embedded profile, crop, resize, orient, then tag the output
-//! with the configured profile.
+//! immich's `MediaRepository` image pipeline since linear light resampling, sharp's steps replayed
+//! on libvips. decoding opens, moves to the pipeline colourspace, converts the embedded profile and
+//! orients, all at full size. edits and resizes are their own pass over those pixels in linear
+//! light, and the output tags them with the configured profile.
 
 use std::path::Path;
 
 use super::vips::{self, Image};
 
-/// where the pixels come from, `string | Buffer` or a raw buffer with its `info`.
+/// where an encoded image comes from, `string | Buffer`.
 pub enum Input<'a> {
     File(&'a Path),
     Buffer(&'a [u8]),
-    Raw(&'a Raw),
 }
 
-/// `{ data, info }` of `.raw().toBuffer({ resolveWithObject: true })`.
+/// a `Bitmap`, `{ data, info }` of `.raw().toBuffer({ resolveWithObject: true })`.
 #[derive(Clone)]
 pub struct Raw {
     pub data: Vec<u8>,
     pub width: i32,
     pub height: i32,
     pub channels: i32,
+    /// `info.premultiplied`: the resize premultiplied the alpha. immich hands the whole info back to
+    /// sharp, which then unpremultiplies the raw input once more.
+    pub premultiplied: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,7 +71,8 @@ impl Format {
     }
 }
 
-/// `DecodeToBufferOptions` and the parts of `GenerateThumbnailOptions` the pipeline reads.
+/// `DecodeToBufferOptions`, `TransformOptions` and the parts of `GenerateThumbnailOptions` the
+/// pipeline reads.
 #[derive(Clone, Default)]
 pub struct Options {
     pub colorspace: Option<Colorspace>,
@@ -113,7 +117,7 @@ fn exif_rotation(orientation: i32) -> (i32, bool) {
     }
 }
 
-/// `ORIENTATION_TO_SHARP_ROTATION`: gallery's own `rotate(angle)`, `flip()` and `flop()`.
+/// `ORIENTATION_TO_SHARP_ROTATION`: immich's own `rotate(angle)`, `flip()` and `flop()`.
 fn explicit_rotation(orientation: i32) -> (i32, bool, bool) {
     match orientation {
         2 => (vips::ANGLE_D0, false, true),
@@ -144,7 +148,7 @@ fn shrink(width: i32, height: i32, size: i32, fit: Fit) -> (f64, f64) {
     (common.min(f64::from(width)), common.min(f64::from(height)))
 }
 
-/// what the pipeline produced, before the output step.
+/// what the decoding pipeline produced, before the output step.
 struct Processed {
     image: Image,
     processing_profile: &'static str,
@@ -155,11 +159,18 @@ fn open(input: &Input, options: &Options) -> anyhow::Result<Image> {
     match input {
         Input::File(path) => Image::open(path, fail),
         Input::Buffer(buffer) => Image::from_buffer(buffer, fail),
-        Input::Raw(raw) => Image::from_raw(&raw.data, raw.width, raw.height, raw.channels),
     }
 }
 
-fn process(input: &Input, options: &Options, fit: Fit) -> anyhow::Result<Processed> {
+/// `sharp(data, { raw: info })`.
+fn open_raw(raw: &Raw) -> anyhow::Result<Image> {
+    let image = Image::from_raw(&raw.data, raw.width, raw.height, raw.channels)?;
+    if raw.premultiplied { image.unpremultiply() } else { Ok(image) }
+}
+
+/// `getImageDecodingPipeline`: the whole image in the pipeline colourspace, converted from its
+/// embedded profile and oriented.
+fn decoding_pipeline(input: &Input, options: &Options) -> anyhow::Result<Processed> {
     let mut image = open(input, options)?;
     let colorspace = options.colorspace.unwrap_or(Colorspace::P3);
 
@@ -169,51 +180,15 @@ fn process(input: &Input, options: &Options, fit: Fit) -> anyhow::Result<Process
         image = image.colourspace(pipeline)?;
     }
 
-    // `rotate()` auto orients files, gallery's `rotate(angle)` handles extracted buffers, raw has neither.
-    let raw = matches!(input, Input::Raw(_));
+    // `rotate()` auto orients files, `rotate(angle)` handles extracted buffers.
     let (mut auto_angle, mut auto_flop) = (vips::ANGLE_D0, false);
     let (mut angle, mut flip, mut flop) = (vips::ANGLE_D0, false, false);
-    if !raw {
-        match options.orientation {
-            Some(orientation) => (angle, flip, flop) = explicit_rotation(orientation),
-            None => {
-                (auto_angle, auto_flop) = exif_rotation(image.int("orientation").unwrap_or(0));
-                image = image.without(&["orientation", "exif-ifd0-Orientation"])?;
-            }
+    match options.orientation {
+        Some(orientation) => (angle, flip, flop) = explicit_rotation(orientation),
+        None => {
+            (auto_angle, auto_flop) = exif_rotation(image.int("orientation").unwrap_or(0));
+            image = image.without(&["orientation", "exif-ifd0-Orientation"])?;
         }
-    }
-
-    // `extract()` after auto orientation sets sharp's `orientBefore`: orient, then crop.
-    if options.crop.is_some() {
-        if auto_angle != vips::ANGLE_D0 {
-            image = image.rot(auto_angle)?;
-        }
-        if auto_flop {
-            image = image.flip(vips::DIRECTION_HORIZONTAL)?;
-        }
-        (auto_angle, auto_flop) = (vips::ANGLE_D0, false);
-    }
-
-    // an explicit `rotate(angle)` before `resize()` or `extract()` sets sharp's `rotateBefore`: flip, flop, then rotate.
-    if angle != vips::ANGLE_D0 && (options.size.is_some() || options.crop.is_some()) {
-        if flip {
-            image = image.flip(vips::DIRECTION_VERTICAL)?;
-        }
-        if flop {
-            image = image.flip(vips::DIRECTION_HORIZONTAL)?;
-        }
-        image = image.rot(angle)?;
-        (angle, flip, flop) = (vips::ANGLE_D0, false, false);
-    }
-
-    // pre-resize extraction.
-    if let Some(crop) = options.crop {
-        image = image.extract_area(
-            crop.x.round() as i32,
-            crop.y.round() as i32,
-            crop.width.round() as i32,
-            crop.height.round() as i32,
-        )?;
     }
 
     let processing_profile = if image.interpretation() == vips::INTERPRETATION_RGB16 { "p3" } else { "srgb" };
@@ -228,21 +203,6 @@ fn process(input: &Input, options: &Options, fit: Fit) -> anyhow::Result<Process
         }
     }
 
-    if let Some(size) = options.size {
-        let (hshrink, vshrink) = shrink(image.width(), image.height(), size, fit);
-        if hshrink != 1.0 || vshrink != 1.0 {
-            let premultiply = image.has_alpha();
-            let format = image.format();
-            if premultiply {
-                image = image.premultiply()?.cast(format)?;
-            }
-            image = image.resize(1.0 / hshrink, 1.0 / vshrink)?;
-            if premultiply {
-                image = image.unpremultiply()?.cast(format)?;
-            }
-        }
-    }
-
     if auto_angle != vips::ANGLE_D0 {
         image = image.rot(auto_angle)?;
     }
@@ -254,9 +214,6 @@ fn process(input: &Input, options: &Options, fit: Fit) -> anyhow::Result<Process
     }
     if angle != vips::ANGLE_D0 {
         image = image.rot(angle)?;
-    }
-    if let Some(matrix) = options.affine {
-        image = image.affine(matrix)?;
     }
     Ok(Processed { image, processing_profile })
 }
@@ -278,30 +235,99 @@ fn finish(processed: Processed, colorspace: Colorspace) -> anyhow::Result<Image>
     Ok(image)
 }
 
-fn to_raw(image: Image) -> anyhow::Result<Raw> {
+fn to_raw(image: Image, premultiplied: bool) -> anyhow::Result<Raw> {
     let image = if image.format() != vips::FORMAT_UCHAR { image.cast(vips::FORMAT_UCHAR)? } else { image };
-    Ok(Raw { width: image.width(), height: image.height(), channels: image.bands(), data: image.to_memory()? })
+    Ok(Raw {
+        width: image.width(),
+        height: image.height(),
+        channels: image.bands(),
+        data: image.to_memory()?,
+        premultiplied,
+    })
 }
 
-/// `decodeImage`: raw pixels, resized to cover `size` when given.
+fn transforms(options: &Options) -> bool {
+    options.size.is_some() || options.crop.is_some() || options.affine.is_some()
+}
+
+/// `transform`: the crop, the resize, then the rotate and mirror edits, a pass of their own with
+/// `pipelineColorspace('scrgb')` so they resample in linear light. `None` leaves the pixels as they are.
+fn transform(raw: &Raw, options: &Options, fit: Fit) -> anyhow::Result<Option<Raw>> {
+    if !transforms(options) {
+        return Ok(None);
+    }
+    transform_image(open_raw(raw)?, options, fit).map(Some)
+}
+
+/// the `transform` pass over pixels sharp would have read back from a raw buffer.
+fn transform_image(image: Image, options: &Options, fit: Fit) -> anyhow::Result<Raw> {
+    let mut image = image.colourspace(vips::INTERPRETATION_SCRGB)?;
+
+    // pre-resize extraction.
+    if let Some(crop) = options.crop {
+        image = image.extract_area(
+            crop.x.round() as i32,
+            crop.y.round() as i32,
+            crop.width.round() as i32,
+            crop.height.round() as i32,
+        )?;
+    }
+
+    let (hshrink, vshrink) = options.size.map_or((1.0, 1.0), |size| shrink(image.width(), image.height(), size, fit));
+    let resize = hshrink != 1.0 || vshrink != 1.0;
+    let premultiply = resize && image.has_alpha();
+    let format = image.format();
+    if premultiply {
+        image = image.premultiply()?.cast(format)?;
+    }
+    if resize {
+        image = image.resize(1.0 / hshrink, 1.0 / vshrink)?;
+    }
+    if let Some(matrix) = options.affine {
+        image = image.affine(matrix, premultiply)?;
+    }
+    if premultiply {
+        image = image.unpremultiply()?.cast(format)?;
+    }
+    to_raw(image.colourspace(vips::INTERPRETATION_SRGB)?, premultiply)
+}
+
+/// `tag`: the pixels in the pipeline colourspace with the configured profile attached, converting
+/// nothing as they already are in that colourspace.
+fn tag(raw: &Raw, colorspace: Colorspace) -> anyhow::Result<Image> {
+    let mut image = open_raw(raw)?;
+    let pipeline = colorspace.pipeline();
+    if image.interpretation() != pipeline {
+        image = image.colourspace(pipeline)?;
+    }
+    let processing_profile = if image.interpretation() == vips::INTERPRETATION_RGB16 { "p3" } else { "srgb" };
+    finish(Processed { image, processing_profile }, colorspace)
+}
+
+/// `decodeImage`: raw pixels at full size, then resized to cover `size` when given.
 pub fn decode(input: Input, options: &Options) -> anyhow::Result<Raw> {
     let colorspace = options.colorspace.unwrap_or(Colorspace::P3);
-    let processed = process(&input, options, Fit::Outside)?;
-    to_raw(finish(processed, colorspace)?)
+    let image = finish(decoding_pipeline(&input, options)?, colorspace)?;
+    if !transforms(options) {
+        return to_raw(image, false);
+    }
+    // the raw buffer's cast and interpretation without the copy, so the full size pixels stream
+    // into the resize instead of sitting in memory.
+    let image = if image.format() != vips::FORMAT_UCHAR { image.cast(vips::FORMAT_UCHAR)? } else { image };
+    transform_image(image.raw_interpretation()?, options, Fit::Outside)
 }
 
-/// `generateThumbnail`: the image covering `size`, written in `format`.
+/// `generateThumbnail`: decoded pixels edited and covering `size`, written in `format`.
 pub fn thumbnail(
-    input: Input,
+    raw: &Raw,
     options: &Options,
     format: Format,
     quality: i32,
     progressive: bool,
     output: &Path,
 ) -> anyhow::Result<()> {
-    let colorspace = options.colorspace.unwrap_or(Colorspace::P3);
-    let processed = process(&input, options, Fit::Outside)?;
-    let image = finish(processed, colorspace)?;
+    let transformed = transform(raw, options, Fit::Outside)?;
+    let image = tag(transformed.as_ref().unwrap_or(raw), options.colorspace.unwrap_or(Colorspace::P3))?;
     match format {
         // libvips' default subsampling, but with the threshold at 80.
         Format::Jpeg => image.jpegsave(output, quality, quality >= 80, progressive),
@@ -309,17 +335,15 @@ pub fn thumbnail(
     }
 }
 
-/// `generateThumbhash`: at most 100x100, with an alpha channel.
-pub fn thumbhash(input: Input, options: &Options) -> anyhow::Result<Vec<u8>> {
-    let colorspace = options.colorspace.unwrap_or(Colorspace::P3);
-    let mut options = options.clone();
-    options.size = Some(100);
-    let processed = process(&input, &options, Fit::Inside)?;
-    let mut image = finish(processed, colorspace)?;
+/// `generateThumbhash`: decoded pixels edited and at most 100x100, with an alpha channel.
+pub fn thumbhash(raw: &Raw, options: &Options) -> anyhow::Result<Vec<u8>> {
+    let options = Options { size: Some(100), ..options.clone() };
+    let transformed = transform(raw, &options, Fit::Inside)?;
+    let mut image = open_raw(transformed.as_ref().unwrap_or(raw))?;
     if !image.has_alpha() {
         image = image.bandjoin_const(255.0)?;
     }
-    let raw = to_raw(image)?;
+    let raw = to_raw(image, false)?;
     Ok(super::thumbhash::rgba_to_thumb_hash(raw.width as usize, raw.height as usize, &raw.data))
 }
 
@@ -333,17 +357,15 @@ pub struct Output<'a> {
 }
 
 /// `generateImageThumbnails` after the decode: the thumbhash and every output from the same pixels,
-/// each on its own thread like gallery's `Promise.all` over sharp's thread pool. returns the
+/// each on its own thread like immich's `Promise.all` over sharp's thread pool. returns the
 /// thumbhash.
 pub fn generate(raw: &Raw, base: &Options, outputs: &[Output]) -> anyhow::Result<Vec<u8>> {
     std::thread::scope(|scope| {
         let files: Vec<_> = outputs
             .iter()
-            .map(|o| {
-                scope.spawn(move || thumbnail(Input::Raw(raw), &o.options, o.format, o.quality, o.progressive, o.path))
-            })
+            .map(|o| scope.spawn(move || thumbnail(raw, &o.options, o.format, o.quality, o.progressive, o.path)))
             .collect();
-        let hash = thumbhash(Input::Raw(raw), base);
+        let hash = thumbhash(raw, base);
         for file in files {
             file.join().map_err(|_| anyhow::anyhow!("an image encoder panicked"))??;
         }

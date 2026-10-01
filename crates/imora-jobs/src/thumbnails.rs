@@ -545,14 +545,12 @@ async fn video_thumbnails(
     let colorspace = Colorspace::parse(image["colorspace"].as_str().unwrap_or("p3"));
     let path = preview.path.clone();
     let thumbhash = tokio::task::spawn_blocking(move || {
-        sharp::thumbhash(
-            Input::File(&path),
-            &Options {
-                colorspace: Some(colorspace),
-                process_invalid_images: process_invalid_images(),
-                ..Options::default()
-            },
-        )
+        let options = Options {
+            colorspace: Some(colorspace),
+            process_invalid_images: process_invalid_images(),
+            ..Options::default()
+        };
+        sharp::thumbhash(&sharp::decode(Input::File(&path), &options)?, &options)
     })
     .await??;
     Ok(Generated { files: vec![preview, thumbnail], thumbhash })
@@ -817,7 +815,7 @@ pub async fn person(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
             crop: Some(crop),
             affine: None,
         };
-        sharp::thumbnail(Input::Raw(&raw), &options, Format::Jpeg, quality, false, &output)
+        sharp::thumbnail(&raw, &options, Format::Jpeg, quality, false, &output)
     })
     .await??;
 
@@ -871,7 +869,7 @@ async fn original_thumbhash(asset: &Value, config: &Value, original: &Path) -> a
             Some((buffer, _)) => sharp::decode(Input::Buffer(buffer), &decode)?,
             None => sharp::decode(Input::File(&original), &decode)?,
         };
-        sharp::thumbhash(Input::Raw(&raw), &base)
+        sharp::thumbhash(&raw, &base)
     })
     .await?
 }
@@ -1060,5 +1058,119 @@ mod tests {
         assert!(!is_srgb(&json!({ "profileDescription": "Display P3" })));
         assert!(!is_srgb(&json!({ "bitsPerSample": 16 })));
         assert!(is_srgb(&json!({})));
+    }
+
+    /// how far apart two pixel buffers are.
+    fn difference(actual: &[u8], expected: &[u8]) -> String {
+        if actual.len() != expected.len() {
+            return format!("{} bytes against {}", actual.len(), expected.len());
+        }
+        let (mut max, mut differ, mut squares) = (0u8, 0usize, 0f64);
+        for (a, e) in actual.iter().zip(expected) {
+            let d = a.abs_diff(*e);
+            max = max.max(d);
+            differ += usize::from(d != 0);
+            squares += f64::from(d) * f64::from(d);
+        }
+        let psnr = 10.0 * (255.0 * 255.0 / (squares / actual.len() as f64)).log10();
+        format!("max {max}, {differ} of {} bytes differ, psnr {psnr:.1} dB", actual.len())
+    }
+
+    /// every case `dev/immich-thumbnails.mjs` ran through immich v3.3's pipeline on sharp, replayed
+    /// on the same libvips: the decoded pixels, files and thumbhashes must be the same bytes. runs
+    /// when `IMORA_THUMBNAIL_REFERENCE` names the script's output folder.
+    #[test]
+    fn matches_immich_linear_light() {
+        let Ok(dir) = std::env::var("IMORA_THUMBNAIL_REFERENCE") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let manifest: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(
+            imora_media::vips::version().as_deref(),
+            manifest["vips"].as_str(),
+            "IMORA_LIBVIPS should be {}",
+            manifest["libvips"]
+        );
+        let out = std::env::temp_dir().join(format!("imora-linear-light-{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        let number = |value: &Value| value.as_i64().map(|n| n as i32);
+        let pixels = |path: &Path| {
+            let image = imora_media::vips::Image::open(path, true).unwrap();
+            (image.width(), image.height(), image.to_memory().unwrap())
+        };
+        let (mut same, mut failures) = (0, Vec::new());
+        for (index, case) in manifest["cases"].as_array().unwrap().iter().enumerate() {
+            let name = case["name"].as_str().unwrap();
+            let decode = Options {
+                colorspace: Some(Colorspace::parse(case["decode"]["colorspace"].as_str().unwrap())),
+                orientation: number(&case["decode"]["orientation"]),
+                size: number(&case["decode"]["size"]),
+                ..Options::default()
+            };
+            let input = PathBuf::from(case["input"].as_str().unwrap());
+            let raw = if case["buffer"] == true {
+                sharp::decode(Input::Buffer(&std::fs::read(&input).unwrap()), &decode)
+            } else {
+                sharp::decode(Input::File(&input), &decode)
+            }
+            .unwrap();
+            let expected = std::fs::read(dir.join(index.to_string()).join("decoded.raw")).unwrap();
+            let info = &case["decoded"];
+            let shape = (number(&info["width"]), number(&info["height"]), number(&info["channels"]));
+            if shape != (Some(raw.width), Some(raw.height), Some(raw.channels))
+                || info["premultiplied"].as_bool() != Some(raw.premultiplied)
+                || raw.data != expected
+            {
+                failures.push(format!("{name}, decoded: {}", difference(&raw.data, &expected)));
+                continue;
+            }
+            same += 1;
+            for (i, output) in case["outputs"].as_array().unwrap().iter().enumerate() {
+                let mut options =
+                    Options { colorspace: decode.colorspace, size: number(&output["size"]), ..Options::default() };
+                if let Some(applied) = edits(&json!({ "edits": output["edits"] })) {
+                    (options.crop, options.affine) = (applied.crop, applied.affine);
+                }
+                if case["face"].is_object() {
+                    let at = |key: &str, i: usize| case["face"][key][i].as_f64().unwrap();
+                    let crop = face_crop(
+                        (at("old", 0), at("old", 1)),
+                        (f64::from(raw.width), f64::from(raw.height)),
+                        (at("box", 0), at("box", 1), at("box", 2), at("box", 3)),
+                    );
+                    let given = options.crop.unwrap();
+                    assert_eq!(
+                        (crop.x, crop.y, crop.width, crop.height),
+                        (given.x, given.y, given.width, given.height)
+                    );
+                }
+                let what = format!("{name}, output {i}");
+                if output["kind"] == "thumbhash" {
+                    let hash: String =
+                        sharp::thumbhash(&raw, &options).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+                    if output["hex"] == hash.as_str() {
+                        same += 1;
+                    } else {
+                        failures.push(format!("{what}, thumbhash {hash} against {}", output["hex"]));
+                    }
+                    continue;
+                }
+                let format = Format::parse(output["format"].as_str().unwrap());
+                let path = out.join(format!("{index}-{i}.{}", format.extension()));
+                let (quality, progressive) = (number(&output["quality"]).unwrap(), output["progressive"] == true);
+                sharp::thumbnail(&raw, &options, format, quality, progressive, &path).unwrap();
+                let reference = dir.join(output["file"].as_str().unwrap());
+                if std::fs::read(&path).unwrap() == std::fs::read(&reference).unwrap() {
+                    same += 1;
+                    continue;
+                }
+                let ((w, h, actual), (ew, eh, expected)) = (pixels(&path), pixels(&reference));
+                failures.push(format!("{what}, {w}x{h} against {ew}x{eh}: {}", difference(&actual, &expected)));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&out);
+        println!("{same} decodes, files and thumbhashes identical");
+        assert!(failures.is_empty(), "{} differ:\n{}", failures.len(), failures.join("\n"));
     }
 }
