@@ -11,53 +11,6 @@ use imora_core::{
     users,
 };
 
-/// the sync request types gallery accepts, advertised verbatim.
-const SYNC_REQUEST_TYPES: [&str; 43] = [
-    "AlbumsV1",
-    "AlbumsV2",
-    "AlbumUsersV1",
-    "AlbumToAssetsV1",
-    "AlbumAssetsV1",
-    "AlbumAssetsV2",
-    "AlbumAssetExifsV1",
-    "AssetsV1",
-    "AssetsV2",
-    "AssetExifsV1",
-    "AssetEditsV1",
-    "AssetMetadataV1",
-    "AssetOcrV1",
-    "AuthUsersV1",
-    "MemoriesV1",
-    "MemoryToAssetsV1",
-    "PartnersV1",
-    "PartnerAssetsV1",
-    "PartnerAssetsV2",
-    "PartnerAssetExifsV1",
-    "PartnerStacksV1",
-    "StacksV1",
-    "UsersV1",
-    "PeopleV1",
-    "AssetFacesV1",
-    "AssetFacesV2",
-    "UserMetadataV1",
-    "SharedSpacesV1",
-    "SharedSpaceMembersV1",
-    "SharedSpaceAssetsV1",
-    "SharedSpaceAssetExifsV1",
-    "SharedSpaceToAssetsV1",
-    "LibrariesV1",
-    "LibraryAssetsV1",
-    "LibraryAssetExifsV1",
-    "SharedSpaceLibrariesV1",
-    "SharedSpaceAlbumsV1",
-    "SharedSpaceAlbumLinksV1",
-    "SharedSpaceAlbumFoldersV1",
-    "SharedSpaceAlbumToAssetsV1",
-    "SharedSpaceAlbumAssetsV1",
-    "SharedSpaceAlbumAssetExifsV1",
-    "SharedSpaceAlbumHiddensV1",
-];
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ping", get(ping))
@@ -145,7 +98,7 @@ async fn features(State(state): State<AppState>) -> ApiResult<Json<Value>> {
       "email": config.notifications.smtp.enabled,
       "realtimeTranscoding": config.ffmpeg.realtime.enabled,
       "peopleStatistics": false,
-      "syncRequestTypes": SYNC_REQUEST_TYPES.as_slice()}))
+      "syncRequestTypes": imora_sync::REQUEST_TYPES.as_slice()}))
 }
 
 #[derive(Serialize)]

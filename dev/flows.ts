@@ -142,6 +142,13 @@ class Normalizer {
   }
 }
 
+function withoutAuthUsersV2(value: any): any {
+  if (typeof value === "string") return value.replace(/"AuthUsers?V2", ?|, ?"AuthUsers?V2"/g, "");
+  if (Array.isArray(value)) return value.filter((item) => !/^AuthUsers?V2$/.test(item)).map(withoutAuthUsersV2);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withoutAuthUsersV2(v)]));
+  return value;
+}
+
 // transcripts.
 
 type Who = "gallery" | "imora";
@@ -254,6 +261,9 @@ class Client {
 
     const violation = checkResponse(method, path, response.status, text);
     if (violation) this.run.contract.add(`${this.server}: ${violation}`);
+    // imora also accepts immich 3.3's `AuthUsersV2` sync type, which gallery's lists and messages leave out.
+    const features = /AuthUsers?V2/.test(text);
+    if (features) data = withoutAuthUsersV2(data);
 
     const isText = /json|text|html/.test(response.headers.get("content-type") ?? "");
     this.run.record(`${this.role} ${method} ${path}`, {
@@ -282,7 +292,7 @@ class Client {
         HEADERS.map((name) => [name, response.headers.get(name)]).filter(([name, value]) => value !== null && name !== "etag"),
       ),
       // etags hash the raw body, so they only compare when nothing in it is random.
-      ...(response.headers.get("etag")
+      ...(response.headers.get("etag") && !features
         ? {
             etag: response.headers.get("etag")!.startsWith("W/")
               ? // express' file etags are the size and the modification time of the file.

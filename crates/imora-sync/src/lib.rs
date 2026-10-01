@@ -25,7 +25,7 @@ const COMPLETE_ID: &str = "complete";
 const MAX_DAYS: i64 = 30;
 
 /// `SyncRequestType`, in gallery's declaration order.
-pub const REQUEST_TYPES: [&str; 43] = [
+pub const REQUEST_TYPES: [&str; 44] = [
     "AlbumsV1",
     "AlbumsV2",
     "AlbumUsersV1",
@@ -40,6 +40,7 @@ pub const REQUEST_TYPES: [&str; 43] = [
     "AssetMetadataV1",
     "AssetOcrV1",
     "AuthUsersV1",
+    "AuthUsersV2",
     "MemoriesV1",
     "MemoryToAssetsV1",
     "PartnersV1",
@@ -72,8 +73,9 @@ pub const REQUEST_TYPES: [&str; 43] = [
 ];
 
 /// `SYNC_TYPES_ORDER`.
-const ORDER: [&str; 43] = [
+const ORDER: [&str; 44] = [
     "AuthUsersV1",
+    "AuthUsersV2",
     "UsersV1",
     "PartnersV1",
     "AssetsV1",
@@ -119,8 +121,9 @@ const ORDER: [&str; 43] = [
 ];
 
 /// `SyncEntityType`.
-pub const ENTITY_TYPES: [&str; 104] = [
+pub const ENTITY_TYPES: [&str; 105] = [
     "AuthUserV1",
+    "AuthUserV2",
     "UserV1",
     "UserDeleteV1",
     "AssetV1",
@@ -814,17 +817,19 @@ async fn backfills(
     Ok(())
 }
 
-async fn auth_users(ctx: &Ctx<'_>) -> Flow {
+/// `AuthUserV2` makes `oauthId` nullable, where gallery's column keeps `''` for none.
+async fn auth_users(ctx: &Ctx<'_>, kind: &str) -> Flow {
+    let oauth_id = if kind == "AuthUserV2" { r#"nullif("user"."oauthId", '')"# } else { r#""user"."oauthId""# };
     let data = user(&[
         ("isAdmin", plain(r#""user"."isAdmin""#)),
         ("pinCode", plain(r#""user"."pinCode""#)),
-        ("oauthId", plain(r#""user"."oauthId""#)),
+        ("oauthId", plain(oauth_id)),
         ("storageLabel", plain(r#""user"."storageLabel""#)),
         ("quotaSizeInBytes", plain(r#""user"."quotaSizeInBytes""#)),
         ("quotaUsageInBytes", plain(r#""user"."quotaUsageInBytes""#)),
     ]);
     let user = ctx.user;
-    upserts(ctx, "AuthUserV1", r#""user" as "user""#, r#""user"."updateId""#, &data, &|sql| {
+    upserts(ctx, kind, r#""user" as "user""#, r#""user"."updateId""#, &data, &|sql| {
         format!(r#""id" = {}::uuid"#, sql.param(user))
     })
     .await
@@ -2194,7 +2199,8 @@ async fn run_types(ctx: &Ctx<'_>, types: &[String]) -> Flow {
             "PartnerAssetsV1" => return Err(deprecated("PartnerAssetsV1", "PartnerAssetsV2")),
             "AlbumAssetsV1" => return Err(deprecated("AlbumAssetsV1", "AlbumAssetsV2")),
             "AssetFacesV1" => return Err(deprecated("AssetFacesV1", "AssetFacesV2")),
-            "AuthUsersV1" => auth_users(ctx).await?,
+            "AuthUsersV1" => auth_users(ctx, "AuthUserV1").await?,
+            "AuthUsersV2" => auth_users(ctx, "AuthUserV2").await?,
             "UsersV1" => users(ctx).await?,
             "PartnersV1" => partners(ctx).await?,
             "AssetsV2" => assets(ctx).await?,
