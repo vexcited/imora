@@ -18,6 +18,7 @@ type Account = {
   name?: string;
   picture?: string;
   roles?: string[];
+  immich_quota?: number;
   // only `sub` goes in the id token, the rest comes from userinfo.
   slim?: boolean;
   // userinfo answers with a signed jwt instead of json.
@@ -34,6 +35,9 @@ const accounts: Record<string, Account> = {
   slim: { sub: "mock-slim", email: "Slim@Imora.Local", name: "Slim", slim: true },
   signed: { sub: "mock-signed", email: "signed@imora.local", name: "Signed", slim: true, signedUserinfo: true },
   thief: { sub: "mock-thief", email: "user@imora.local", name: "Thief" },
+  // the user again, with a quota claim that each login syncs.
+  quota: { sub: "mock-user", email: "user@imora.local", name: "User", immich_quota: 5 },
+  unlimited: { sub: "mock-user", email: "user@imora.local", name: "User", immich_quota: -1 },
 };
 
 const { privateKey, publicKey } = (await crypto.subtle.generateKey(
@@ -150,11 +154,12 @@ Bun.serve({
         }
         const accessToken = crypto.randomUUID();
         tokens.set(accessToken, grant.account);
-        const { sub, email, name, picture, roles, slim } = grant.account;
+        const { sub, email, name, picture, roles, slim, immich_quota } = grant.account;
         const idToken = await sign({
           iss: issuer, aud: clientId, sub, sid: grant.sid, iat: now(), exp: now() + 300,
           ...(slim ? {} : { email, name, picture }),
           ...(roles && !slim ? { immich_role: roles } : {}),
+          ...(immich_quota !== undefined && !slim ? { immich_quota } : {}),
         });
         return json({ access_token: accessToken, id_token: idToken, token_type: "Bearer", expires_in: 300 });
       }

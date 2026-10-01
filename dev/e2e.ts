@@ -218,6 +218,14 @@ const admin = await passwordLogin("admin@imora.local");
   check("forged logout token rejected", forged.status === 400, forged.data);
 }
 
+// immich 3.3 syncs the quota claim of an existing user on every login.
+{
+  const quota = await oauthLogin("quota");
+  check("oauth quota claim synced", quota.status === 201 && (await quota.client.get("/users/me")).data.quotaSizeInBytes === 5 * 1024 ** 3, quota.data);
+  const unlimited = await oauthLogin("unlimited");
+  check("oauth quota claim of -1 is unlimited", (await unlimited.client.get("/users/me")).data.quotaSizeInBytes === null, unlimited.data);
+}
+
 // password change and logout.
 {
   const first = await passwordLogin("user@imora.local");

@@ -165,6 +165,27 @@ impl User {
     pub async fn set_admin(db: &mut dyn Executor, id: Uuid, is_admin: bool) -> Result<Self> {
         Self::set(db, id, r#""isAdmin" = $2"#, &[&is_admin]).await
     }
+
+    /// the storage label and quota an oauth login synced, each when given.
+    pub async fn set_oauth_claims(
+        db: &mut dyn Executor,
+        id: Uuid,
+        storage_label: Option<&str>,
+        quota_size_in_bytes: Option<Option<i64>>,
+    ) -> Result<Self> {
+        let mut assignments = Vec::new();
+        let mut params: Vec<super::Param<'_>> = Vec::new();
+        if let Some(label) = &storage_label {
+            params.push(label);
+            assignments.push(format!(r#""storageLabel" = ${}"#, params.len() + 1));
+        }
+        if let Some(quota) = &quota_size_in_bytes {
+            params.push(quota);
+            assignments.push(format!(r#""quotaSizeInBytes" = ${}"#, params.len() + 1));
+        }
+        assignments.push(r#""updatedAt" = now()"#.into());
+        Self::set(db, id, &assignments.join(", "), &params).await
+    }
 }
 
 /// the columns a new user is created with, the rest take their defaults.

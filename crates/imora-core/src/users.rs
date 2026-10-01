@@ -28,6 +28,14 @@ pub async fn find_by_oauth_id(db: &mut Db, oauth_id: &str) -> ApiResult<Option<U
     Ok(users.into_iter().find(|user| user.deleted_at.is_none()))
 }
 
+/// `getByStorageLabel`: the active user holding a storage label.
+pub async fn find_by_storage_label(db: &mut Db, label: &str) -> ApiResult<Option<Uuid>> {
+    let mut sql = crate::db::raw::Sql::default();
+    let label = sql.param(label);
+    sql.push(&format!(r#"select "id" from "user" where "storageLabel" = {label} and "deletedAt" is null limit 1"#));
+    Ok(sql.uuids_column(db).await?.into_iter().next())
+}
+
 pub async fn has_admin(db: &mut Db) -> ApiResult<bool> {
     Ok(User::any_admin(db).await?.is_some())
 }

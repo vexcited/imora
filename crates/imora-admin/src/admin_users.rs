@@ -214,7 +214,7 @@ pub async fn get(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Value> {
 }
 
 /// `syncUsage` for one user: the sum of their originals, unless the fork counts files on disk.
-async fn sync_usage(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<()> {
+pub async fn sync_usage(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<()> {
     let config = imora_core::system_config::load_value(db).await?;
     if config["storageUsage"]["includeDerivatives"] == true {
         return Err(ApiError::unsupported("storage usage counting generated files"));

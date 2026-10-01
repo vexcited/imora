@@ -232,14 +232,77 @@ fn display_name(profile: &Profile, email: &str) -> String {
         .unwrap_or_else(|| email.to_string())
 }
 
-fn storage_quota(profile: &Profile, config: &OAuthConfig) -> Option<i64> {
-    let claimed = match profile.claim(&config.storage_quota_claim) {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    };
+/// the storage label and quota claims, `parseOAuthClaims`. a registration falls back on the
+/// defaults, a login only syncs what the provider sent: an absent field stays as it is.
+#[derive(Default)]
+struct Claims {
+    storage_label: Option<Option<String>>,
+    quota_size_in_bytes: Option<Option<i64>>,
+}
 
-    claimed.filter(|q| *q >= 0.0).or(config.default_storage_quota).map(|gib| (gib * GIB) as i64)
+/// `Number(value)` on a json claim.
+fn js_number(value: &Value) -> f64 {
+    match value {
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        Value::Object(_) => f64::NAN,
+        value => imora_js::parse_number(&imora_js::to_string(value)),
+    }
+}
+
+fn parse_claims(profile: &Profile, config: &OAuthConfig, use_defaults: bool) -> Claims {
+    let mut claims = Claims::default();
+    let label = profile.claim_str(&config.storage_label_claim);
+    if use_defaults {
+        claims.storage_label = Some(label.filter(|l| !l.is_empty()).map(str::to_string));
+    } else if config.storage_label_claim != "preferred_username"
+        && let Some(label) = label
+    {
+        // the default claim is only read on registration, syncing it on login is opt in.
+        claims.storage_label =
+            Some(Some(users::sanitize_storage_label(&label.replace('.', ""))).filter(|l| !l.is_empty()));
+    }
+
+    let quota = profile
+        .claim(&config.storage_quota_claim)
+        .map(js_number)
+        .filter(|q| q.is_finite() && (*q == -1.0 || *q >= 0.0));
+    let gib = |q: f64| if q == -1.0 { None } else { Some((q * GIB) as i64) };
+    if let Some(quota) = quota {
+        claims.quota_size_in_bytes = Some(gib(quota));
+    } else if use_defaults {
+        claims.quota_size_in_bytes = Some(config.default_storage_quota.and_then(gib));
+    }
+    claims
+}
+
+/// `syncOAuthClaims`: the storage label, unless another user has it, and the quota of an existing
+/// user follow the provider on every login.
+async fn sync_claims(
+    db: &mut imora_core::db::Db,
+    user: User,
+    profile: &Profile,
+    config: &OAuthConfig,
+) -> ApiResult<User> {
+    let claims = parse_claims(profile, config, false);
+    let mut label = None;
+    if let Some(Some(claimed)) = claims.storage_label
+        && user.storage_label.as_deref() != Some(claimed.as_str())
+    {
+        match users::find_by_storage_label(db, &claimed).await? {
+            Some(other) if other != user.id => {
+                tracing::warn!("Unable to sync OAuth storage label for user {}: label already in use", user.id);
+            }
+            _ => label = Some(claimed),
+        }
+    }
+    let quota = claims.quota_size_in_bytes.filter(|quota| *quota != user.quota_size_in_bytes);
+    if label.is_none() && quota.is_none() {
+        return Ok(user);
+    }
+    if quota.is_some_and(|quota| quota.is_some_and(|q| q != 0)) {
+        imora_admin::admin_users::sync_usage(db, user.id).await?;
+    }
+    Ok(User::set_oauth_claims(db, user.id, label.as_deref(), quota).await?)
 }
 
 async fn callback(
@@ -276,7 +339,7 @@ async fn callback(
     }
 
     let mut user = match user {
-        Some(user) => user,
+        Some(user) => sync_claims(&mut db, user, &profile, &config).await?,
         None => {
             if !config.auto_register {
                 tracing::warn!("unable to register {sub}, the user does not exist and auto registering is disabled");
@@ -288,12 +351,13 @@ async fn callback(
             };
 
             tracing::info!("registering new user: {sub}/{email}");
+            let claims = parse_claims(&profile, &config, true);
             users::create(
                 &mut db,
                 NewUser {
                     name: display_name(&profile, &email),
-                    storage_label: profile.claim_str(&config.storage_label_claim).map(str::to_string),
-                    quota_size_in_bytes: storage_quota(&profile, &config),
+                    storage_label: claims.storage_label.flatten(),
+                    quota_size_in_bytes: claims.quota_size_in_bytes.flatten(),
                     email,
                     password: None,
                     is_admin: is_admin.unwrap_or(false),
