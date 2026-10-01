@@ -68,6 +68,7 @@ async fn main() -> anyhow::Result<()> {
         Router::new().nest("/api", imora_api::maintenance::maintenance_api())
     } else {
         maintenance::wait_for_free_lock(&state).await?;
+        imora_core::storage::sync_media_location(&state).await?;
         maintenance::listen(state.clone());
         if config.workers.microservices {
             imora_assets::geodata::init(&state).await?;

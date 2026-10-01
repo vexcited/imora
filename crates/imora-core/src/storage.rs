@@ -204,3 +204,64 @@ pub fn remove_empty_dirs(directory: &Path, remove_self: bool) {
         tracing::warn!("Attempted to remove directory, but failed: {error}");
     }
 }
+
+/// `StorageService.onBootstrap`'s media location check: when the media folder moved since the last
+/// start, every stored path is rewritten from the old folder to the new one, like gallery does.
+pub async fn sync_media_location(state: &AppState) -> anyhow::Result<()> {
+    const LOCK: i64 = 700;
+    let current = state.config.media_location.to_string_lossy().trim_end_matches('/').to_string();
+    let mut db = state.db();
+    let mut tx = db.transaction().await?;
+    let mut sql = crate::db::raw::Sql::default();
+    sql.push(&format!("select pg_advisory_xact_lock({LOCK})::text"));
+    sql.text(&mut tx).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+
+    let mut sql = crate::db::raw::Sql::default();
+    sql.push(r#"select "path" from "asset_file" limit 3"#);
+    let sample = sql.text(&mut tx).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    let mut sql = crate::db::raw::Sql::default();
+    sql.push(r#"select "value"->>'location' from "system_metadata" where "key" = 'MediaLocation'"#);
+    let saved = sql.text(&mut tx).await.map_err(|e| anyhow::anyhow!("{}", e.message))?.filter(|s| !s.is_empty());
+
+    if let Some(path) = sample {
+        let previous = match &saved {
+            Some(saved) => saved.clone(),
+            None if std::env::var_os("IMORA_MEDIA_LOCATION").is_some() => current.clone(),
+            None if path.starts_with("upload/") => "upload".into(),
+            None => "/usr/src/app/upload".into(),
+        };
+        let previous = previous.trim_end_matches('/').to_string();
+        if previous != current {
+            tracing::info!("Media location changed (from={previous}, to={current})");
+            if !path.starts_with(&previous) {
+                anyhow::bail!(
+                    "Detected an inconsistent media location. For more information, see https://docs.immich.app/errors#inconsistent-media-location"
+                );
+            }
+            tracing::warn!(
+                "Detected a change to media location, performing an automatic migration of file paths from {previous} to {current}, this may take awhile"
+            );
+            let pattern = format!("^{}", regex::escape(&previous));
+            for (table, column) in
+                [("asset", "originalPath"), ("asset_file", "path"), ("person", "thumbnailPath"), ("user", "profileImagePath")]
+            {
+                let mut sql = crate::db::raw::Sql::default();
+                let (from, to) = (sql.param(&pattern), sql.param(&current));
+                sql.push(&format!(r#"update "{table}" set "{column}" = regexp_replace("{column}", {from}, {to})"#));
+                sql.execute(&mut tx).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            }
+        }
+    }
+
+    if saved.as_deref() != Some(current.as_str()) {
+        let mut sql = crate::db::raw::Sql::default();
+        let value = sql.param(serde_json::json!({ "location": current }));
+        sql.push(&format!(
+            r#"insert into "system_metadata" ("key", "value") values ('MediaLocation', {value}::jsonb)
+              on conflict ("key") do update set "value" = excluded."value""#
+        ));
+        sql.execute(&mut tx).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
