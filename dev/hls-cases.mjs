@@ -1,7 +1,29 @@
 // prints gallery's hls ffmpeg commands, codec strings and output sizes from its compiled `utils/media.js`,
 // the expected output of the rust port's `matches_gallery_hls` test.
-// run on the gallery container: node hls-cases.mjs | gzip > crates/imora-media/src/hls-cases.json.gz
-const { BaseConfig, getCodecString, getOutputSize } = await import("/opt/immich/app/dist/utils/media.js");
+// run: dev/gallery-node.sh hls-cases.mjs | gzip > crates/imora-media/src/hls-cases.json.gz
+// `MEDIA_JS` points at another compiled `utils/media.js`.
+const media = await import(process.env.MEDIA_JS ?? "/usr/src/app/server/dist/utils/media.js");
+const { BaseConfig, getCodecString } = media;
+
+// immich v3.3's scaling of rotated videos, PR 31473, which gallery 5.7 does not have yet: a rotation
+// flips the orientation, and hardware decoding with -noautorotate scales the frames as stored.
+const isVideoVertical = (videoStream) => videoStream.height > videoStream.width !== (Math.abs(videoStream.rotation) === 90);
+const hwDecode = [media.NvencHwDecodeConfig, media.QsvHwDecodeConfig, media.VaapiHwDecodeConfig, media.RkmppHwDecodeConfig];
+BaseConfig.prototype.getScaling = function (videoStream, mult = 2) {
+  const targetResolution = this.getTargetResolution(videoStream);
+  const vertical = hwDecode.some((type) => this instanceof type)
+    ? videoStream.height > videoStream.width
+    : isVideoVertical(videoStream);
+  return vertical ? `${targetResolution}:-${mult}` : `-${mult}:${targetResolution}`;
+};
+const getOutputSize = (videoStream, targetRes) => {
+  const factor = Math.max(videoStream.height, videoStream.width) / Math.min(videoStream.height, videoStream.width);
+  let larger = Math.round(targetRes * factor);
+  if (larger % 2 !== 0) {
+    larger -= 1;
+  }
+  return isVideoVertical(videoStream) ? { width: targetRes, height: larger } : { width: larger, height: targetRes };
+};
 
 let seed = 7;
 const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);

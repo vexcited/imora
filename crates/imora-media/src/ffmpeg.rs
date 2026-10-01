@@ -124,8 +124,9 @@ pub fn is_video_rotated(video: &VideoStream) -> bool {
     video.rotation.abs() == 90
 }
 
+/// whether the video is portrait once its rotation is applied.
 pub fn is_video_vertical(video: &VideoStream) -> bool {
-    video.height > video.width || is_video_rotated(video)
+    (video.height > video.width) != is_video_rotated(video)
 }
 
 /// the kind of encoder behind a config: gallery's class hierarchy as a tag.
@@ -1008,10 +1009,20 @@ impl Config {
         odd || video.height.min(video.width) > self.target_resolution(video)
     }
 
+    /// `isFrameVertical`: frames reach the filters already rotated, unless hardware decoding with
+    /// `-noautorotate` keeps them in their stored orientation.
+    fn is_frame_vertical(&self, video: &VideoStream) -> bool {
+        match self.kind {
+            Kind::NvencHw | Kind::QsvHw | Kind::VaapiHw | Kind::RkmppHw => video.height > video.width,
+            _ => is_video_vertical(video),
+        }
+    }
+
     fn scaling(&self, video: &VideoStream) -> String {
         let target = self.target_resolution(video);
         let mult = if self.kind.qsv() { 1 } else { 2 };
-        let base = if is_video_vertical(video) { format!("{target}:-{mult}") } else { format!("-{mult}:{target}") };
+        let base =
+            if self.is_frame_vertical(video) { format!("{target}:-{mult}") } else { format!("-{mult}:{target}") };
         if self.kind == Kind::Thumbnail {
             format!("{base}:flags=lanczos+accurate_rnd+full_chroma_int:out_range=pc")
         } else {
@@ -1208,7 +1219,8 @@ mod tests {
         );
     }
 
-    /// every case from `dev/ffmpeg-cases.mjs`, gallery's own builder run over mixed configs.
+    /// every case from `dev/ffmpeg-cases.mjs`, gallery's own builder run over mixed configs with immich
+    /// v3.3's scaling of rotated videos.
     #[test]
     fn matches_gallery_commands() {
         use std::io::Read;
@@ -1249,7 +1261,8 @@ mod tests {
         );
     }
 
-    /// every case from `dev/hls-cases.mjs`: tuned hls commands, output sizes and codec strings.
+    /// every case from `dev/hls-cases.mjs`: tuned hls commands, output sizes and codec strings, with immich
+    /// v3.3's scaling of rotated videos.
     #[test]
     fn matches_gallery_hls() {
         use std::io::Read;
