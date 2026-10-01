@@ -10,6 +10,8 @@ pub struct Config {
     pub database_url: String,
     pub media_location: PathBuf,
     pub web_root: Option<PathBuf>,
+    /// `IMORA_GEODATA`, the geonames and natural earth files gallery imports for reverse geocoding.
+    pub geodata: PathBuf,
     pub allow_setup: bool,
     pub helmet: Option<serde_json::Value>,
     /// gallery's redis: its bullmq queues and its socket.io cluster.
@@ -67,6 +69,7 @@ impl Config {
             database_url: database_url()?,
             media_location: std::path::absolute(var("IMMICH_MEDIA_LOCATION").unwrap_or_else(|| "/data".into()))?,
             web_root: var("IMORA_WEB_ROOT").map(PathBuf::from),
+            geodata: var("IMORA_GEODATA").map_or_else(|| PathBuf::from("/build/geodata"), PathBuf::from),
             allow_setup: var("IMMICH_ALLOW_SETUP").is_none_or(|v| v != "false"),
             helmet: helmet()?,
             redis: redis_info()?,

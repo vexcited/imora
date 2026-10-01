@@ -7,6 +7,7 @@ pub mod asset_metadata;
 pub mod download;
 pub mod duplicates;
 pub mod edits;
+pub mod geodata;
 pub mod hls;
 pub mod profile_image;
 pub mod stacks;

@@ -68,6 +68,9 @@ async fn main() -> anyhow::Result<()> {
     } else {
         maintenance::wait_for_free_lock(&state).await?;
         maintenance::listen(state.clone());
+        if config.workers.microservices {
+            imora_assets::geodata::init(&state).await?;
+        }
         imora_core::jobs::worker::start(state.clone(), &imora_jobs::handlers::HANDLERS);
         imora_jobs::nightly::start(state.clone());
         imora_admin::integrity::start(state.clone());
