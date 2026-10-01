@@ -1,0 +1,185 @@
+# Builds a release for every pushed tag, a bare version like 0.1.0 as `npx @mentor/release` makes:
+# - imora-<version>-linux-<amd64|arm64>.tar.gz with imora and imora-ml, built for glibc 2.36,
+#   and its .sha256, attached to the release of the tag.
+# - code.vexcited.com/imora/imora:<version> for amd64 and arm64.
+# - code.vexcited.com/imora/imora-ml:<version> for amd64 and arm64, <version>-cuda and
+#   <version>-openvino for amd64.
+# Versions without a hyphen also move the latest, latest-cuda and latest-openvino tags.
+#
+# Secrets:
+# - REGISTRY_USERNAME and REGISTRY_TOKEN, a Forgejo user and one of its access tokens with the
+#   write:package scope, push the images. Without them the workflow logs in as the user who pushed
+#   the tag with the automatic token, which Forgejo may not allow to write packages.
+# The automatic token creates the release and attaches the files, it needs write access to the
+# repository's releases, which it has by default.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "*"
+
+env:
+  REGISTRY: code.vexcited.com
+  SERVER_IMAGE: code.vexcited.com/imora/imora
+  ML_IMAGE: code.vexcited.com/imora/imora-ml
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  release:
+    runs-on: ubuntu-amd64
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Read the version
+        id: version
+        env:
+          VERSION: ${{ forgejo.ref_name }}
+        run: |
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          case "$VERSION" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      # created once here, so the two builds attaching their files never race to create it.
+      - name: Create the release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          TOKEN: ${{ forgejo.token }}
+          API: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}/releases
+        run: |
+          set -euo pipefail
+          status="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: token $TOKEN" "$API/tags/$VERSION")"
+          if [ "$status" = 200 ]; then
+            echo "the release of $VERSION already exists."
+            exit 0
+          fi
+
+          # @mentor/release's notes: every commit since the previous release, without the release commit.
+          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "$VERSION^" 2>/dev/null || true)"
+          notes="$(git log --format='* %s' "${previous:+$previous..}$VERSION" | tail -n +2)"
+
+          body="$(jq -n --arg tag "$VERSION" --arg notes "$notes" --argjson prerelease "$PRERELEASE" \
+            '{tag_name: $tag, name: $tag, body: $notes, prerelease: $prerelease}')"
+          status="$(curl -sS -o "${RUNNER_TEMP:-/tmp}/release.json" -w '%{http_code}' -X POST \
+            -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' --data "$body" "$API")"
+          case "$status" in
+            201) echo "created the release of $VERSION." ;;
+            # a draft of this tag already exists.
+            409) echo "the release of $VERSION already exists as a draft." ;;
+            *) cat "${RUNNER_TEMP:-/tmp}/release.json"; exit 1 ;;
+          esac
+
+  amd64:
+    needs: release
+    runs-on: ubuntu-amd64
+    outputs:
+      server: ${{ steps.build.outputs.server }}
+      ml-cpu: ${{ steps.build.outputs.ml-cpu }}
+      ml-cuda: ${{ steps.build.outputs.ml-cuda }}
+      ml-openvino: ${{ steps.build.outputs.ml-openvino }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-amd64-
+
+      - uses: ./.forgejo/actions/build
+        id: build
+        with:
+          arch: amd64
+          version: ${{ needs.release.outputs.version }}
+          prerelease: ${{ needs.release.outputs.prerelease }}
+          ml-variants: cpu cuda openvino
+          registry-username: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
+
+  arm64:
+    needs: release
+    runs-on: ubuntu-arm64
+    outputs:
+      server: ${{ steps.build.outputs.server }}
+      ml-cpu: ${{ steps.build.outputs.ml-cpu }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-arm64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-arm64-
+
+      # Immich publishes its cuda and openvino images for amd64 only.
+      - uses: ./.forgejo/actions/build
+        id: build
+        with:
+          arch: arm64
+          version: ${{ needs.release.outputs.version }}
+          prerelease: ${{ needs.release.outputs.prerelease }}
+          ml-variants: cpu
+          registry-username: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
+
+  images:
+    needs: [release, amd64, arm64]
+    runs-on: ubuntu-amd64
+    steps:
+      - name: Tag the images
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
+          SERVER_AMD64: ${{ needs.amd64.outputs.server }}
+          SERVER_ARM64: ${{ needs.arm64.outputs.server }}
+          ML_CPU_AMD64: ${{ needs.amd64.outputs.ml-cpu }}
+          ML_CPU_ARM64: ${{ needs.arm64.outputs.ml-cpu }}
+          ML_CUDA_AMD64: ${{ needs.amd64.outputs.ml-cuda }}
+          ML_OPENVINO_AMD64: ${{ needs.amd64.outputs.ml-openvino }}
+        run: |
+          set -euo pipefail
+          echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+
+          # tag <image> <suffix> <digest>...: one manifest list over the digests, as <version><suffix>
+          # and, for a release, latest<suffix>.
+          tag() {
+            local image="$1" suffix="$2"
+            shift 2
+            local tags=(--tag "$image:$VERSION$suffix") sources=()
+            if [ "$PRERELEASE" != true ]; then tags+=(--tag "$image:latest$suffix"); fi
+            for digest in "$@"; do
+              if [ -z "$digest" ]; then
+                echo "::error::a digest of $image is missing."
+                exit 1
+              fi
+              sources+=("$image@$digest")
+            done
+            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+            docker buildx imagetools inspect "$image:$VERSION$suffix"
+          }
+
+          tag "$SERVER_IMAGE" "" "$SERVER_AMD64" "$SERVER_ARM64"
+          tag "$ML_IMAGE" "" "$ML_CPU_AMD64" "$ML_CPU_ARM64"
+          tag "$ML_IMAGE" -cuda "$ML_CUDA_AMD64"
+          tag "$ML_IMAGE" -openvino "$ML_OPENVINO_AMD64"

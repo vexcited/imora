@@ -1,0 +1,208 @@
+name: Build
+description: Builds imora and imora-ml for the runner's architecture, attaches them to the release and pushes the docker images by digest.
+
+inputs:
+  arch:
+    description: amd64 or arm64, the architecture of the runner.
+    required: true
+  version:
+    description: The release version, the tag.
+    required: true
+  prerelease:
+    description: Whether the version is a prerelease.
+    default: "false"
+  ml-variants:
+    description: The machine learning images to build, space separated among cpu, cuda and openvino.
+    default: cpu
+  registry-username:
+    description: User pushing the images.
+    required: true
+  registry-token:
+    description: Token of that user, allowed to write packages.
+    required: true
+
+outputs:
+  server:
+    description: Digest of the server image.
+    value: ${{ steps.images.outputs.server }}
+  ml-cpu:
+    description: Digest of the cpu machine learning image.
+    value: ${{ steps.images.outputs.ml-cpu }}
+  ml-cuda:
+    description: Digest of the cuda machine learning image, when built.
+    value: ${{ steps.images.outputs.ml-cuda }}
+  ml-openvino:
+    description: Digest of the openvino machine learning image, when built.
+    value: ${{ steps.images.outputs.ml-openvino }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install build tools
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: |
+        set -euo pipefail
+        sudo=""
+        if [ "$(id -u)" != 0 ]; then sudo=sudo; fi
+        # nasm gives libjpeg-turbo its x86 simd code, on arm64 its neon code is plain c and assembly the compiler builds.
+        packages=(cmake jq python3-venv unzip)
+        if [ "$ARCH" = amd64 ]; then packages+=(nasm); fi
+        $sudo apt-get update -qq
+        $sudo apt-get install -y -qq --no-install-recommends "${packages[@]}"
+
+        # zig and cargo-zigbuild from pypi, their wheels exist for both architectures.
+        python3 -m venv "${RUNNER_TEMP:-/tmp}/zigbuild"
+        "${RUNNER_TEMP:-/tmp}/zigbuild/bin/pip" install --quiet ziglang==0.16.0 cargo-zigbuild==0.23.4
+
+        curl -fsSL https://bun.sh/install | bash -s bun-v1.4.2
+
+        if ! command -v rustup >/dev/null && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+        fi
+
+    - name: Install rust
+      shell: bash
+      run: |
+        export PATH="${RUNNER_TEMP:-/tmp}/zigbuild/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$PATH"
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+
+    - name: Build the web app
+      shell: bash
+      working-directory: web
+      run: |
+        export PATH="${RUNNER_TEMP:-/tmp}/zigbuild/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$PATH"
+        bun install --frozen-lockfile
+        bun run build
+
+    - name: Build the binaries
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        TRIPLE: ${{ inputs.arch == 'amd64' && 'x86_64-unknown-linux-gnu' || 'aarch64-unknown-linux-gnu' }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        export PATH="${RUNNER_TEMP:-/tmp}/zigbuild/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$PATH"
+
+        manifest="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+        if [ "$manifest" != "$VERSION" ]; then
+          echo "::warning::Cargo.toml says $manifest, the binaries report that version rather than $VERSION."
+        fi
+
+        # glibc 2.36 runs on debian 12 and newer.
+        cargo zigbuild --release --locked --target "$TRIPLE.2.36" --bin imora --bin imora-ml
+
+    - name: Check the binaries
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        TRIPLE: ${{ inputs.arch == 'amd64' && 'x86_64-unknown-linux-gnu' || 'aarch64-unknown-linux-gnu' }}
+      run: |
+        set -euo pipefail
+        release="target/$TRIPLE/release"
+
+        newest() { objdump -T "$1" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -n 1; }
+        at_most() {
+          local found
+          found="$(newest "$1")"
+          if [ "$(printf '%s\n%s\n' "$found" "$2" | sort -V | tail -n 1)" != "$2" ]; then
+            echo "::error::$1 needs glibc $found, more than $2."
+            exit 1
+          fi
+          echo "$1 needs glibc $found."
+        }
+        at_most "$release/imora" 2.36
+        # the cuda image runs on ubuntu 22.04.
+        at_most "$release/imora-ml" "$([ "$ARCH" = amd64 ] && echo 2.35 || echo 2.36)"
+
+        # libjpeg-turbo silently builds without simd when nasm is missing.
+        simd="$(nm "$release"/build/turbojpeg-sys-*/out/lib/libturbojpeg.a 2>/dev/null | grep -cE ' T jsimd_.*_(avx2|sse2|neon)$' || true)"
+        if [ "$simd" = 0 ]; then
+          echo "::error::libjpeg-turbo was built without its simd code."
+          exit 1
+        fi
+
+    - name: Package
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        TRIPLE: ${{ inputs.arch == 'amd64' && 'x86_64-unknown-linux-gnu' || 'aarch64-unknown-linux-gnu' }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        name="imora-$VERSION-linux-$ARCH"
+        mkdir -p "dist/$name"
+        cp "target/$TRIPLE/release/imora" "target/$TRIPLE/release/imora-ml" "dist/$name/"
+        mkdir -p "docker/bin/$ARCH" docker/licenses
+        cp "target/$TRIPLE/release/imora" "target/$TRIPLE/release/imora-ml" "docker/bin/$ARCH/"
+        if [ -f LICENSE ]; then
+          cp LICENSE "dist/$name/"
+          cp LICENSE docker/licenses/
+        else
+          echo "::warning::the repository has no LICENSE file to ship."
+        fi
+        tar -C dist -czf "dist/$name.tar.gz" "$name"
+        (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+        rm -r "dist/$name"
+        ls -l dist
+
+    - name: Attach to the release
+      uses: https://code.vexcited.com/forgejo/upload-release-assets@v1
+      with:
+        files: |
+          dist/*.tar.gz
+          dist/*.sha256
+        title: ${{ inputs.version }}
+        prerelease: ${{ inputs.prerelease }}
+
+    - name: Build and push the images
+      id: images
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+        VARIANTS: ${{ inputs.ml-variants }}
+        REGISTRY_USERNAME: ${{ inputs.registry-username }}
+        REGISTRY_TOKEN: ${{ inputs.registry-token }}
+        BUILD_ID: ${{ forgejo.run_number }}
+        SOURCE_COMMIT: ${{ forgejo.sha }}
+      run: |
+        set -euo pipefail
+        echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
+        docker buildx create --name "imora-$ARCH" --driver docker-container --use >/dev/null
+
+        # pushes one image without a tag and prints its digest, the images job tags them.
+        push() {
+          local image="$1" dockerfile="$2" metadata="${RUNNER_TEMP:-/tmp}/metadata.json"
+          shift 2
+          rm -f "$metadata"
+          docker buildx build --platform "linux/$ARCH" --file "docker/$dockerfile" \
+            --build-arg BUILD_ID="$BUILD_ID" \
+            --build-arg BUILD_IMAGE="$VERSION" \
+            --build-arg BUILD_SOURCE_REF="$VERSION" \
+            --build-arg BUILD_SOURCE_COMMIT="$SOURCE_COMMIT" \
+            --provenance=false --sbom=false \
+            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$metadata" \
+            "$@" docker >&2 || return 1
+          jq -er '."containerimage.digest" | select(startswith("sha256:"))' "$metadata"
+        }
+
+        digest="$(push "$SERVER_IMAGE" server.Dockerfile)"
+        echo "server=$digest" >> "$GITHUB_OUTPUT"
+        for variant in $VARIANTS; do
+          digest="$(push "$ML_IMAGE" ml.Dockerfile --build-arg VARIANT="$variant")"
+          echo "ml-$variant=$digest" >> "$GITHUB_OUTPUT"
+        done
+
+    - name: Clean up
+      if: always()
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: |
+        docker buildx rm "imora-$ARCH" 2>/dev/null || true
+        docker logout "$REGISTRY" 2>/dev/null || true
