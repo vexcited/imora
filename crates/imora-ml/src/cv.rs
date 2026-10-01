@@ -12,14 +12,33 @@ pub struct Mat {
     pub data: Vec<u8>,
 }
 
+/// a borrowed image, what the routines read from without copying it.
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub channels: usize,
+    pub data: &'a [u8],
+}
+
 impl Mat {
+    pub fn view(&self) -> View<'_> {
+        View { width: self.width, height: self.height, channels: self.channels, data: &self.data }
+    }
+
     pub fn new(width: usize, height: usize, channels: usize) -> Self {
         Self { width, height, channels, data: vec![0; width * height * channels] }
     }
+}
 
-    fn row(&self, y: usize) -> &[u8] {
+impl<'a> View<'a> {
+    fn row(&self, y: usize) -> &'a [u8] {
         let step = self.width * self.channels;
         &self.data[y * step..(y + 1) * step]
+    }
+
+    fn to_mat(self) -> Mat {
+        Mat { width: self.width, height: self.height, channels: self.channels, data: self.data.to_vec() }
     }
 }
 
@@ -50,9 +69,9 @@ const RESIZE_COEF_BITS: u32 = 11;
 const RESIZE_COEF_SCALE: f32 = (1 << RESIZE_COEF_BITS) as f32;
 
 /// `cv::resize(src, (width, height), interpolation)`.
-pub fn resize(src: &Mat, width: usize, height: usize, interpolation: Interpolation) -> Mat {
+pub fn resize(src: &View<'_>, width: usize, height: usize, interpolation: Interpolation) -> Mat {
     if src.width == width && src.height == height {
-        return src.clone();
+        return src.to_mat();
     }
     let inv_x = width as f64 / src.width as f64;
     let inv_y = height as f64 / src.height as f64;
@@ -77,7 +96,7 @@ pub fn resize(src: &Mat, width: usize, height: usize, interpolation: Interpolati
 
 #[allow(clippy::too_many_arguments)]
 fn resize_linear(
-    src: &Mat,
+    src: &View<'_>,
     width: usize,
     height: usize,
     scale_x: f64,
@@ -141,44 +160,53 @@ fn resize_linear(
 
     // `HResizeLinear`: each source row weighted into an int row, the right edge copied at full weight.
     let row_width = width * cn;
-    let hresize = |sy: usize| -> Vec<i32> {
+    let edge = (xmax * cn).min(row_width);
+    let hresize = |sy: usize, out: &mut [i32]| {
         let s = src.row(sy);
-        let mut out = vec![0i32; row_width];
-        for dx in 0..row_width {
-            let sx = xofs[dx];
-            out[dx] = if dx < xmax * cn {
-                s[sx] as i32 * alpha[dx * 2] + s[sx + cn] as i32 * alpha[dx * 2 + 1]
-            } else {
-                s[sx] as i32 * (1 << RESIZE_COEF_BITS)
-            };
+        for (value, (&sx, a)) in out[..edge].iter_mut().zip(xofs.iter().zip(alpha.as_chunks::<2>().0)) {
+            *value = s[sx] as i32 * a[0] + s[sx + cn] as i32 * a[1];
         }
-        out
+        for (value, &sx) in out[edge..].iter_mut().zip(&xofs[edge..]) {
+            *value = s[sx] as i32 * (1 << RESIZE_COEF_BITS);
+        }
     };
     let clip = |y: i32| y.clamp(0, src.height as i32 - 1) as usize;
 
     let mut dst = Mat::new(width, height, cn);
-    let mut cache: [(usize, Vec<i32>); 2] = [(usize::MAX, Vec::new()), (usize::MAX, Vec::new())];
+    // the two source rows of the last output row, reused when the next one reads them again.
+    let mut rows = [(usize::MAX, vec![0i32; row_width]), (usize::MAX, vec![0i32; row_width])];
     for dy in 0..height {
-        let rows = [clip(yofs[dy]), clip(yofs[dy] + 1)];
-        let mut fetched: Vec<Vec<i32>> = Vec::with_capacity(2);
-        for sy in rows {
-            let known = cache.iter().find(|(y, _)| *y == sy).map(|(_, r)| r.clone());
-            fetched.push(known.unwrap_or_else(|| hresize(sy)));
+        let wanted = [clip(yofs[dy]), clip(yofs[dy] + 1)];
+        if rows[0].0 != wanted[0] {
+            if rows[1].0 == wanted[0] {
+                rows.swap(0, 1);
+            } else {
+                hresize(wanted[0], &mut rows[0].1);
+                rows[0].0 = wanted[0];
+            }
         }
-        cache = [(rows[0], fetched[0].clone()), (rows[1], fetched[1].clone())];
+        if rows[1].0 != wanted[1] {
+            if wanted[1] == wanted[0] {
+                let (first, second) = rows.split_at_mut(1);
+                second[0].1.copy_from_slice(&first[0].1);
+            } else {
+                hresize(wanted[1], &mut rows[1].1);
+            }
+            rows[1].0 = wanted[1];
+        }
         // `VResizeLinear<uchar>`: both 8 bit paths drop 4 bits, keep the high half of the product and round.
         let (b0, b1) = (beta[dy * 2], beta[dy * 2 + 1]);
         let out = &mut dst.data[dy * row_width..(dy + 1) * row_width];
-        for x in 0..row_width {
-            let v = ((b0 * (fetched[0][x] >> 4)) >> 16) + ((b1 * (fetched[1][x] >> 4)) >> 16) + 2;
-            out[x] = (v >> 2) as u8;
+        for ((value, &r0), &r1) in out.iter_mut().zip(&rows[0].1).zip(&rows[1].1) {
+            let v = ((b0 * (r0 >> 4)) >> 16) + ((b1 * (r1 >> 4)) >> 16) + 2;
+            *value = (v >> 2) as u8;
         }
     }
     dst
 }
 
 /// `resizeAreaFast_`: whole-number shrinks average each block.
-fn resize_area_fast(src: &Mat, width: usize, height: usize, scale_x: usize, scale_y: usize) -> Mat {
+fn resize_area_fast(src: &View<'_>, width: usize, height: usize, scale_x: usize, scale_y: usize) -> Mat {
     let cn = src.channels;
     let area = scale_x * scale_y;
     let scale = 1.0f32 / area as f32;
@@ -272,7 +300,7 @@ fn area_table(ssize: usize, dsize: usize, cn: usize, scale: f64) -> Vec<Decimate
 }
 
 /// `resizeArea_<uchar, float>`: shrinks by a fraction weigh every covered pixel by its overlap.
-fn resize_area(src: &Mat, width: usize, height: usize, scale_x: f64, scale_y: f64) -> Mat {
+fn resize_area(src: &View<'_>, width: usize, height: usize, scale_x: f64, scale_y: f64) -> Mat {
     let cn = src.channels;
     let xtab = area_table(src.width, width, cn, scale_x);
     let ytab = area_table(src.height, height, 1, scale_y);
@@ -318,7 +346,7 @@ const AB_BITS: i32 = 10;
 
 /// `cv::warpAffine(src, matrix, (width, height))`: bilinear, the forward matrix inverted, outside
 /// pixels black.
-pub fn warp_affine(src: &Mat, matrix: [f64; 6], width: usize, height: usize) -> Mat {
+pub fn warp_affine(src: &View<'_>, matrix: [f64; 6], width: usize, height: usize) -> Mat {
     let mut m = matrix;
     let d = m[0] * m[4] - m[1] * m[3];
     let d = if d != 0.0 { 1.0 / d } else { 0.0 };

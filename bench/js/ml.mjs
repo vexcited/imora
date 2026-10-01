@@ -4,10 +4,16 @@
 import { readFileSync } from 'node:fs';
 import { benchAsync } from './harness.mjs';
 
-const services = {
-  gallery: process.env.ML_GALLERY ?? 'http://127.0.0.1:3003',
-  imora: process.env.ML_IMORA ?? 'http://127.0.0.1:3013',
-};
+// `ML_SERVICES`, `label=url` pairs separated by commas, times more than two services, e.g. gallery, immich
+// 3.3 and two imora builds.
+const services = process.env.ML_SERVICES
+  ? Object.fromEntries(process.env.ML_SERVICES.split(',').map((pair) => pair.split('=')))
+  : {
+      gallery: process.env.ML_GALLERY ?? 'http://127.0.0.1:3003',
+      imora: process.env.ML_IMORA ?? 'http://127.0.0.1:3013',
+    };
+// immich's own service has no pet models, `ML_SKIP` leaves cases out by name.
+const skip = (process.env.ML_SKIP ?? '').split(',').filter(Boolean);
 const preview = (name) => new Blob([readFileSync(new URL(`../fixtures/cache/previews/${name}.jpeg`, import.meta.url))]);
 const photo = preview('photo');
 const group = preview('group');
@@ -36,7 +42,7 @@ const predict = async (base, entries, body) => {
 // driver keeps the median of the rounds.
 const rounds = Number(process.env.ROUNDS ?? 3);
 for (let round = 0; round < rounds; round++) {
-  for (const [name, entries, body] of cases) {
+  for (const [name, entries, body] of cases.filter(([name]) => !skip.some((word) => name.includes(word)))) {
     for (const [impl, base] of Object.entries(services)) {
       await benchAsync('imora-ml', name, () => predict(base, entries, body), impl);
     }

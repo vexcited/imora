@@ -7,10 +7,10 @@ use serde_json::{Map, Value};
 use super::{Payload, Produced};
 use crate::{
     Settings,
-    cv::{self, Interpolation, Mat},
+    cv::{self, Interpolation, View},
     json::{self, Raw},
     pil::Rgb,
-    session::{Input, Session},
+    session::{self, Input, Policy, Session, Shape},
 };
 
 const DET_SIZE: usize = 640;
@@ -38,25 +38,31 @@ impl Faces {
     }
 }
 
-fn mat(image: &Rgb) -> Mat {
-    Mat { width: image.width, height: image.height, channels: 3, data: image.data.clone() }
+fn mat(image: &Rgb) -> View<'_> {
+    View { width: image.width, height: image.height, channels: 3, data: &image.data }
 }
 
 pub struct Detector {
     session: Session,
 }
 
+const DET_SHAPE: Shape = Shape { batch: 1, height: Some(DET_SIZE), width: Some(DET_SIZE) };
+
 impl Detector {
     pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
-        Ok(Self { session: Session::open(path, settings)? })
+        Ok(Self { session: Session::open(path, Policy { dims: vec![DET_SHAPE] }, 2, settings)? })
+    }
+
+    pub fn warm(&self) -> anyhow::Result<()> {
+        self.session.warm()
     }
 
     pub fn predict(&self, payload: &Payload, options: &Map<String, Value>) -> anyhow::Result<Produced> {
         let Payload::Image(image) = payload else {
             return Err(anyhow!("face detection needs an image"));
         };
-        let min_score =
-            options.get("minScore").and_then(Value::as_f64).ok_or_else(|| anyhow!("missing minScore"))? as f32;
+        let min_score = options.get("minScore").and_then(Value::as_f64).unwrap_or(0.7) as f32;
+        let graph = self.session.for_shape(DET_SHAPE)?;
 
         // `letterbox`: the long side to 640 at the top left of a black square.
         let (height, width) = (image.height, image.width);
@@ -67,20 +73,29 @@ impl Detector {
         };
         let resized = cv::resize(&mat(image), new_width, new_height, Interpolation::Linear);
         let scale = new_height as f64 / height as f64;
-        let plane = DET_SIZE * DET_SIZE;
-        let mut blob = vec![0f32; plane * 3];
-        // `normalize(canvas, mean=127.5, std=128)` over the padded canvas.
-        let (inv, shift) = (1.0f32 / 128.0, 127.5f32 / 128.0);
-        for y in 0..DET_SIZE {
-            for x in 0..DET_SIZE {
-                for c in 0..3 {
-                    let v = if y < new_height && x < new_width { resized.data[(y * new_width + x) * 3 + c] } else { 0 };
-                    blob[c * plane + y * DET_SIZE + x] = v as f32 * inv - shift;
+        let name = graph.input_names[0].clone();
+        let input = if graph.normalizes_input {
+            let mut canvas = vec![0u8; DET_SIZE * DET_SIZE * 3];
+            for y in 0..new_height {
+                canvas[y * DET_SIZE * 3..(y * DET_SIZE + new_width) * 3]
+                    .copy_from_slice(&resized.data[y * new_width * 3..(y + 1) * new_width * 3]);
+            }
+            Input::U8(vec![1, DET_SIZE, DET_SIZE, 3], canvas)
+        } else {
+            let plane = DET_SIZE * DET_SIZE;
+            // `normalize(canvas, mean=127.5, std=128)` over the padded canvas, the padding a black pixel.
+            let (inv, shift) = (1.0f32 / 128.0, 127.5f32 / 128.0);
+            let mut blob = vec![0f32 * inv - shift; plane * 3];
+            for (y, row) in resized.data.chunks_exact(new_width * 3).enumerate() {
+                for (x, pixel) in row.as_chunks::<3>().0.iter().enumerate() {
+                    for (c, value) in pixel.iter().enumerate() {
+                        blob[c * plane + y * DET_SIZE + x] = *value as f32 * inv - shift;
+                    }
                 }
             }
-        }
-        let name = self.session.input_names[0].clone();
-        let heads = self.session.run(vec![(name, Input::F32(vec![1, 3, DET_SIZE, DET_SIZE], blob))])?;
+            Input::F32(vec![1, 3, DET_SIZE, DET_SIZE], blob)
+        };
+        let heads = graph.run(vec![(name, input)])?;
         if heads.len() < 9 {
             return Err(anyhow!("the detector has {} outputs, not 9", heads.len()));
         }
@@ -223,15 +238,16 @@ fn svd2(a: [[f64; 2]; 2]) -> ([[f64; 2]; 2], [f64; 2], [[f64; 2]; 2]) {
 
 pub struct Recognizer {
     session: Session,
-    batch_size: Option<usize>,
 }
 
 impl Recognizer {
     pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
-        let session = Session::open(path, settings)?;
-        // `_batch_size_default`: one at a time on openvino and migraphx, the whole list otherwise.
-        let batch_size = settings.max_batch_facial_recognition.or(if session.has_openvino() { Some(1) } else { None });
-        Ok(Self { session, batch_size })
+        let dims = session::batches(settings.max_batch_facial_recognition).into_iter().map(Shape::batch).collect();
+        Ok(Self { session: Session::open(path, Policy { dims }, 2, settings)? })
+    }
+
+    pub fn warm(&self) -> anyhow::Result<()> {
+        self.session.warm()
     }
 
     pub fn predict(&self, payload: &Payload, faces: &Faces) -> anyhow::Result<Produced> {
@@ -242,36 +258,41 @@ impl Recognizer {
             return Err(anyhow!("face recognition needs an image"));
         };
         let source = mat(image);
+        let count = faces.landmarks.len();
+        let sizes = session::runs(count, &self.session.batches);
+        let raw = self.session.for_shape(Shape::batch(sizes[0]))?.normalizes_input;
         let plane = ALIGNED_SIZE * ALIGNED_SIZE;
-        let mut crops = Vec::with_capacity(faces.landmarks.len() * plane * 3);
+        let mut pixels = Vec::with_capacity(count * plane * 3);
+        let mut crops = Vec::with_capacity(if raw { 0 } else { count * plane * 3 });
         // python divides in double, numpy then narrows the scalar to float32.
         let (inv, shift) = ((1.0f64 / 127.5) as f32, 1.0f32);
         for kps in &faces.landmarks {
             let aligned = cv::warp_affine(&source, umeyama(kps), ALIGNED_SIZE, ALIGNED_SIZE);
+            if raw {
+                pixels.extend_from_slice(&aligned.data);
+                continue;
+            }
             for c in 0..3 {
                 for i in 0..plane {
                     crops.push(aligned.data[i * 3 + c] as f32 * inv - shift);
                 }
             }
         }
-        let count = faces.landmarks.len();
-        let name = self.session.input_names[0].clone();
-        // a fixed batch dimension runs one crop at a time.
-        let fixed = self.session.input_shapes.first().and_then(|s| s.first()).is_some_and(|d| *d > 0);
-        let chunk = match self.batch_size {
-            Some(size) => size.max(1),
-            None if fixed => 1,
-            None => count,
-        };
         let mut embeddings: Vec<Vec<f32>> = Vec::with_capacity(count);
-        for start in (0..count).step_by(chunk) {
-            let n = chunk.min(count - start);
-            let data = crops[start * plane * 3..(start + n) * plane * 3].to_vec();
-            let out =
-                self.session.run(vec![(name.clone(), Input::F32(vec![n, 3, ALIGNED_SIZE, ALIGNED_SIZE], data))])?;
+        let mut start = 0;
+        for size in sizes {
+            let graph = self.session.for_shape(Shape::batch(size))?;
+            let range = start * plane * 3..(start + size) * plane * 3;
+            let input = if raw {
+                Input::U8(vec![size, ALIGNED_SIZE, ALIGNED_SIZE, 3], pixels[range].to_vec())
+            } else {
+                Input::F32(vec![size, 3, ALIGNED_SIZE, ALIGNED_SIZE], crops[range].to_vec())
+            };
+            let out = graph.run(vec![(graph.input_names[0].clone(), input)])?;
             let first = out.into_iter().next().ok_or_else(|| anyhow!("no output"))?;
-            let width = first.data.len() / n;
+            let width = first.data.len() / size;
             embeddings.extend(first.data.chunks(width).map(<[f32]>::to_vec));
+            start += size;
         }
         Ok(Produced::Recognized(
             faces

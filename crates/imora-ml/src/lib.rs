@@ -9,12 +9,14 @@ pub mod json;
 mod models;
 pub mod np;
 pub mod pil;
+mod prepare;
 mod server;
 mod session;
 
 use std::path::PathBuf;
 
-pub use server::serve;
+pub use server::{flush_denormals, serve};
+pub use session::prepare_child;
 
 /// `imora-ml debug <step> <image>`: a preprocessing step's bytes on stdout, compared with gallery's.
 pub fn debug(args: &[String]) -> anyhow::Result<()> {
@@ -51,12 +53,17 @@ pub fn debug(args: &[String]) -> anyhow::Result<()> {
             } else {
                 ((640.0 * h as f64 / w as f64) as usize, 640)
             };
-            cv::resize(&cv::Mat { width: w, height: h, channels: 3, data: rgb.data }, nw, nh, cv::Interpolation::Linear)
-                .data
+            cv::resize(
+                &cv::View { width: w, height: h, channels: 3, data: &rgb.data },
+                nw,
+                nh,
+                cv::Interpolation::Linear,
+            )
+            .data
         }
         "pet" => {
             cv::resize(
-                &cv::Mat { width: rgb.width, height: rgb.height, channels: 3, data: rgb.data },
+                &cv::View { width: rgb.width, height: rgb.height, channels: 3, data: &rgb.data },
                 384,
                 384,
                 cv::Interpolation::Linear,
@@ -161,9 +168,15 @@ pub struct Settings {
     pub openvino_precision: String,
     pub device_id: String,
     pub preload: Vec<(String, Kind, Task)>,
-    pub max_batch_facial_recognition: Option<usize>,
-    pub max_batch_ocr: Option<usize>,
+    pub max_batch_facial_recognition: usize,
+    pub max_batch_ocr: usize,
     pub max_batch_pet_recognition: Option<usize>,
+    /// `MACHINE_LEARNING_PRELOAD__OCR__MAX_RESOLUTION`, the resolution the preloaded detector is built for.
+    pub preload_ocr_max_resolution: u32,
+    /// `MACHINE_LEARNING_MODEL_ORGANIZATION`, the hugging face organization models come from.
+    pub model_organization: String,
+    /// `MACHINE_LEARNING_MODEL_REVISION`: `main` for the exports gallery runs, `v2` for the newer ones.
+    pub model_revision: String,
     pub host: String,
     pub port: u16,
     /// imora's own: where `libonnxruntime` is, gallery's python package ships one.
@@ -189,6 +202,11 @@ fn env_number<T: std::str::FromStr>(name: &str) -> Option<T> {
 }
 
 impl Settings {
+    /// `legacy_models`: the exports from before the `v2` revision.
+    pub fn legacy_models(&self) -> bool {
+        self.model_revision == "main"
+    }
+
     pub fn from_env() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         let mut preload = Vec::new();
@@ -222,11 +240,15 @@ impl Settings {
             openvino_precision: env("MACHINE_LEARNING_OPENVINO_PRECISION").unwrap_or_else(|| "FP32".into()),
             device_id: env("MACHINE_LEARNING_DEVICE_ID").unwrap_or_else(|| "0".into()),
             preload,
-            max_batch_facial_recognition: env_number("MACHINE_LEARNING_MAX_BATCH_SIZE__FACIAL_RECOGNITION"),
-            max_batch_ocr: env_number("MACHINE_LEARNING_MAX_BATCH_SIZE__OCR"),
+            max_batch_facial_recognition: env_number("MACHINE_LEARNING_MAX_BATCH_SIZE__FACIAL_RECOGNITION")
+                .unwrap_or(4),
+            max_batch_ocr: env_number("MACHINE_LEARNING_MAX_BATCH_SIZE__OCR").unwrap_or(6),
             max_batch_pet_recognition: env_number("MACHINE_LEARNING_MAX_BATCH_SIZE__PET_RECOGNITION"),
-            host: env("IMMICH_HOST").unwrap_or_else(|| "[::]".into()),
-            port: env_number("IMMICH_PORT").unwrap_or(3003),
+            preload_ocr_max_resolution: env_number("MACHINE_LEARNING_PRELOAD__OCR__MAX_RESOLUTION").unwrap_or(736),
+            model_organization: env("MACHINE_LEARNING_MODEL_ORGANIZATION").unwrap_or_else(|| "immich-app".into()),
+            model_revision: env("MACHINE_LEARNING_MODEL_REVISION").unwrap_or_else(|| "main".into()),
+            host: env("IMORA_ML_HOST").unwrap_or_else(|| "[::]".into()),
+            port: env_number("IMORA_ML_PORT").unwrap_or(3003),
             onnxruntime: env("IMORA_ONNXRUNTIME_PATH").unwrap_or_else(|| default_library.into()),
         }
     }
@@ -266,6 +288,10 @@ fn decode_jpeg(bytes: &[u8]) -> anyhow::Result<pil::Rgb> {
     let cmyk = matches!(header.colorspace, turbojpeg::Colorspace::CMYK | turbojpeg::Colorspace::YCCK);
     let format = if cmyk { turbojpeg::PixelFormat::CMYK } else { turbojpeg::PixelFormat::RGB };
     let image = turbojpeg::decompress(bytes, format)?;
+    if !cmyk && image.pitch == image.width * 3 {
+        // already packed rgb, taken as it is.
+        return Ok(pil::Rgb { width: image.width, height: image.height, data: image.pixels });
+    }
     let mut rgb = pil::Rgb::new(image.width, image.height);
     let size = format.size();
     let inverted = cmyk && adobe(bytes);

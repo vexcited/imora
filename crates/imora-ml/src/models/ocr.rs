@@ -8,11 +8,11 @@ use super::{Payload, Produced};
 use crate::{
     Settings,
     contours::{self, Canvas, RotatedRect},
-    cv::{self, Interpolation, Mat},
+    cv::{self, Interpolation, View},
     json::{self, Raw},
     np,
     pil::{self, Filter, Rgb},
-    session::{Input, Session},
+    session::{self, Input, Policy, Session, Shape},
 };
 
 /// `np.float32(1.0 / 127.5)`, so `x * scale - 1` is `(x / 255 - 0.5) / 0.5`.
@@ -22,7 +22,29 @@ const MAX_CANDIDATES: usize = 1000;
 const UNCLIP_RATIO: f64 = 1.6;
 const MIN_SIZE: f64 = 3.0;
 const REC_HEIGHT: usize = 48;
-const REC_BASE_RATIO: f64 = 320.0 / 48.0;
+/// `OCR_DETECTION_RATIOS` and `OCR_RECOGNITION_WIDTHS` of immich's model exports.
+const DETECTION_RATIOS: [f64; 4] = [1.0, 4.0 / 3.0, 3.0 / 2.0, 2.0];
+const RECOGNITION_WIDTHS: [usize; 6] = [224, 320, 448, 640, 1280, 2048];
+
+/// `ocr_canvases`: the canvases a detector is compiled for at a resolution, each ratio both ways.
+fn canvases(size: usize) -> Vec<Shape> {
+    let mut found: Vec<Shape> = Vec::new();
+    for ratio in DETECTION_RATIOS {
+        let long = (ratio * size as f64 / 32.0).ceil() as usize * 32;
+        for (height, width) in [(long, size), (size, long)] {
+            let shape = Shape { batch: 1, height: Some(height), width: Some(width) };
+            if !found.contains(&shape) {
+                found.push(shape);
+            }
+        }
+    }
+    found
+}
+
+/// `_round32`: python's `round`, to the nearest even on ties.
+fn round32(value: f64) -> usize {
+    (((value / 32.0).round_ties_even() * 32.0) as i64).max(0) as usize
+}
 
 /// `TextDetectionOutput`: four corner boxes in reading order, with their scores.
 #[derive(Clone, Debug, Default)]
@@ -60,8 +82,30 @@ pub struct Detector {
 }
 
 impl Detector {
-    pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
-        Ok(Self { session: Session::open(path, settings)? })
+    /// one detector per resolution, every canvas it may be handed pinned on the providers that pin.
+    pub fn load(path: &std::path::Path, max_resolution: usize, settings: &Settings) -> anyhow::Result<Self> {
+        Ok(Self { session: Session::open(path, Policy { dims: canvases(max_resolution) }, 2, settings)? })
+    }
+
+    pub fn warm(&self) -> anyhow::Result<()> {
+        self.session.warm()
+    }
+
+    /// `_canvas`: the compiled canvas that shrinks the content least, then the smallest.
+    fn canvas(&self, height: usize, width: usize) -> (usize, usize) {
+        let mut best: Option<((usize, usize), f64, usize)> = None;
+        for shape in &self.session.shapes {
+            let (Some(ch), Some(cw)) = (shape.height, shape.width) else { continue };
+            let scale = (ch as f64 / height as f64).min(cw as f64 / width as f64).min(1.0);
+            let better = match best {
+                None => true,
+                Some((_, s, area)) => -scale < -s || (-scale == -s && ch * cw < area),
+            };
+            if better {
+                best = Some(((ch, cw), scale, ch * cw));
+            }
+        }
+        best.map_or((height, width), |(canvas, _, _)| canvas)
     }
 
     pub fn predict(&self, payload: &Payload, options: &Map<String, Value>) -> anyhow::Result<Produced> {
@@ -70,39 +114,57 @@ impl Detector {
         };
         let max_resolution = option_f64(options, "maxResolution", 736.0);
         let min_score = option_f64(options, "minScore", 0.5);
-        let fast = options.get("scoreMode").and_then(Value::as_str).unwrap_or("fast") == "fast";
         let (width, height) = (image.width, image.height);
         if width < 32 || height < 32 {
             return Ok(Produced::Texts(Texts::default()));
         }
 
-        // `_transform`: the short side down to the max resolution, both sides to multiples of 32.
+        // `_transform`: the short side down to the max resolution, both sides to multiples of 32, then
+        // onto the canvas compiled for it, shrunk again when that canvas is smaller.
         let ratio = (max_resolution / width.min(height) as f64).min(1.0);
-        let round32 = |v: f64| (((v / 32.0).round_ties_even() * 32.0) as i64).max(32) as usize;
-        let (resize_w, resize_h) = (round32(width as f64 * ratio), round32(height as f64 * ratio));
-        let resized = pil::resize(image, resize_w, resize_h, Filter::Lanczos);
-        let plane = resize_w * resize_h;
-        let mut blob = vec![0f32; plane * 3];
-        for (i, pixel) in resized.data.as_chunks::<3>().0.iter().enumerate() {
-            for c in 0..3 {
-                // the reversed planes are the bgr swap.
-                blob[(2 - c) * plane + i] = pixel[c] as f32 * SCALE - 1.0;
+        let (content_h, content_w) = (round32(height as f64 * ratio).max(32), round32(width as f64 * ratio).max(32));
+        let (canvas_h, canvas_w) = self.canvas(content_h, content_w);
+        let graph = self.session.for_shape(Shape { batch: 1, height: Some(canvas_h), width: Some(canvas_w) })?;
+        let scale = (canvas_h as f64 / content_h as f64).min(canvas_w as f64 / content_w as f64).min(1.0);
+        let content_h = round32(content_h as f64 * scale).max(32).min(canvas_h);
+        let content_w = round32(content_w as f64 * scale).max(32).min(canvas_w);
+        let resized = pil::resize(image, content_w, content_h, Filter::Lanczos);
+        let name = graph.input_names[0].clone();
+        let input = if graph.normalizes_input {
+            let mut canvas = vec![0u8; canvas_h * canvas_w * 3];
+            for y in 0..content_h {
+                canvas[y * canvas_w * 3..(y * canvas_w + content_w) * 3]
+                    .copy_from_slice(&resized.data[y * content_w * 3..(y + 1) * content_w * 3]);
             }
-        }
-        let name = self.session.input_names[0].clone();
-        let outputs = self.session.run(vec![(name, Input::F32(vec![1, 3, resize_h, resize_w], blob))])?;
+            Input::U8(vec![1, canvas_h, canvas_w, 3], canvas)
+        } else {
+            let plane = canvas_h * canvas_w;
+            // -1 is what the graph would have made of a black pixel.
+            let mut blob = vec![-1f32; plane * 3];
+            for y in 0..content_h {
+                for x in 0..content_w {
+                    let pixel = &resized.data[(y * content_w + x) * 3..(y * content_w + x) * 3 + 3];
+                    for c in 0..3 {
+                        // the reversed planes are the bgr swap.
+                        blob[(2 - c) * plane + y * canvas_w + x] = pixel[c] as f32 * SCALE - 1.0;
+                    }
+                }
+            }
+            Input::F32(vec![1, 3, canvas_h, canvas_w], blob)
+        };
+        let outputs = graph.run(vec![(name, input)])?;
         let output = outputs.first().ok_or_else(|| anyhow!("the text detector gave no output"))?;
         let (ph, pw) = match output.shape.as_slice() {
             [.., h, w] => (*h, *w),
             _ => return Err(anyhow!("unexpected text detector output")),
         };
-        let (rows, cols) = (ph.min(resize_h), pw.min(resize_w));
+        let (rows, cols) = (ph.min(content_h), pw.min(content_w));
         let mut probs = vec![0f32; rows * cols];
         for y in 0..rows {
             probs[y * cols..(y + 1) * cols].copy_from_slice(&output.data[y * pw..y * pw + cols]);
         }
 
-        let (boxes, scores) = post_process(&probs, cols, rows, width, height, min_score, fast);
+        let (boxes, scores) = post_process(&probs, cols, rows, width, height, min_score, true);
         if boxes.is_empty() {
             return Ok(Produced::Texts(Texts::default()));
         }
@@ -254,7 +316,8 @@ fn reading_order(boxes: &[[[f32; 2]; 4]]) -> Vec<usize> {
 pub struct Recognizer {
     session: Session,
     charset: Vec<String>,
-    batch_size: usize,
+    /// the widths it was compiled for, narrowest first: none where it takes any.
+    widths: Vec<usize>,
 }
 
 impl Recognizer {
@@ -264,8 +327,13 @@ impl Recognizer {
         model_dir: &std::path::Path,
         settings: &Settings,
     ) -> anyhow::Result<Self> {
-        let session = Session::open(path, settings)?;
-        let lines = match session.metadata("character") {
+        let sizes = session::batches(settings.max_batch_ocr);
+        let dims = RECOGNITION_WIDTHS
+            .iter()
+            .flat_map(|width| sizes.iter().map(|batch| Shape { batch: *batch, height: None, width: Some(*width) }))
+            .collect();
+        let session = Session::open(path, Policy { dims }, 2, settings)?;
+        let lines = match session.first()?.metadata("character") {
             Some(character) => np::splitlines(&character),
             None => {
                 let file = model_dir.join("charset.txt");
@@ -278,8 +346,25 @@ impl Recognizer {
         let mut charset = vec![String::new()];
         charset.extend(lines);
         charset.push(" ".into());
-        let batch_size = settings.max_batch_ocr.filter(|size| *size > 0).unwrap_or(6);
-        Ok(Self { session, charset, batch_size })
+        let mut widths: Vec<usize> = session.shapes.iter().filter_map(|shape| shape.width).collect();
+        widths.sort_unstable();
+        widths.dedup();
+        Ok(Self { session, charset, widths })
+    }
+
+    pub fn warm(&self) -> anyhow::Result<()> {
+        self.session.warm()
+    }
+
+    /// `_width`: the narrowest compiled width the line fits, or room past the text in proportion to
+    /// it where any width goes, as the recognizer reads a line worse without.
+    fn width(&self, width: usize) -> usize {
+        if self.widths.is_empty() {
+            let (narrowest, widest) = (RECOGNITION_WIDTHS[0], RECOGNITION_WIDTHS[RECOGNITION_WIDTHS.len() - 1]);
+            return widest.min(narrowest.max((width as f64 * 1.25).ceil() as usize));
+        }
+        let index = self.widths.partition_point(|w| *w < width);
+        self.widths[index.min(self.widths.len() - 1)]
     }
 
     pub fn predict(&self, payload: &Payload, texts: &Texts, options: &Map<String, Value>) -> anyhow::Result<Produced> {
@@ -311,11 +396,17 @@ impl Recognizer {
 
         let mut text_list = vec![String::new(); order.len()];
         let mut score_list = vec![0f32; order.len()];
-        let name = self.session.input_names[0].clone();
-        for chunk in order.chunks(self.batch_size) {
-            let width = (REC_HEIGHT as f64 * REC_BASE_RATIO.max(ratios[chunk[chunk.len() - 1]])) as usize;
+        let mut start = 0;
+        for size in session::runs(order.len(), &self.session.batches) {
+            let chunk = &order[start..start + size];
+            start += size;
+            let width = self.width((REC_HEIGHT as f64 * ratios[chunk[chunk.len() - 1]]) as usize);
+            let graph = self.session.for_shape(Shape { batch: chunk.len(), height: None, width: Some(width) })?;
             let plane = REC_HEIGHT * width;
-            let mut images = vec![0f32; chunk.len() * 3 * plane];
+            let raw = graph.normalizes_input;
+            // the pad the crop is read against, 127 for raw pixels and zeros once normalized.
+            let mut pixels = if raw { vec![127u8; chunk.len() * 3 * plane] } else { Vec::new() };
+            let mut images = if raw { Vec::new() } else { vec![0f32; chunk.len() * 3 * plane] };
             for (i, &index) in chunk.iter().enumerate() {
                 let (w, h, coeffs) = geometry[index];
                 let crop = pil::perspective_bicubic(image, w as usize, h as usize, coeffs.map(|c| c as f64));
@@ -324,6 +415,12 @@ impl Recognizer {
                 let resized = cv::resize(&mat(&crop), resized_w, REC_HEIGHT, Interpolation::Linear);
                 let base = i * 3 * plane;
                 for y in 0..REC_HEIGHT {
+                    if raw {
+                        let row = base + y * width * 3;
+                        pixels[row..row + resized_w * 3]
+                            .copy_from_slice(&resized.data[y * resized_w * 3..(y + 1) * resized_w * 3]);
+                        continue;
+                    }
                     for x in 0..resized_w {
                         let pixel = &resized.data[(y * resized_w + x) * 3..(y * resized_w + x) * 3 + 3];
                         for c in 0..3 {
@@ -332,8 +429,12 @@ impl Recognizer {
                     }
                 }
             }
-            let outputs =
-                self.session.run(vec![(name.clone(), Input::F32(vec![chunk.len(), 3, REC_HEIGHT, width], images))])?;
+            let input = if raw {
+                Input::U8(vec![chunk.len(), REC_HEIGHT, width, 3], pixels)
+            } else {
+                Input::F32(vec![chunk.len(), 3, REC_HEIGHT, width], images)
+            };
+            let outputs = graph.run(vec![(graph.input_names[0].clone(), input)])?;
             let (indices, probs, steps) = greedy(&outputs)?;
             for (i, &index) in chunk.iter().enumerate() {
                 let row = &indices[i * steps..(i + 1) * steps];
@@ -413,8 +514,8 @@ fn greedy(outputs: &[crate::session::Output]) -> anyhow::Result<(Vec<i64>, Vec<f
     Ok((indices, probs, steps))
 }
 
-fn mat(image: &Rgb) -> Mat {
-    Mat { width: image.width, height: image.height, channels: 3, data: image.data.clone() }
+fn mat(image: &Rgb) -> View<'_> {
+    View { width: image.width, height: image.height, channels: 3, data: &image.data }
 }
 
 fn norm(a: [f32; 2], b: [f32; 2]) -> f32 {

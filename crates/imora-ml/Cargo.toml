@@ -20,7 +20,9 @@ const-hex.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 imora-media = { path = "../imora-media" }
+libc.workspace = true
 libloading.workspace = true
+libmimalloc-sys.workspace = true
 ort.workspace = true
 reqwest.workspace = true
 ryu.workspace = true

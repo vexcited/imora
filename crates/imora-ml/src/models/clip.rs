@@ -12,7 +12,7 @@ use crate::{
     constants::flores,
     json,
     pil::{self, Filter},
-    session::{Input, Session},
+    session::{Input, Policy, Session},
 };
 
 fn read_json(path: &Path) -> anyhow::Result<Value> {
@@ -48,7 +48,7 @@ impl Visual {
             _ => Filter::Bicubic,
         };
         Ok(Self {
-            session: Session::open(&model_dir.join("model.onnx"), settings)?,
+            session: Session::open(&model_dir.join("model.onnx"), Policy::default(), 2, settings)?,
             size,
             filter,
             mean: triple(&cfg["mean"])?,
@@ -86,8 +86,9 @@ impl Visual {
             return Err(anyhow!("the visual encoder needs an image"));
         };
         let tensor = self.transform(image);
-        let name = self.session.input_names.first().cloned().unwrap_or_else(|| "image".into());
-        let outputs = self.session.run(vec![(name, Input::F32(vec![1, 3, self.size, self.size], tensor))])?;
+        let graph = self.session.first()?;
+        let name = graph.input_names.first().cloned().unwrap_or_else(|| "image".into());
+        let outputs = graph.run(vec![(name, Input::F32(vec![1, 3, self.size, self.size], tensor))])?;
         let first = outputs.into_iter().next().ok_or_else(|| anyhow!("no output"))?;
         let width = first.shape.last().copied().unwrap_or(first.data.len());
         Ok(Produced::Clip(json::f32_array(&first.data[..width])))
@@ -110,7 +111,8 @@ impl Textual {
         mclip: bool,
         settings: &Settings,
     ) -> anyhow::Result<Self> {
-        let session = Session::open(&model_dir.join("model.onnx"), settings)?;
+        // four threads where gallery gave two, for lower search latency.
+        let session = Session::open(&model_dir.join("model.onnx"), Policy::default(), 4, settings)?;
         let model_cfg = read_json(&cache_dir.join("config.json"))?;
         let text_cfg = &model_cfg["text_cfg"];
         let tokenizer_cfg = read_json(&model_dir.join("tokenizer_config.json"))?;
@@ -174,7 +176,7 @@ impl Textual {
         } else {
             vec![("text".to_string(), Input::I32(vec![1, len], ids))]
         };
-        let outputs = self.session.run(feed)?;
+        let outputs = self.session.first()?.run(feed)?;
         let first = outputs.into_iter().next().ok_or_else(|| anyhow!("no output"))?;
         let width = first.shape.last().copied().unwrap_or(first.data.len());
         Ok(Produced::Clip(json::f32_array(&first.data[..width])))

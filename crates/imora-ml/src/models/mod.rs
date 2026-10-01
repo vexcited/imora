@@ -107,7 +107,13 @@ pub fn cache_dir(settings: &Settings, name: &str, task: Task) -> PathBuf {
 }
 
 /// `InferenceModel.download` then `load`, the files fetched when missing.
-pub async fn load(name: &str, kind: Kind, task: Task, settings: &Settings) -> anyhow::Result<Model> {
+pub async fn load(
+    name: &str,
+    kind: Kind,
+    task: Task,
+    graph: Option<u32>,
+    settings: &Settings,
+) -> anyhow::Result<Model> {
     let class = Class::of(name, kind, task)?;
     let cache_dir = cache_dir(settings, name, task);
     let model_dir = cache_dir.join(kind.as_str());
@@ -136,7 +142,7 @@ pub async fn load(name: &str, kind: Kind, task: Task, settings: &Settings) -> an
             Class::PetDetector | Class::PetRecognizer => {
                 download::snapshot(&format!("open-noodle/{model}"), &cache_dir).await?
             }
-            _ => download::snapshot(&format!("immich-app/{model}"), &cache_dir).await?,
+            _ => download::snapshot(&format!("{}/{model}", settings.model_organization), &cache_dir).await?,
         }
     }
     tracing::info!("Loading {} model '{}' to memory", kind.as_str(), clean_name(name));
@@ -153,7 +159,9 @@ pub async fn load(name: &str, kind: Kind, task: Task, settings: &Settings) -> an
             }
             Class::FaceDetector => Model::FaceDetector(face::Detector::load(&model_path, &settings)?),
             Class::FaceRecognizer => Model::FaceRecognizer(face::Recognizer::load(&model_path, &settings)?),
-            Class::TextDetector => Model::TextDetector(ocr::Detector::load(&model_path, &settings)?),
+            Class::TextDetector => {
+                Model::TextDetector(ocr::Detector::load(&model_path, graph.unwrap_or(736) as usize, &settings)?)
+            }
             Class::TextRecognizer => {
                 Model::TextRecognizer(ocr::Recognizer::load(&name, &model_path, &model_dir, &settings)?)
             }
@@ -165,6 +173,17 @@ pub async fn load(name: &str, kind: Kind, task: Task, settings: &Settings) -> an
 }
 
 impl Model {
+    /// `build`: every graph the model may be handed opened and run once.
+    pub fn warm(&self) -> anyhow::Result<()> {
+        match self {
+            Model::FaceDetector(model) => model.warm(),
+            Model::FaceRecognizer(model) => model.warm(),
+            Model::TextDetector(model) => model.warm(),
+            Model::TextRecognizer(model) => model.warm(),
+            _ => Ok(()),
+        }
+    }
+
     /// `predict(payload, *dependency outputs, **options)`.
     pub fn predict(
         &self,

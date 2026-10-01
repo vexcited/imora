@@ -2,8 +2,11 @@
 // same error bodies fastapi sends.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,7 +26,8 @@ use super::{
     session,
 };
 
-type Key = (String, Kind, Task);
+/// a model, and what of its options its graphs are built for: the text detector's resolution.
+type Key = (String, Kind, Task, Option<u32>);
 
 struct Cached {
     model: Arc<Model>,
@@ -34,23 +38,47 @@ struct Cached {
 struct Ml {
     settings: Arc<Settings>,
     cache: Arc<Mutex<HashMap<Key, Cached>>>,
-    // one load at a time, like gallery's lock around `model.load()`.
-    loading: Arc<tokio::sync::Mutex<()>>,
+    /// one load at a time per model, so two requests for a model neither has loaded share it.
+    loading: Arc<Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>>,
+    /// a model that was preloaded stays.
+    preloaded: Arc<Mutex<HashSet<Key>>>,
+    active: Arc<AtomicUsize>,
+    /// counts requests, so a release only runs if none came in the meantime.
+    requests: Arc<AtomicU64>,
+}
+
+/// `allocator.release`: hands freed memory back to the system, rust's heap through mimalloc and
+/// onnx runtime's through glibc.
+fn release() {
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
+        // a mimalloc preloaded for the whole process, as immich's images do, holds onnx runtime's heap.
+        let preloaded = libc::dlsym(libc::RTLD_DEFAULT, c"mi_collect".as_ptr());
+        let own = libmimalloc_sys::mi_collect as *const libc::c_void;
+        if !preloaded.is_null() && !std::ptr::eq(preloaded, own) {
+            let collect: extern "C" fn(bool) = std::mem::transmute(preloaded);
+            collect(true);
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        libc::malloc_trim(0);
+    }
 }
 
 impl Ml {
-    async fn model(&self, name: &str, kind: Kind, task: Task) -> anyhow::Result<Arc<Model>> {
-        let key = (name.to_string(), kind, task);
-        if let Some(found) = self.lookup(&key) {
+    async fn model(&self, key: &Key) -> anyhow::Result<Arc<Model>> {
+        if let Some(found) = self.lookup(key) {
             return Ok(found);
         }
-        let _guard = self.loading.lock().await;
-        if let Some(found) = self.lookup(&key) {
+        let lock =
+            self.loading.lock().map_err(|_| anyhow::anyhow!("lock poisoned"))?.entry(key.clone()).or_default().clone();
+        let _guard = lock.lock().await;
+        if let Some(found) = self.lookup(key) {
             return Ok(found);
         }
-        let model = Arc::new(models::load(name, kind, task, &self.settings).await?);
+        let (name, kind, task, graph) = key;
+        let model = Arc::new(models::load(name, *kind, *task, *graph, &self.settings).await?);
         if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(key, Cached { model: model.clone(), last_used: Instant::now() });
+            cache.insert(key.clone(), Cached { model: model.clone(), last_used: Instant::now() });
         }
         Ok(model)
     }
@@ -62,18 +90,55 @@ impl Ml {
         Some(entry.model.clone())
     }
 
-    /// `model_ttl`: models unused for that long are dropped, freeing their memory.
+    /// `model_ttl`: models unused for that long are dropped, freeing their memory, unless preloaded.
     fn unload_idle(&self) {
         let ttl = Duration::from_secs(self.settings.model_ttl);
+        let preloaded = self.preloaded.lock().map(|p| p.clone()).unwrap_or_default();
+        let mut unloaded = false;
         if let Ok(mut cache) = self.cache.lock() {
-            cache.retain(|(name, kind, _), entry| {
-                let keep = entry.last_used.elapsed() < ttl;
+            cache.retain(|key, entry| {
+                let keep = preloaded.contains(key) || entry.last_used.elapsed() < ttl;
                 if !keep {
-                    tracing::info!("Unloading {} model '{name}' after {}s of inactivity", kind.as_str(), ttl.as_secs());
+                    tracing::info!(
+                        "Unloading {} model '{}' after {}s of inactivity",
+                        key.1.as_str(),
+                        key.0,
+                        ttl.as_secs()
+                    );
+                    unloaded = true;
                 }
                 keep
             });
         }
+        if unloaded {
+            release();
+        }
+    }
+
+    /// `update_state`: counts the request in, and once none are left, releases memory five seconds on.
+    fn begin(&self) -> Active {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        Active(self.clone())
+    }
+}
+
+struct Active(Ml);
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let ml = &self.0;
+        if ml.active.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let (active, requests) = (ml.active.clone(), ml.requests.clone());
+        let seen = requests.load(Ordering::SeqCst);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if active.load(Ordering::SeqCst) == 0 && requests.load(Ordering::SeqCst) == seen {
+                tokio::task::spawn_blocking(release);
+            }
+        });
     }
 }
 
@@ -99,6 +164,7 @@ async fn ping() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "pong").into_response()
 }
 
+#[derive(Clone)]
 struct Entry {
     name: String,
     task: Task,
@@ -107,42 +173,131 @@ struct Entry {
     options: Map<String, Value>,
 }
 
-enum EntriesError {
-    Invalid,
-    Unknown(String),
+impl Entry {
+    fn key(&self) -> Key {
+        // `TextDetector.graph`: one detector per resolution.
+        let graph = (self.class == Class::TextDetector)
+            .then(|| self.options.get("maxResolution").and_then(Value::as_u64).unwrap_or(736) as u32);
+        (self.name.clone(), self.kind, self.task, graph)
+    }
 }
 
-/// `get_entries`: the pipeline request, entries without dependencies first.
-fn entries(text: &str) -> Result<Vec<Entry>, EntriesError> {
-    let request: Value = serde_json::from_str(text).map_err(|_| EntriesError::Invalid)?;
-    let tasks = request.as_object().ok_or(EntriesError::Invalid)?;
-    let (mut without, mut with) = (Vec::new(), Vec::new());
-    for (task, types) in tasks {
-        let types = types.as_object().ok_or(EntriesError::Invalid)?;
-        for (kind, entry) in types {
-            let name = entry.get("modelName").ok_or(EntriesError::Invalid)?;
-            let name = match name {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            let options = match entry.get("options") {
+/// the slots of `PipelineRequest`, in the order its entries come out, the fork's pets last.
+const SLOTS: [(&str, &[&str]); 4] = [
+    ("clip", &["visual", "textual"]),
+    ("facial-recognition", &["detection", "recognition"]),
+    ("ocr", &["detection", "recognition"]),
+    ("pet-detection", &["detection", "recognition"]),
+];
+
+/// `Options`: the fields a slot's options may carry and their types, the rest ignored.
+fn valid_options(class: Class, options: &Map<String, Value>) -> bool {
+    let float = |key: &str| options.get(key).is_none_or(|v| v.is_number());
+    let int = |key: &str| {
+        options.get(key).is_none_or(|v| v.as_i64().is_some() || v.as_f64().is_some_and(|f| f.fract() == 0.0))
+    };
+    match class {
+        Class::OpenClipTextual | Class::MClipTextual => {
+            options.get("language").is_none_or(|v| v.is_string() || v.is_null())
+        }
+        Class::FaceDetector | Class::TextRecognizer => float("minScore"),
+        Class::TextDetector => float("minScore") && int("maxResolution"),
+        _ => true,
+    }
+}
+
+/// `get_entries`: the pipeline request, validated strictly like immich's `PipelineRequest`.
+fn entries(text: &str) -> Result<Vec<Entry>, &'static str> {
+    const INVALID: &str = "Invalid request format.";
+    let request: Value = serde_json::from_str(text).map_err(|_| INVALID)?;
+    let tasks = request.as_object().ok_or(INVALID)?;
+    if tasks.keys().any(|task| !SLOTS.iter().any(|(name, _)| name == task)) {
+        return Err(INVALID);
+    }
+    let mut found = Vec::new();
+    for (task_name, kinds) in SLOTS {
+        let Some(types) = tasks.get(task_name) else { continue };
+        let types = types.as_object().ok_or(INVALID)?;
+        if types.keys().any(|kind| !kinds.contains(&kind.as_str())) {
+            return Err(INVALID);
+        }
+        for kind_name in kinds {
+            let Some(slot) = types.get(*kind_name) else { continue };
+            if slot.is_null() {
+                continue;
+            }
+            let slot = slot.as_object().ok_or(INVALID)?;
+            if slot.keys().any(|key| key != "modelName" && key != "options") {
+                return Err(INVALID);
+            }
+            let name = slot.get("modelName").and_then(Value::as_str).ok_or(INVALID)?.to_string();
+            let options = match slot.get("options") {
                 Some(Value::Object(map)) => map.clone(),
                 None => Map::new(),
-                Some(_) => return Err(EntriesError::Invalid),
+                Some(_) => return Err(INVALID),
             };
-            let (Some(task), Some(kind)) = (Task::parse(task), Kind::parse(kind)) else {
-                return Err(EntriesError::Unknown(format!("Unknown model combination: {task}, {kind}")));
+            let (Some(task), Some(kind)) = (Task::parse(task_name), Kind::parse(kind_name)) else {
+                return Err(INVALID);
             };
-            let class = Class::of(&name, kind, task).map_err(|e| EntriesError::Unknown(e.to_string()))?;
-            let parsed = Entry { name, task, kind, class, options };
-            if class.depends().is_some() { with.push(parsed) } else { without.push(parsed) }
+            // `InferenceEntry.__post_init__`: a name the model does not run is a bad request.
+            let class = Class::of(&name, kind, task).map_err(|_| INVALID)?;
+            if !valid_options(class, &options) {
+                return Err(INVALID);
+            }
+            found.push(Entry { name, task, kind, class, options });
         }
     }
-    without.extend(with);
-    Ok(without)
+    if found.is_empty() {
+        return Err("No model task requested.");
+    }
+    Ok(found)
+}
+
+/// python's repr of a model identity tuple, `(<ModelType.DETECTION: 'detection'>, ...)`.
+fn identity_repr((kind, task): (Kind, Task)) -> String {
+    let kind_name = match kind {
+        Kind::Detection => "DETECTION",
+        Kind::Recognition => "RECOGNITION",
+        Kind::Textual => "TEXTUAL",
+        Kind::Visual => "VISUAL",
+    };
+    let task_name = match task {
+        Task::FacialRecognition => "FACIAL_RECOGNITION",
+        Task::PetDetection => "PET_DETECTION",
+        Task::Clip => "SEARCH",
+        Task::Ocr => "OCR",
+    };
+    format!("(<ModelType.{kind_name}: '{}'>, <ModelTask.{task_name}: '{}'>)", kind.as_str(), task.as_str())
+}
+
+/// the python class name, in the dependency error.
+fn class_name(class: Class) -> &'static str {
+    match class {
+        Class::OpenClipVisual => "OpenClipVisualEncoder",
+        Class::OpenClipTextual => "OpenClipTextualEncoder",
+        Class::MClipTextual => "MClipTextualEncoder",
+        Class::FaceDetector => "FaceDetector",
+        Class::FaceRecognizer => "FaceRecognizer",
+        Class::TextDetector => "TextDetector",
+        Class::TextRecognizer => "TextRecognizer",
+        Class::PetDetector => "PetDetector",
+        Class::PetRecognizer => "PetRecognizer",
+    }
+}
+
+/// `flush_denormals`: subnormal floats read as zero on this thread, as onnx runtime does on its own.
+pub fn flush_denormals() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        let mut csr: u32 = 0;
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut csr, options(nostack));
+        csr |= 0x8040;
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &csr, options(nostack));
+    }
 }
 
 async fn predict(State(ml): State<Ml>, mut multipart: Multipart) -> Response {
+    let _active = ml.begin();
     let (mut entries_text, mut image, mut text) = (None, None, None);
     loop {
         let field = match multipart.next_field().await {
@@ -169,11 +324,10 @@ async fn predict(State(ml): State<Ml>, mut multipart: Multipart) -> Response {
     };
     let entries = match entries(&entries_text) {
         Ok(entries) => entries,
-        Err(EntriesError::Invalid) => {
+        Err(message) => {
             tracing::error!("Invalid request format");
-            return detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid request format.");
+            return detail(StatusCode::UNPROCESSABLE_ENTITY, message);
         }
-        Err(EntriesError::Unknown(message)) => return internal_error(message),
     };
 
     let payload = if let Some(bytes) = image {
@@ -192,53 +346,81 @@ async fn predict(State(ml): State<Ml>, mut multipart: Multipart) -> Response {
     };
     let payload = Arc::new(payload);
 
-    // `run_inference`: outputs keyed by identity, the response by task.
-    let mut outputs: HashMap<(Kind, Task), Produced> = HashMap::new();
-    let mut response: Vec<(Task, Produced)> = Vec::new();
-    for entry in entries {
-        let dependency = match entry.class.depends() {
-            Some(identity) => match outputs.get(&identity) {
-                Some(found) => Some(found.clone()),
-                None => {
-                    return detail(
-                        StatusCode::BAD_REQUEST,
-                        &format!(
-                            "Task {} of type {} depends on output of ({}, {})",
-                            entry.task.as_str(),
-                            entry.kind.as_str(),
-                            identity.0.as_str(),
-                            identity.1.as_str()
-                        ),
-                    );
-                }
-            },
-            None => None,
-        };
-        let model = match ml.model(&entry.name, entry.kind, entry.task).await {
-            Ok(model) => model,
-            Err(error) => {
-                tracing::warn!("Failed to load {} model '{}': {error:#}", entry.kind.as_str(), entry.name);
-                return detail(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!("Failed to load model '{}'", super::clean_name(&entry.name)),
-                );
-            }
-        };
-        let (payload, options) = (payload.clone(), entry.options.clone());
-        let produced =
-            match tokio::task::spawn_blocking(move || model.predict(&payload, dependency.as_ref(), &options)).await {
-                Ok(Ok(produced)) => produced,
-                Ok(Err(error)) => return internal_error(format!("{error:#}")),
-                Err(error) => return internal_error(error),
-            };
-        outputs.insert((entry.kind, entry.task), produced.clone());
-        match response.iter_mut().find(|(task, _)| *task == entry.task) {
-            Some(slot) => slot.1 = produced,
-            None => response.push((entry.task, produced)),
+    // `run_inference`: every entry at once, each waiting only for the output it reads. the response
+    // holds, per task, the output no other model of the request reads.
+    let identities: Vec<(Kind, Task)> = entries.iter().map(|e| (e.kind, e.task)).collect();
+    let read: HashSet<(Kind, Task)> = entries.iter().filter_map(|e| e.class.depends()).collect();
+    for entry in &entries {
+        if let Some(dependency) = entry.class.depends()
+            && !identities.contains(&dependency)
+        {
+            return detail(
+                StatusCode::BAD_REQUEST,
+                &format!("{} depends on output of {}", class_name(entry.class), identity_repr(dependency)),
+            );
         }
     }
-    let mut fields: Vec<(&str, Raw)> =
-        response.iter().map(|(task, produced)| (task.as_str(), produced.json())).collect();
+    let mut outputs: HashMap<(Kind, Task), Produced> = HashMap::new();
+    // the entries without a dependency first, all at once, then the ones that read them.
+    for phase in [false, true] {
+        let mut running = tokio::task::JoinSet::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.class.depends().is_some() != phase {
+                continue;
+            }
+            let dependency = entry.class.depends().and_then(|identity| outputs.get(&identity).cloned());
+            let (ml, entry, payload) = (ml.clone(), entry.clone(), payload.clone());
+            running.spawn(async move {
+                let model = match ml.model(&entry.key()).await {
+                    Ok(model) => model,
+                    Err(error) => {
+                        tracing::warn!("Failed to load {} model '{}': {error:#}", entry.kind.as_str(), entry.name);
+                        return (
+                            index,
+                            Err(detail(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                &format!("Failed to load model '{}'", super::clean_name(&entry.name)),
+                            )),
+                        );
+                    }
+                };
+                let options = entry.options.clone();
+                let produced = tokio::task::spawn_blocking(move || {
+                    flush_denormals();
+                    model.predict(&payload, dependency.as_ref(), &options)
+                })
+                .await;
+                (
+                    index,
+                    match produced {
+                        Ok(Ok(produced)) => Ok(produced),
+                        Ok(Err(error)) => Err(internal_error(format!("{error:#}"))),
+                        Err(error) => Err(internal_error(error)),
+                    },
+                )
+            });
+        }
+        let mut finished = Vec::new();
+        while let Some(result) = running.join_next().await {
+            match result {
+                Ok((index, Ok(produced))) => finished.push((index, produced)),
+                Ok((_, Err(response))) => return response,
+                Err(error) => return internal_error(error),
+            }
+        }
+        for (index, produced) in finished {
+            outputs.insert(identities[index], produced);
+        }
+    }
+    let mut fields: Vec<(&str, Raw)> = Vec::new();
+    for (entry, identity) in entries.iter().zip(&identities) {
+        if read.contains(identity) {
+            continue;
+        }
+        if let Some(produced) = outputs.get(identity) {
+            fields.push((entry.task.as_str(), produced.json()));
+        }
+    }
     if let Payload::Image(image) = payload.as_ref() {
         fields.push(("imageHeight", Raw(image.height.to_string())));
         fields.push(("imageWidth", Raw(image.width.to_string())));
@@ -246,12 +428,51 @@ async fn predict(State(ml): State<Ml>, mut multipart: Multipart) -> Response {
     json(StatusCode::OK, Raw::object(&fields))
 }
 
+/// the preloaded models, each loaded and run once per shape before requests come.
+async fn preload(ml: &Ml) {
+    for (name, kind, task) in &ml.settings.preload {
+        let Ok(class) = Class::of(name, *kind, *task) else {
+            tracing::warn!("Failed to preload {} model '{name}': unknown model", kind.as_str());
+            continue;
+        };
+        let graph = (class == Class::TextDetector).then_some(ml.settings.preload_ocr_max_resolution);
+        let key = (name.clone(), *kind, *task, graph);
+        tracing::info!("Preloading: {} model '{name}'", kind.as_str());
+        let result = match ml.model(&key).await {
+            Ok(model) => {
+                tokio::task::spawn_blocking(move || model.warm()).await.map_err(anyhow::Error::from).and_then(|r| r)
+            }
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => {
+                if let Ok(mut preloaded) = ml.preloaded.lock() {
+                    preloaded.insert(key);
+                }
+            }
+            Err(error) => tracing::warn!("Failed to preload {} model '{name}': {error:#}", kind.as_str()),
+        }
+    }
+    release();
+}
+
 /// `imora-ml`: gallery's machine learning server.
 pub async fn serve() -> anyhow::Result<()> {
     let settings = Arc::new(Settings::from_env());
     session::init(&settings)?;
-    tracing::info!("Execution providers: {:?}", session::providers());
-    let ml = Ml { settings: settings.clone(), cache: Arc::default(), loading: Arc::default() };
+    tracing::info!("Execution providers: {:?}", session::providers(&settings));
+    if !settings.legacy_models() {
+        // the v2 exports need immich-model's graph rewrites and fp16 derivation before most providers run them.
+        tracing::warn!("Model revision '{}' is not supported, using the 'main' exports", settings.model_revision);
+    }
+    let ml = Ml {
+        settings: settings.clone(),
+        cache: Arc::default(),
+        loading: Arc::default(),
+        preloaded: Arc::default(),
+        active: Arc::default(),
+        requests: Arc::default(),
+    };
     tracing::info!(
         "Created in-memory cache with unloading {}.",
         if settings.model_ttl > 0 { format!("after {}s of inactivity", settings.model_ttl) } else { "disabled".into() }
@@ -266,11 +487,7 @@ pub async fn serve() -> anyhow::Result<()> {
             }
         });
     }
-    for (name, kind, task) in &settings.preload {
-        if let Err(error) = ml.model(name, *kind, *task).await {
-            tracing::warn!("Failed to preload {} model '{name}': {error:#}", kind.as_str());
-        }
-    }
+    preload(&ml).await;
     let app = Router::new()
         .route("/", get(root))
         .route("/ping", get(ping))

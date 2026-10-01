@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use super::{Payload, Produced};
 use crate::{
     Settings,
-    cv::{self, Interpolation, Mat},
+    cv::{self, Interpolation, Mat, View},
     json::{self, Raw},
     np,
     session::{Input, Session},
@@ -76,8 +76,8 @@ fn normalize(image: &Mat) -> Vec<f32> {
     out
 }
 
-fn mat(image: &crate::pil::Rgb) -> Mat {
-    Mat { width: image.width, height: image.height, channels: 3, data: image.data.clone() }
+fn mat(image: &crate::pil::Rgb) -> View<'_> {
+    View { width: image.width, height: image.height, channels: 3, data: &image.data }
 }
 
 pub struct Detector {
@@ -87,10 +87,10 @@ pub struct Detector {
 
 impl Detector {
     pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
-        let session = Session::open(path, settings)?;
+        let session = Session::open_free(path, settings)?;
         // nano is 384, small is 512.
         let input_size =
-            session.input_shapes.first().filter(|s| s.len() == 4 && s[2] > 0).map_or(384, |s| s[2] as usize);
+            session.first()?.input_shapes.first().filter(|s| s.len() == 4 && s[2] > 0).map_or(384, |s| s[2] as usize);
         Ok(Self { session, input_size })
     }
 
@@ -101,8 +101,9 @@ impl Detector {
         let min_score = options.get("minScore").and_then(Value::as_f64).unwrap_or(0.3) as f32;
         let size = self.input_size;
         let resized = cv::resize(&mat(image), size, size, Interpolation::Linear);
-        let name = self.session.input_names[0].clone();
-        let outputs = self.session.run(vec![(name, Input::F32(vec![1, 3, size, size], normalize(&resized)))])?;
+        let graph = self.session.first()?;
+        let name = graph.input_names[0].clone();
+        let outputs = graph.run(vec![(name, Input::F32(vec![1, 3, size, size], normalize(&resized)))])?;
         if outputs.len() < 2 {
             return Err(anyhow!("the detector has {} outputs, not 2", outputs.len()));
         }
@@ -156,7 +157,7 @@ pub struct Recognizer {
 
 impl Recognizer {
     pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
-        let session = Session::open(path, settings)?;
+        let session = Session::open_free(path, settings)?;
         let batch_size = settings.max_batch_pet_recognition.or(if session.has_openvino() { Some(1) } else { None });
         Ok(Self { session, batch_size })
     }
@@ -201,19 +202,19 @@ impl Recognizer {
             // area shrinks like the training's antialiased resize, linear grows.
             let interpolation =
                 if cw * ch > INPUT_SIZE * INPUT_SIZE { Interpolation::Area } else { Interpolation::Linear };
-            crops.push(normalize(&cv::resize(&crop, INPUT_SIZE, INPUT_SIZE, interpolation)));
+            crops.push(normalize(&cv::resize(&crop.view(), INPUT_SIZE, INPUT_SIZE, interpolation)));
             embeddable.push(i);
         }
         let mut embeddings: Vec<Vec<f32>> = Vec::new();
         if !crops.is_empty() {
             let count = crops.len();
             let chunk = self.batch_size.unwrap_or(count).max(1);
-            let name = self.session.input_names[0].clone();
+            let graph = self.session.first()?;
+            let name = graph.input_names[0].clone();
             for start in (0..count).step_by(chunk) {
                 let n = chunk.min(count - start);
                 let data: Vec<f32> = crops[start..start + n].concat();
-                let out =
-                    self.session.run(vec![(name.clone(), Input::F32(vec![n, 3, INPUT_SIZE, INPUT_SIZE], data))])?;
+                let out = graph.run(vec![(name.clone(), Input::F32(vec![n, 3, INPUT_SIZE, INPUT_SIZE], data))])?;
                 let first = out.into_iter().next().ok_or_else(|| anyhow!("no output"))?;
                 let width = first.data.len() / n;
                 embeddings.extend(first.data.chunks(width).map(<[f32]>::to_vec));
