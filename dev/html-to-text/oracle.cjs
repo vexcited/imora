@@ -1,7 +1,7 @@
 // prints toPlainText of every html in /tmp/h2t-cases.json, the exact function gallery's render calls.
 const fs = require("node:fs");
 const { createRequire } = require("node:module");
-const r = createRequire("/opt/immich/app/package.json");
+const r = createRequire("/usr/src/app/server/package.json");
 const { toPlainText } = r("@react-email/render");
 const cases = JSON.parse(fs.readFileSync("/tmp/h2t-cases.json", "utf8"));
 const out = [];

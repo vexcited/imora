@@ -1,8 +1,8 @@
 // replays auth flows against an isolated gallery and imora sharing one database,
-// see dev/parity-env.sh, and diffs every response and the rows they leave behind.
+// see dev/docker-parity.sh, and diffs every response and the rows they leave behind.
 // each flow runs twice, first with gallery as `self` and imora as `other`, then
 // swapped, so tokens minted by one server are always used on the other too.
-// usage (on the container): bun flows.ts [name filter]
+// usage: dev/docker-parity.sh run [name filter]
 
 import { RedisClient, SQL } from "bun";
 import { chownSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -10,8 +10,9 @@ import { chownSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { checkResponse } from "./contract";
 import { seedAssets } from "./fixtures";
 
-// the defaults are the container's, see dev/parity-env.sh. `dev/local-parity.sh` points them at two
-// local imora builds instead, to check a rewrite against the build before it.
+// the defaults are where gallery's container install kept them, dev/docker-parity.sh sets them.
+// `dev/local-parity.sh` points them at two local imora builds instead, to check a rewrite against the
+// build before it.
 const servers = { gallery: process.env.PARITY_GALLERY ?? "http://127.0.0.1:2285", imora: process.env.PARITY_IMORA ?? "http://127.0.0.1:2286" };
 const oidc = "http://127.0.0.1:9999";
 const web = "https://parity.imora.local";

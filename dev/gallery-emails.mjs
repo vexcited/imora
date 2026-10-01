@@ -1,6 +1,6 @@
 // renders gallery's email templates with marker values, the goldens imora fills in.
-// usage (on the gallery container): node gallery-emails.mjs > emails.json
-const { EmailRepository } = await import("/opt/immich/app/dist/repositories/email.repository.js");
+// usage: dev/gallery-node.sh gallery-emails.mjs > emails.json
+const { EmailRepository } = await import("/usr/src/app/server/dist/repositories/email.repository.js");
 const stub = new Proxy(function () {}, { get: () => stub, apply: () => stub });
 const repository = new EmailRepository(stub);
 

@@ -1,6 +1,6 @@
 // deterministic timeline fixtures: assets spread over years with exif rows,
 // thumbnails on disk, stacks, live photos, albums, tags, faces and partners.
-// used by `bun dev/seed.ts` locally and by the parity flows on the container.
+// used by `bun dev/seed.ts` locally and by the parity flows.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

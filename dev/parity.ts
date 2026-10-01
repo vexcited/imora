@@ -1,5 +1,5 @@
 // compares imora with a gallery sharing its database, by default the isolated pair of
-// dev/parity-env.sh (`dev/parity-env.sh parity`). every request here is read only or
+// dev/docker-parity.sh (`dev/docker-parity.sh parity`). every request here is read only or
 // rejected before any write.
 // usage: bun dev/parity.ts [gallery url] [imora url]
 // set PARITY_API_KEY to an api key (any permissions) to include authenticated cases.

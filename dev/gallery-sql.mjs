@@ -1,6 +1,6 @@
 // prints the sql gallery's kysely repositories build, without a database.
-// usage (on the gallery container): node gallery-sql.mjs <repository file> <class> <method> '<json args>' [db position]
-import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from "/opt/immich/app/node_modules/kysely/dist/index.js";
+// usage: dev/gallery-sql.sh <repository file> <class> <method> '<json args>' [db position]
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from "/usr/src/app/server/node_modules/kysely/dist/index.js";
 
 const [file, name, method, args = "[]", position = "0"] = process.argv.slice(2);
 const queries = [];
@@ -14,7 +14,7 @@ const db = new Kysely({
   log: (event) => queries.push(event.query),
 });
 
-const module = await import(`/opt/immich/app/dist/repositories/${file}.repository.js`);
+const module = await import(`/usr/src/app/server/dist/repositories/${file}.repository.js`);
 // the other constructor arguments, like a logger, get an object that ignores every call.
 const stub = new Proxy(function () {}, { get: () => stub, apply: () => stub });
 const parameters = [stub, stub, stub, stub, stub];

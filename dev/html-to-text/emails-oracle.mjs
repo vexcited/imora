@@ -2,9 +2,9 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
-const require = createRequire("/opt/immich/app/package.json");
+const require = createRequire("/usr/src/app/server/package.json");
 const { toPlainText } = require("@react-email/render");
-const { EmailRepository } = await import("/opt/immich/app/dist/repositories/email.repository.js");
+const { EmailRepository } = await import("/usr/src/app/server/dist/repositories/email.repository.js");
 const stub = new Proxy(function () {}, { get: () => stub, apply: () => stub });
 const repository = new EmailRepository(stub);
 const { customs, datas } = JSON.parse(readFileSync("/tmp/h2t-email-cases.json", "utf8"));

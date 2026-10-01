@@ -1,6 +1,6 @@
-// dumps a compiled gallery zod dto as json for imora's schema interpreter. run on the gallery container:
-// node gallery-schema.mjs            the admin config schema and defaults (`crates/imora-core/src/system_config/gallery.json`)
-// node gallery-schema.mjs <file> <class>   any other dto, like `user-preferences UserPreferencesUpdateDto`
+// dumps a compiled gallery zod dto as json for imora's schema interpreter. run in gallery's image through dev/gallery-node.sh:
+// gallery-schema.mjs            the admin config schema and defaults (`crates/imora-core/src/system_config/gallery.json`)
+// gallery-schema.mjs <file> <class>   any other dto, like `user-preferences UserPreferencesUpdateDto`
 const [file, name] = process.argv.slice(2);
 
 function check(c) {
@@ -79,9 +79,9 @@ function walk(schema) {
 }
 
 if (file) {
-  const module = await import(`/opt/immich/app/dist/dtos/${file}.dto.js`);
+  const module = await import(`/usr/src/app/server/dist/dtos/${file}.dto.js`);
   console.log(JSON.stringify(walk(module[name].schema)));
 } else {
-  const { AdminConfigDto, defaults } = await import("/opt/immich/app/dist/dtos/config.dto.js");
+  const { AdminConfigDto, defaults } = await import("/usr/src/app/server/dist/dtos/config.dto.js");
   console.log(JSON.stringify({ schema: walk(AdminConfigDto.schema), defaults }));
 }

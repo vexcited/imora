@@ -1,10 +1,10 @@
 // prints what gallery's MetadataRepository.readTags returns for each file, one json line per
 // file, through exiftool-vendored's toJSON. the reference for imora's exif reader.
-// usage (on the gallery container): node gallery-exif.mjs <file>...
+// usage, the files under dev/ to be seen: dev/gallery-node.sh gallery-exif.mjs <file>...
 
 import { createRequire } from "node:module";
 
-const require = createRequire("/opt/immich/app/package.json");
+const require = createRequire("/usr/src/app/server/package.json");
 const { ExifTool, DefaultReadTaskOptions } = require("exiftool-vendored");
 const geotz = require("geo-tz");
 
@@ -27,7 +27,7 @@ const exiftool = new ExifTool({
   taskTimeoutMillis: 2 * 60 * 1000,
 });
 
-const { mimeTypes } = await import("/opt/immich/app/dist/utils/mime-types.js");
+const { mimeTypes } = await import("/usr/src/app/server/dist/utils/mime-types.js");
 
 for (const file of process.argv.slice(2)) {
   const tags = await exiftool.read(file, mimeTypes.isVideo(file) ? { readArgs: ["-ee"] } : undefined).catch((error) => ({ error: String(error) }));

@@ -1,5 +1,5 @@
-// latency, throughput and memory of gallery's server and imora's on the same database, run on the
-// container next to both: `dev/parity-env.sh bench`. read only routes; each endpoint is measured on
+// latency, throughput and memory of gallery's server and imora's on the same database, run next to
+// both: `dev/docker-parity.sh bench`. read only routes; each endpoint is measured on
 // both servers in alternating rounds, at one request at a time and at `CONCURRENCY` in flight.
 // prints one json line per endpoint, server and concurrency, like the other benchmarks.
 
@@ -83,8 +83,8 @@ const percentile = (xs: number[], p: number) => {
   return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))];
 };
 
-// resident memory of each server's main process: from systemd on the container, or from
-// `BENCH_PID_GALLERY` and `BENCH_PID_IMORA` elsewhere, read with `ps`.
+// resident memory of each server's main process: `BENCH_PID_GALLERY` and `BENCH_PID_IMORA` read with
+// `ps`, else the systemd units of a pair set up as services.
 const rss = async (unit: string, server: string) => {
   const given = process.env[`BENCH_PID_${server.toUpperCase()}`];
   if (given) return Number((await Bun.$`ps -o rss= -p ${given}`.quiet().nothrow().text()).trim() || 0) * 1024;
