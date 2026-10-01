@@ -280,11 +280,11 @@ pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, spac
 
 // updating.
 
-/// the i18n-iso-countries english names by alpha 2 and alpha 3 code.
+/// geonames' country names by alpha 2 and alpha 3 code, from its `countryInfo.txt` like immich 3.3.
 fn country_name(code: &str) -> Option<&'static str> {
     static COUNTRIES: std::sync::LazyLock<HashMap<String, &'static str>> = std::sync::LazyLock::new(|| {
         let mut map = HashMap::new();
-        for line in include_str!("countries.tsv").lines() {
+        for line in include_str!("country_info.tsv").lines() {
             let mut parts = line.split('\t');
             if let (Some(alpha2), Some(alpha3), Some(name)) = (parts.next(), parts.next(), parts.next()) {
                 map.insert(alpha2.to_ascii_uppercase(), name);
@@ -294,6 +294,67 @@ fn country_name(code: &str) -> Option<&'static str> {
         map
     });
     COUNTRIES.get(&code.to_ascii_uppercase()).copied()
+}
+
+/// the i18n-iso-countries names gallery stored and the geonames names that replace them, immich's
+/// `RenameGeoNamesCountries` migration.
+pub const GEONAMES_RENAMES: [(&str, &str); 32] = [
+    ("Åland Islands", "Aland Islands"),
+    ("Bonaire, Sint Eustatius and Saba", "Bonaire, Saint Eustatius and Saba"),
+    ("Brunei Darussalam", "Brunei"),
+    ("Cape Verde", "Cabo Verde"),
+    ("Cocos (Keeling) Islands", "Cocos Islands"),
+    ("Cote d'Ivoire", "Ivory Coast"),
+    ("Cote D'Ivoire", "Ivory Coast"),
+    ("Curaçao", "Curacao"),
+    ("Czech Republic", "Czechia"),
+    ("Falkland Islands (Malvinas)", "Falkland Islands"),
+    ("Holy See (Vatican City State)", "Vatican"),
+    ("Islamic Republic of Iran", "Iran"),
+    ("Lao People's Democratic Republic", "Laos"),
+    ("Micronesia, Federated States of", "Micronesia"),
+    ("Moldova, Republic of", "Moldova"),
+    ("Netherlands", "The Netherlands"),
+    ("People's Republic of China", "China"),
+    ("Republic of The Gambia", "Gambia"),
+    ("Russian Federation", "Russia"),
+    ("Saint Barthélemy", "Saint Barthelemy"),
+    ("Saint Martin (French part)", "Saint Martin"),
+    ("Sint Maarten (Dutch part)", "Sint Maarten"),
+    ("State of Palestine", "Palestinian Territory"),
+    ("Syrian Arab Republic", "Syria"),
+    ("Taiwan, Province of China", "Taiwan"),
+    ("The Republic of North Macedonia", "North Macedonia"),
+    ("Timor-Leste", "Timor Leste"),
+    ("Türkiye", "Turkey"),
+    ("United Republic of Tanzania", "Tanzania"),
+    ("United States of America", "United States"),
+    ("Virgin Islands, British", "British Virgin Islands"),
+    ("Virgin Islands, U.S.", "U.S. Virgin Islands"),
+];
+
+/// rewrites the stored country names to geonames' ones, or back with `revert`. gallery only ever
+/// wrote `Cote d'Ivoire`, so that is the name a revert gives back. returns the rows changed.
+pub async fn rename_countries(db: &mut imora_core::db::Db, revert: bool) -> ApiResult<usize> {
+    let pairs = GEONAMES_RENAMES.iter().filter(|(old, _)| !revert || *old != "Cote D'Ivoire");
+    let mut sql = Sql::default();
+    let values: Vec<String> = pairs
+        .map(|(old, new)| {
+            let (from, to) = if revert { (new, old) } else { (old, new) };
+            format!("({}, {})", sql.param(from), sql.param(to))
+        })
+        .collect();
+    sql.push(&format!(
+        r#"with "renames" ("old", "new") as (values {}),
+        "exif" as (update "asset_exif" set "country" = "renames"."new" from "renames"
+            where "country" = "renames"."old" returning 1),
+        "steps" as (update "workflow_step"
+            set "config" = jsonb_set("config", '{{region,country}}', to_jsonb("renames"."new"))
+            from "renames" where "config"->'region'->>'country' = "renames"."old" returning 1)
+        select 1 from "exif" union all select 1 from "steps""#,
+        values.join(", ")
+    ));
+    sql.execute(db).await
 }
 
 /// `reverseGeocode`: the nearest populated place within 25 km, else the country around the point.
@@ -848,8 +909,10 @@ mod tests {
 
     #[test]
     fn finds_country_names() {
-        assert_eq!(country_name("us"), Some("United States of America"));
+        assert_eq!(country_name("us"), Some("United States"));
         assert_eq!(country_name("GBR"), Some("United Kingdom"));
+        assert_eq!(country_name("NL"), Some("The Netherlands"));
+        assert_eq!(country_name("XK"), Some("Kosovo"));
         assert_eq!(country_name("XX"), None);
     }
 }

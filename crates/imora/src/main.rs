@@ -33,6 +33,17 @@ async fn main() -> anyhow::Result<()> {
         return maintenance_command(command == "enable-maintenance-mode").await;
     }
 
+    if args.first().map(String::as_str) == Some("rename-geonames-countries") {
+        let config = Config::from_env()?;
+        let db = db::connect(&config.database_url).await?;
+        let revert = args.get(1).map(String::as_str) == Some("--revert");
+        let rows = imora_assets::rename_countries(&mut db.clone(), revert)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        println!("Renamed the country of {rows} rows");
+        return Ok(());
+    }
+
     let config = Config::from_env()?;
     let db = db::connect(&config.database_url).await?;
 
