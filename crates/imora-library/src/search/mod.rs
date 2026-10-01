@@ -446,6 +446,9 @@ pub async fn large_assets(db: &mut imora_core::db::Db, auth: &AuthContext, s: Se
     if !options.with_exif {
         built.selects.push(r#"to_json("asset_exif") as "exifInfo""#.into());
     }
+    if s.visibility.as_deref() != Some("hidden") {
+        built.conditions.push(r#""asset"."visibility" != 'hidden'"#.into());
+    }
     let minimum = sql.param(s.min_file_size.unwrap_or(0));
     built.conditions.push(format!(r#""asset_exif"."fileSizeInByte" > {minimum}::bigint"#));
     let mut selects = built.selects.clone();
