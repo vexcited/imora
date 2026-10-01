@@ -104,15 +104,15 @@ pub async fn estimate(db: &mut imora_core::db::Db, dto: EstimateQuery) -> ApiRes
 /// `start`: gallery checks the configured backend, then the s3 connection. imora has no s3 backend.
 pub fn start(dto: Start) -> ApiResult<Value> {
     let backend =
-        std::env::var("IMMICH_STORAGE_BACKEND").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "disk".into());
+        std::env::var("IMORA_STORAGE_BACKEND").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "disk".into());
     if dto.direction == "toS3" && backend != "s3" {
         return Err(ApiError::bad_request(
-            "Storage backend must be set to \"s3\" (IMMICH_STORAGE_BACKEND=s3) to migrate to S3",
+            "Storage backend must be set to \"s3\" (IMORA_STORAGE_BACKEND=s3) to migrate to S3",
         ));
     }
     if dto.direction == "toDisk" && backend != "disk" {
         return Err(ApiError::bad_request(
-            "Storage backend must be set to \"disk\" (IMMICH_STORAGE_BACKEND=disk) to migrate to disk",
+            "Storage backend must be set to \"disk\" (IMORA_STORAGE_BACKEND=disk) to migrate to disk",
         ));
     }
     Err(ApiError::bad_request("S3 storage backend is not configured"))

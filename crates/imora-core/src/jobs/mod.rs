@@ -1,7 +1,7 @@
 //! gallery's job system: bullmq queues in redis, the same job names and options, and the worker
 //! loop the handlers run under.
 //! like gallery's api, imora always queues. its `microservices` worker, on unless
-//! `IMMICH_WORKERS_EXCLUDE` names it, works the queues. they are gallery's own, under its
+//! `IMORA_WORKERS_EXCLUDE` names it, works the queues. they are gallery's own, under its
 //! `immich_bull` prefix, so imora and gallery workers can share them.
 
 pub mod db;

@@ -21,8 +21,8 @@ server_env() { # role port redis-db
 DB_URL=postgresql://postgres@localhost:$port/imora_parity?sslmode=disable
 IMORA_PORT=$2
 IMORA_HOST=127.0.0.1
-IMMICH_MEDIA_LOCATION=$dir/upload
-IMMICH_MACHINE_LEARNING_URL=http://127.0.0.1:9999
+IMORA_MEDIA_LOCATION=$dir/upload
+IMORA_MACHINE_LEARNING_URL=http://127.0.0.1:9999
 REDIS_HOSTNAME=localhost
 REDIS_PORT=6390
 REDIS_DBINDEX=$3

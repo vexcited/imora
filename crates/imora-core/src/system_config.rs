@@ -56,8 +56,8 @@ pub fn public_view(config: &Value) -> ApiResult<Value> {
 pub fn defaults() -> Value {
     let mut defaults = GALLERY["defaults"].clone();
     defaults["machineLearning"]["enabled"] =
-        std::env::var("IMMICH_MACHINE_LEARNING_ENABLED").map_or(true, |v| v != "false").into();
-    defaults["machineLearning"]["urls"] = json!([std::env::var("IMMICH_MACHINE_LEARNING_URL")
+        std::env::var("IMORA_MACHINE_LEARNING_ENABLED").map_or(true, |v| v != "false").into();
+    defaults["machineLearning"]["urls"] = json!([std::env::var("IMORA_MACHINE_LEARNING_URL")
         .ok()
         .filter(|url| !url.is_empty())
         .unwrap_or_else(|| "http://immich-machine-learning:3003".into())]);

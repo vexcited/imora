@@ -23,6 +23,8 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
+    imora_core::config::warn_immich_variables();
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("exif") {
         imora_media::exif::print(&args[1..]).await;

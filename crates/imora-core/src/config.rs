@@ -16,7 +16,7 @@ pub struct Config {
     pub helmet: Option<serde_json::Value>,
     /// gallery's redis: its bullmq queues and its socket.io cluster.
     pub redis: redis::ConnectionInfo,
-    /// `IMMICH_WORKERS_INCLUDE` and `IMMICH_WORKERS_EXCLUDE`.
+    /// `IMORA_WORKERS_INCLUDE` and `IMORA_WORKERS_EXCLUDE`.
     pub workers: Workers,
 }
 
@@ -59,23 +59,32 @@ impl Workers {
     }
 }
 
+/// warns about the `IMMICH_` variables an immich or gallery install set, imora reads them as `IMORA_`.
+pub fn warn_immich_variables() {
+    for (key, _) in std::env::vars() {
+        if let Some(rest) = key.strip_prefix("IMMICH_") {
+            tracing::warn!("{key} is not read by imora, rename it to IMORA_{rest}");
+        }
+    }
+}
+
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let host = var("IMORA_HOST").unwrap_or_else(|| "0.0.0.0".into());
-        let port: u16 = var("IMORA_PORT").map(|p| p.parse()).transpose()?.unwrap_or(2284);
+        let port: u16 = var("IMORA_PORT").map(|p| p.parse()).transpose()?.unwrap_or(2283);
 
         Ok(Self {
             listen: format!("{host}:{port}").parse()?,
             database_url: database_url()?,
-            media_location: std::path::absolute(var("IMMICH_MEDIA_LOCATION").unwrap_or_else(|| "/data".into()))?,
+            media_location: std::path::absolute(var("IMORA_MEDIA_LOCATION").unwrap_or_else(|| "/data".into()))?,
             web_root: var("IMORA_WEB_ROOT").map(PathBuf::from),
             geodata: var("IMORA_GEODATA").map_or_else(|| PathBuf::from("/build/geodata"), PathBuf::from),
-            allow_setup: var("IMMICH_ALLOW_SETUP").is_none_or(|v| v != "false"),
+            allow_setup: var("IMORA_ALLOW_SETUP").is_none_or(|v| v != "false"),
             helmet: helmet()?,
             redis: redis_info()?,
             workers: Workers::from_env(
-                var("IMMICH_WORKERS_INCLUDE").as_deref(),
-                var("IMMICH_WORKERS_EXCLUDE").as_deref(),
+                var("IMORA_WORKERS_INCLUDE").as_deref(),
+                var("IMORA_WORKERS_EXCLUDE").as_deref(),
             )?,
         })
     }
@@ -143,9 +152,9 @@ fn database_url() -> anyhow::Result<String> {
     Ok(url.into())
 }
 
-/// `IMMICH_HELMET_FILE` is `true` for gallery's bundled options or a path to a json file.
+/// `IMORA_HELMET_FILE` is `true` for gallery's bundled options or a path to a json file.
 fn helmet() -> anyhow::Result<Option<serde_json::Value>> {
-    match var("IMMICH_HELMET_FILE").as_deref() {
+    match var("IMORA_HELMET_FILE").as_deref() {
         None | Some("false") => Ok(None),
         Some("true") => Ok(Some(serde_json::from_str(include_str!("../../../deploy/helmet.json"))?)),
         Some(path) => Ok(Some(serde_json::from_str(&std::fs::read_to_string(path)?)?)),
@@ -172,7 +181,7 @@ const fn parse_u32(digits: &str) -> u32 {
     value
 }
 
-/// gallery's `IMMICH_PROCESS_INVALID_IMAGES`, whether image decoding goes on past errors.
+/// gallery's `IMORA_PROCESS_INVALID_IMAGES`, whether image decoding goes on past errors.
 pub fn process_invalid_images() -> bool {
-    std::env::var("IMMICH_PROCESS_INVALID_IMAGES").as_deref() == Ok("true")
+    std::env::var("IMORA_PROCESS_INVALID_IMAGES").as_deref() == Ok("true")
 }

@@ -22,9 +22,9 @@ fn current_version() -> String {
     format!("{major}.{minor}.{patch}")
 }
 
-/// `isProduction`, `IMMICH_ENV` defaults to production.
+/// `isProduction`, `IMORA_ENV` defaults to production.
 fn production() -> bool {
-    std::env::var("IMMICH_ENV").map_or(true, |env| env.is_empty() || env == "production")
+    std::env::var("IMORA_ENV").map_or(true, |env| env.is_empty() || env == "production")
 }
 
 /// `getLatestRelease`: the newest release, prereleases included on the release candidate channel.

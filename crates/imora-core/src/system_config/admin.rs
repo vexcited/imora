@@ -174,10 +174,10 @@ async fn check(new: &Value, old: &Value) -> Result<(), String> {
         return Err("Invalid storage template".into());
     }
 
-    if std::env::var("IMMICH_LOG_LEVEL").is_ok_and(|level| !level.is_empty())
+    if std::env::var("IMORA_LOG_LEVEL").is_ok_and(|level| !level.is_empty())
         && !lodash::is_equal(&new["logging"], &old["logging"])
     {
-        return Err("Logging cannot be changed while the environment variable IMMICH_LOG_LEVEL is set.".into());
+        return Err("Logging cannot be changed while the environment variable IMORA_LOG_LEVEL is set.".into());
     }
     Ok(())
 }
@@ -189,8 +189,8 @@ fn number(value: &Value) -> String {
 /// `updateAdminConfig`'s write: validate, store what differs from the defaults, and answer the config
 /// before and after, the latter read back from the row whose jsonb keys come out in postgres' order.
 pub async fn save(db: &mut crate::db::Db, config: AdminConfig) -> ApiResult<(Value, Value)> {
-    if std::env::var("IMMICH_CONFIG_FILE").is_ok_and(|file| !file.is_empty()) {
-        return Err(ApiError::bad_request("Cannot update configuration while IMMICH_CONFIG_FILE is in use"));
+    if std::env::var("IMORA_CONFIG_FILE").is_ok_and(|file| !file.is_empty()) {
+        return Err(ApiError::bad_request("Cannot update configuration while IMORA_CONFIG_FILE is in use"));
     }
     let old = load_value(db).await?;
     if let Err(message) = check(&config.0, &old).await {

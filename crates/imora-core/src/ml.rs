@@ -39,9 +39,9 @@ pub struct MachineLearning {
     health: tokio::sync::Mutex<Option<(bool, Instant)>>,
 }
 
-/// `IMMICH_MACHINE_LEARNING_CLOSE_CONNECTIONS` asks for `Connection: close` on every request.
+/// `IMORA_MACHINE_LEARNING_CLOSE_CONNECTIONS` asks for `Connection: close` on every request.
 fn close_connections() -> bool {
-    std::env::var("IMMICH_MACHINE_LEARNING_CLOSE_CONNECTIONS").is_ok_and(|v| v == "true")
+    std::env::var("IMORA_MACHINE_LEARNING_CLOSE_CONNECTIONS").is_ok_and(|v| v == "true")
 }
 
 impl MachineLearning {

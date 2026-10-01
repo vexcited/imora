@@ -148,19 +148,19 @@ async fn config(State(state): State<AppState>) -> ApiResult<Json<ServerConfig>> 
 /// gallery's build metadata comes from these variables, tool versions are left out
 /// since imora does not run node or the media tools gallery reports.
 const BUILD_METADATA: [(&str, &str); 13] = [
-    ("build", "IMMICH_BUILD"),
-    ("buildUrl", "IMMICH_BUILD_URL"),
-    ("buildImage", "IMMICH_BUILD_IMAGE"),
-    ("buildImageUrl", "IMMICH_BUILD_IMAGE_URL"),
-    ("repository", "IMMICH_REPOSITORY"),
-    ("repositoryUrl", "IMMICH_REPOSITORY_URL"),
-    ("sourceRef", "IMMICH_SOURCE_REF"),
-    ("sourceCommit", "IMMICH_SOURCE_COMMIT"),
-    ("sourceUrl", "IMMICH_SOURCE_URL"),
-    ("thirdPartySourceUrl", "IMMICH_THIRD_PARTY_SOURCE_URL"),
-    ("thirdPartyBugFeatureUrl", "IMMICH_THIRD_PARTY_BUG_FEATURE_URL"),
-    ("thirdPartyDocumentationUrl", "IMMICH_THIRD_PARTY_DOCUMENTATION_URL"),
-    ("thirdPartySupportUrl", "IMMICH_THIRD_PARTY_SUPPORT_URL"),
+    ("build", "IMORA_BUILD"),
+    ("buildUrl", "IMORA_BUILD_URL"),
+    ("buildImage", "IMORA_BUILD_IMAGE"),
+    ("buildImageUrl", "IMORA_BUILD_IMAGE_URL"),
+    ("repository", "IMORA_REPOSITORY"),
+    ("repositoryUrl", "IMORA_REPOSITORY_URL"),
+    ("sourceRef", "IMORA_SOURCE_REF"),
+    ("sourceCommit", "IMORA_SOURCE_COMMIT"),
+    ("sourceUrl", "IMORA_SOURCE_URL"),
+    ("thirdPartySourceUrl", "IMORA_THIRD_PARTY_SOURCE_URL"),
+    ("thirdPartyBugFeatureUrl", "IMORA_THIRD_PARTY_BUG_FEATURE_URL"),
+    ("thirdPartyDocumentationUrl", "IMORA_THIRD_PARTY_DOCUMENTATION_URL"),
+    ("thirdPartySupportUrl", "IMORA_THIRD_PARTY_SUPPORT_URL"),
 ];
 
 /// `getMlHealth`: whether the first machine learning server answers its ping.
