@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# builds imora and installs it in the immich container of the proxmox host, in place of gallery's server.
+# builds imora from this checkout and installs it in an lxc of the proxmox host laid out like the
+# install script of proxmox/ does: binaries in /opt/imora/bin, the rest of /opt/imora left alone.
 # usage: deploy/deploy.sh [ssh host] [container id]
 set -euo pipefail
 
@@ -9,38 +10,33 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 target="x86_64-unknown-linux-gnu"
 
 cd "$root"
-cargo zigbuild --release --target "$target.2.36"
+# the web app is built into the server binary, so it comes first.
 (cd web && bun install --frozen-lockfile && bun run build)
+cargo zigbuild --release --target "$target.2.36"
 
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-cp "target/$target/release/imora" "target/$target/release/imora-ml" deploy/imora.service deploy/imora-ml.service "$staging/"
-cp -R web/dist "$staging/web"
+mkdir -p "$staging/bin"
+cp "target/$target/release/imora" "target/$target/release/imora-ml" "$staging/bin/"
+cp deploy/imora.service deploy/imora-ml.service "$staging/"
 
 tar czf - -C "$staging" . | ssh "$host" "pct exec $ct -- bash -c '
   set -euo pipefail
-  rm -rf /opt/imora.next && mkdir -p /opt/imora.next && tar xzf - -C /opt/imora.next
-  install -m 0644 /opt/imora.next/imora.service /etc/systemd/system/imora.service
-  install -m 0644 /opt/imora.next/imora-ml.service /etc/systemd/system/imora-ml.service
-  # onnx runtime and openvino for the machine learning service, taken once from the wheel gallery
-  # installed, the libraries find each other next to themselves.
-  wheel=/opt/immich/app/machine-learning/ml-venv/lib/python3.13/site-packages/onnxruntime/capi
-  if [ ! -e /opt/imora-onnxruntime/libonnxruntime.so ] && [ -d \$wheel ]; then
-    mkdir -p /opt/imora-onnxruntime
-    cp -a \$wheel/lib*.so* /opt/imora-onnxruntime/
-    ln -sf \$(cd /opt/imora-onnxruntime && ls libonnxruntime.so.* | head -1) /opt/imora-onnxruntime/libonnxruntime.so
-    chown -R root:root /opt/imora-onnxruntime && chmod -R u=rwX,go=rX /opt/imora-onnxruntime
-  fi
-  rm -rf /opt/imora.previous
-  if [ -d /opt/imora ]; then mv /opt/imora /opt/imora.previous; fi
-  mv /opt/imora.next /opt/imora
-  chown -R root:root /opt/imora && chmod -R u=rwX,go=rX /opt/imora && chmod 0755 /opt/imora/imora /opt/imora/imora-ml
+  rm -rf /opt/imora/bin.next /opt/imora/units.next && mkdir -p /opt/imora/units.next
+  tar xzf - -C /opt/imora/units.next
+  mv /opt/imora/units.next/bin /opt/imora/bin.next
+  install -m 0644 /opt/imora/units.next/imora.service /etc/systemd/system/imora.service
+  install -m 0644 /opt/imora/units.next/imora-ml.service /etc/systemd/system/imora-ml.service
+  rm -rf /opt/imora/units.next
+  chown -R root:root /opt/imora/bin.next && chmod 0755 /opt/imora/bin.next /opt/imora/bin.next/*
+  rm -rf /opt/imora/bin.previous
+  if [ -d /opt/imora/bin ]; then mv /opt/imora/bin /opt/imora/bin.previous; fi
+  mv /opt/imora/bin.next /opt/imora/bin
   systemctl daemon-reload
-  # imora replaces gallery on its ports, gallery stays installed but stopped.
-  systemctl disable --now --quiet immich-web 2>/dev/null || true
-  systemctl disable --now --quiet immich-ml 2>/dev/null || true
   systemctl enable --quiet imora imora-ml
   systemctl restart imora-ml imora
   sleep 2
   systemctl is-active imora imora-ml
+  # the previous build is only kept until the new one runs.
+  rm -rf /opt/imora/bin.previous
 '"

@@ -5,15 +5,13 @@ Wants=postgresql.service redis-server.service imora-ml.service
 
 [Service]
 Type=simple
-User=immich
-Group=immich
-# reuses the settings of the immich install it replaces.
-EnvironmentFile=/opt/immich/.env
-Environment=IMORA_PORT=2283
-Environment=IMORA_WEB_ROOT=/opt/imora/web
-Environment=IMORA_EXIFTOOL=/opt/immich/app/node_modules/.pnpm/exiftool-vendored.pl@13.59.0/node_modules/exiftool-vendored.pl/bin/exiftool
+User=imora
+Group=imora
+EnvironmentFile=/opt/imora/.env
+# exiftool 13.59, the version exiftool-vendored pins.
+Environment=IMORA_EXIFTOOL=/opt/imora/lib/exiftool/exiftool
 Environment=RUST_LOG=imora=info,tower_http=info
-ExecStart=/opt/imora/imora
+ExecStart=/opt/imora/bin/imora
 Restart=on-failure
 NoNewPrivileges=true
 ProtectSystem=strict
@@ -21,7 +19,7 @@ ProtectHome=true
 PrivateTmp=true
 UMask=0077
 # originals, thumbnails, encoded videos, sidecars and profile pictures.
-ReadWritePaths=/opt/immich/upload
+ReadWritePaths=/opt/imora/upload
 
 [Install]
 WantedBy=multi-user.target

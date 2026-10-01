@@ -1,25 +1,24 @@
 [Unit]
-Description=Imora machine learning, gallery's machine learning api
+Description=Imora machine learning
 After=network.target
 
 [Service]
 Type=simple
-User=immich
-Group=immich
-# the same settings gallery's python service read: its port, host, model cache and tuning.
-EnvironmentFile=/opt/immich/.env
-# onnx runtime with the openvino provider, copied once from the onnxruntime-openvino wheel.
-Environment=IMORA_ONNXRUNTIME_PATH=/opt/imora-onnxruntime/libonnxruntime.so
+User=imora
+Group=imora
+EnvironmentFile=/opt/imora/.env
+# onnx runtime with the openvino provider, taken from the onnxruntime-openvino wheel.
+Environment=IMORA_ONNXRUNTIME_PATH=/opt/imora/lib/onnxruntime/libonnxruntime.so
 Environment=RUST_LOG=imora_ml=info
-ExecStart=/opt/imora/imora-ml
+ExecStart=/opt/imora/bin/imora-ml
 Restart=on-failure
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 UMask=0077
-# downloaded models and openvino's compiled model cache.
-ReadWritePaths=/opt/immich/cache
+# downloaded models and the graphs prepared from them.
+ReadWritePaths=/opt/imora/cache
 
 [Install]
 WantedBy=multi-user.target
