@@ -19,7 +19,7 @@ const RAW: &[&str] = &[
     ".kdc", ".mrw", ".nef", ".nrw", ".orf", ".ori", ".pef", ".psd", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srf",
     ".srw", ".x3f",
 ];
-const WEB_SUPPORTED: &[&str] = &[".avif", ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".webp"];
+const WEB_SUPPORTED: &[&str] = &[".avif", ".bmp", ".gif", ".jfif", ".jpeg", ".jpg", ".png", ".webp"];
 const TRANSPARENT_CAPABLE: &[&str] =
     &[".avif", ".bmp", ".gif", ".heic", ".heif", ".hif", ".jxl", ".png", ".svg", ".tif", ".tiff", ".webp"];
 /// `mimeTypes.webUnsupportedImage`, for the fullsize backfill of queue all.

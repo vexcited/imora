@@ -44,6 +44,7 @@ const TYPES: &[(&str, &str)] = &[
     (".avif", "image/avif"),
     (".bmp", "image/bmp"),
     (".gif", "image/gif"),
+    (".jfif", "image/jpeg"),
     (".jpeg", "image/jpeg"),
     (".jpg", "image/jpeg"),
     (".png", "image/png"),
@@ -87,7 +88,7 @@ pub fn supported_extensions() -> impl Iterator<Item = &'static str> {
     TYPES.iter().map(|(extension, _)| *extension).filter(|extension| *extension != ".xmp")
 }
 
-const WEB_SUPPORTED_IMAGES: &[&str] = &[".avif", ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".webp"];
+const WEB_SUPPORTED_IMAGES: &[&str] = &[".avif", ".bmp", ".gif", ".jfif", ".jpeg", ".jpg", ".png", ".webp"];
 
 /// node `path.extname`, with gallery's special case for dotfiles.
 pub fn extension(path: &str) -> &str {
@@ -131,10 +132,10 @@ fn has_extension(path: &str, list: &[&str]) -> bool {
 
 /// `Object.keys(mimeTypes.image)`, in gallery's order.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    ".avif", ".bmp", ".gif", ".jpeg", ".jpg", ".png", ".webp", ".3fr", ".ari", ".arw", ".cap", ".cin", ".cr2", ".cr3",
-    ".crw", ".dcr", ".dng", ".erf", ".fff", ".iiq", ".k25", ".kdc", ".mrw", ".nef", ".nrw", ".orf", ".ori", ".pef",
-    ".psd", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srf", ".srw", ".x3f", ".heic", ".heif", ".hif", ".insp", ".jp2",
-    ".jpe", ".jxl", ".mpo", ".svg", ".tif", ".tiff",
+    ".avif", ".bmp", ".gif", ".jfif", ".jpeg", ".jpg", ".png", ".webp", ".3fr", ".ari", ".arw", ".cap", ".cin", ".cr2",
+    ".cr3", ".crw", ".dcr", ".dng", ".erf", ".fff", ".iiq", ".k25", ".kdc", ".mrw", ".nef", ".nrw", ".orf", ".ori",
+    ".pef", ".psd", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srf", ".srw", ".x3f", ".heic", ".heif", ".hif", ".insp",
+    ".jp2", ".jpe", ".jxl", ".mpo", ".svg", ".tif", ".tiff",
 ];
 /// `Object.keys(mimeTypes.video)`.
 pub const VIDEO_EXTENSIONS: &[&str] = &[
@@ -142,7 +143,8 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
     ".mts", ".mxf", ".ts", ".vob", ".webm", ".wmv",
 ];
 pub const SIDECAR_EXTENSIONS: &[&str] = &[".xmp"];
-const PROFILE_EXTENSIONS: &[&str] = &[".avif", ".jpeg", ".jpg", ".png", ".webp", ".dng", ".heic", ".heif", ".svg"];
+const PROFILE_EXTENSIONS: &[&str] =
+    &[".avif", ".jfif", ".jpeg", ".jpg", ".png", ".webp", ".dng", ".heic", ".heif", ".svg"];
 
 /// `mimeTypes.isAsset`.
 pub fn is_asset(path: &str) -> bool {
