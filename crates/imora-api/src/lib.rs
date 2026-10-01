@@ -355,6 +355,7 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("PUT", "/admin/users/{id}/preferences") => "updateUserPreferencesAdmin",
         ("PATCH", "/admin/users/{id}/preferences") => "updateUserPreferencesAdminV3",
         ("POST", "/admin/users/{id}/restore") => "restoreUserAdmin",
+        ("GET", "/admin/users/{id}/library-manifest") => "getLibraryManifest",
         ("GET", "/system-config") => "getConfig",
         ("GET", "/system-config/defaults") => "getConfigDefaults",
         ("PUT", "/system-config") => "updateConfig",

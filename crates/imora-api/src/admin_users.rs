@@ -22,6 +22,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/sessions", get(sessions))
         .route("/{id}/statistics", get(statistics))
         .route("/{id}/calendar-heatmap", get(calendar_heatmap))
+        .route("/{id}/library-manifest", get(library_manifest))
         .route("/{id}/preferences", get(get_preferences).put(update_preferences).patch(update_preferences))
         .route("/{id}/restore", post(restore))
 }
@@ -121,4 +122,13 @@ async fn calendar_heatmap(
     let mut db = state.db();
     require_user(&mut db, id, false).await?;
     Ok(Json(imora_admin::server_stats::calendar_heatmap(&mut db, id, query).await?))
+}
+
+async fn library_manifest(
+    State(state): State<AppState>,
+    _: Auth<perm::AdminUserRead>,
+    Id(id): Id,
+    Query(query): Query<imora_admin::library_manifest::ManifestQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(imora_admin::library_manifest::manifest(&mut state.db(), id, query).await?))
 }

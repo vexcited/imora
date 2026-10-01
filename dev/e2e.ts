@@ -287,6 +287,26 @@ const admin = await passwordLogin("admin@imora.local");
   check("admin setup unavailable before validation", setup.status === 400 && setup.data.message === "Admin setup is not available", setup.data);
 }
 
+// the fork's library manifest, an admin route paged by asset id.
+{
+  const admin = await passwordLogin("admin@imora.local");
+  const users = await admin.client.get("/admin/users");
+  const target = users.data[0];
+  const page = await admin.client.get(`/admin/users/${target.id}/library-manifest`);
+  check(
+    "library manifest",
+    page.status === 200 && page.data.manifestSchemaVersion === 1 && page.data.owner.email === target.email && Array.isArray(page.data.assets),
+    page.data,
+  );
+  const missing = await admin.client.get("/admin/users/00000000-0000-4000-8000-000000000000/library-manifest");
+  check("library manifest of a missing user", missing.status === 404 && missing.data.message === "User not found", missing.data);
+  const cursor = await admin.client.get(`/admin/users/${target.id}/library-manifest?cursor=nope`);
+  check("library manifest cursor must be a uuid", cursor.status === 400 && cursor.data.errors?.[0]?.path?.[0] === "cursor", cursor.data);
+  const user = await passwordLogin("user@imora.local", "password2");
+  const denied = await user.client.get(`/admin/users/${target.id}/library-manifest`);
+  check("library manifest needs an admin", denied.status === 403, denied.data);
+}
+
 for (const violation of contractViolations) check(`contract: ${violation}`, false);
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
