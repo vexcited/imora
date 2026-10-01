@@ -231,11 +231,128 @@ the benchmark was run before the change.
 - No change needed: the busboy port finds boundaries with simd `memmem`, busboy with its own
   streamsearch in javascript. Parsing an 8 MB upload takes 292 µs against busboy's 2.15 ms (7.4×).
 
+## Immich 3.3, machine learning and thumbnails
+
+Measured on 1 October 2026 on a laptop: AMD Ryzen 7 7435HS (8 cores, 16 threads), 16 GB, NVIDIA GeForce RTX
+4050 Laptop GPU (6 GB). Each case is the median of 3 interleaved rounds of `bench/js/ml.mjs`, on the 1440 px
+previews of `bench/fixtures`, models warmed up first. "Imora before" is the build before this round, "Imora now"
+the build after it.
+
+### On the CPU, 4 cores like production
+
+Every service ran in docker limited to 4 cpus and 4 GB, on the onnx runtime of the image it ran in: Gallery's
+5.7.0 image (onnx runtime 1.26) or Immich's v3.3.0-rc.1 image (1.30), Imora's binary inside the same image.
+
+| Request | Gallery | Imora before | Imora now, gallery's runtime | Immich 3.3 | Imora now, immich's runtime |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| clip text search | 30.4 ms | 29.0 ms | 17.3 ms | 18.0 ms | 16.8 ms |
+| clip image embedding | 59.4 ms | 58.6 ms | 59.6 ms | 58.0 ms | 58.8 ms |
+| faces in a group photo (25 faces) | 1471 ms | 1468 ms | 1451 ms | 1495 ms | 1503 ms |
+| faces in a photo without people | 137 ms | 139 ms | 137 ms | 121 ms | 124 ms |
+| pets in a photo | 164 ms | 164 ms | 163 ms | | |
+| ocr of a photo | 160 ms | 162 ms | 150 ms | 144 ms | 145 ms |
+
+Memory once idle, the heap of the process doing inference (anonymous memory) and what it maps from its
+prepared model files, which the kernel can drop and share:
+
+| Service | Heap | Mapped model files | Container total |
+| --- | ---: | ---: | ---: |
+| Gallery 5.7.0 | 1.67 GB, 1.77 GB with its supervisors | 55 MB | 1.84 GiB |
+| Imora before | | | 1.64 GiB |
+| Imora now, gallery's runtime | 221 MB | 812 MB | 373 MiB |
+| Immich 3.3 | 148 MB, 259 MB with its supervisors | 752 MB | 1014 MiB |
+| Imora now, immich's runtime | 102 MB | 710 MB | 137 MiB |
+
+What changed, after Immich 3.3's service:
+
+- **Prepacked models.** The first time a model is used on the cpu, a child process has onnx runtime write it
+  again with its weights prepacked into a data file, re-lays that file so every region is aligned (a small
+  protobuf rewriter in `crates/imora-ml/src/prepare.rs` moves the offsets), and records the onnx runtime build,
+  the cpu flags and the shapes in a manifest. The service then opens that file, and the weights are mapped from
+  disk instead of copied into the heap: the heap of a loaded service went from 1.25 GB to 313 MB.
+- **Memory handed back.** Five seconds after the last request, and when a model is unloaded, both mimalloc heaps
+  (imora's own and one preloaded for the whole process, as Immich's images do) and glibc's are trimmed: 313 MB
+  to 102 MB.
+- **Four threads for text search**, where every model had two: 30 ms to 17 ms.
+- **Denormals flushed** on onnx runtime's threads and on the request threads, Immich's optimizer exclusions
+  (`MatMulAddFusion` on cuda), faces recognized four at a time and text lines six at a time, ocr widths taken from
+  Immich's buckets. On the cpu Immich 3.3 runs one face or line at a time on a graph that knows its batch is one,
+  so Imora does too.
+- **Models load side by side**, two requests for the same model share one load, and preloaded models are never
+  unloaded.
+
+### On the GPU
+
+Natively, on the onnx runtime of Immich 3.3's cuda image (1.27.1) with its tensorrt rtx plugin (1.6.1), and the
+cuda 12.2 and cudnn 9 libraries copied from that image.
+
+| Request | Immich 3.3, tensorrt rtx | Imora now, tensorrt rtx |
+| --- | ---: | ---: |
+| clip text search | 2.4 ms | 1.9 ms |
+| clip image embedding | 17.1 ms | 13.3 ms |
+| faces in a group photo (25 faces) | 70.4 ms | 67.3 ms |
+| faces in a photo without people | 14.2 ms | 11.9 ms |
+| ocr of a photo | 40.2 ms | 32.7 ms |
+
+On the cuda provider alone, with Gallery's onnx runtime (1.26):
+
+| Request | Gallery | Imora before | Imora now |
+| --- | ---: | ---: | ---: |
+| clip text search | 3.2 ms | 2.6 ms | 2.5 ms |
+| clip image embedding | 17.9 ms | 19.4 ms | 13.7 ms |
+| faces in a group photo (25 faces) | 66.6 ms | 73.4 ms | 74.5 ms |
+| faces in a photo without people | 15.7 ms | 20.8 ms | 13.1 ms |
+| pets in a photo | 17.0 ms | | 12.6 ms |
+| ocr of a photo | 40.0 ms | | 41.9 ms |
+
+Imora before could not load the pet recognizer next to Gallery on the 6 GB card: its cuda arena grew by powers
+of two, Imora now asks for what it needs like Immich 3.3. With cuda alone, Gallery sends the 25 faces as one
+batch where Immich 3.3, and so Imora, sends batches of four, which suits tensorrt rtx better than cuda:
+`MACHINE_LEARNING_MAX_BATCH_SIZE__FACIAL_RECOGNITION` raises it.
+
+- **One graph per shape.** The providers other than the cpu get a graph pinned to each shape a model is fed,
+  through onnx runtime's free dimension overrides under every name an exporter gives them: the face detector's
+  640 pixel square, recognition batches of one and four, the ocr detector's canvases and the recognizer's widths
+  and batches. Openvino, the provider production runs on its intel gpu, compiles a static graph much better than a
+  dynamic one.
+- **Compiled in a child process.** Openvino and tensorrt rtx keep what they compile in a folder per shape. A child
+  process compiles there once, the service then loads the compiled graph: the ocr models on tensorrt rtx peaked at
+  4.6 GB in the service, now 0.95 GB.
+- **Tensorrt rtx** comes first when its plugin library sits beside onnx runtime, like Immich 3.3.
+- **On i915**, intel's gpu driver, direct submission is turned off before openvino loads, as Immich 3.3 does.
+- **Simd jpeg.** The `turbojpeg` crate builds libjpeg-turbo from source and leaves its simd code out when `nasm`
+  is missing, which it was on this machine. Decoding a 1440 px preview went from 9.5 ms to 8 ms by taking
+  libjpeg-turbo's buffer as it is instead of copying it pixel by pixel, then to about 4.6 ms with simd. The pixels
+  are the same.
+- **Fewer copies.** The models read the decoded image in place instead of cloning it, and the bilinear resize
+  reuses its two rows instead of cloning them for every output row: 3.9 ms to 2.1 ms to prepare the face
+  detector's input.
+
+Every answer is byte for byte the one Immich 3.3's service gives, on the cpu and on tensorrt rtx, for the 31 jpeg
+samples of Immich's e2e assets and the bench previews (clip image and text, faces, ocr), checked by
+`dev/ml-parity.ts`. Imora before answers byte for byte like Gallery 5.7.0. Immich's `v2` model exports are not
+supported: they need its `immich-model` graph rewrites and fp16 derivation.
+
+### Thumbnails in linear light
+
+Immich 3.3 resizes thumbnails in linear light. Imora follows it byte for byte, checked on 498 comparisons
+(`dev/immich-thumbnails.mjs` and `cargo test -p imora-jobs matches_immich_linear_light`), on the same libvips 8.18.3
+as sharp 0.35.3:
+
+| Case | Gallery 5.7 (sharp) | Immich 3.3 (sharp) | Imora before | Imora now |
+| --- | ---: | ---: | ---: | ---: |
+| thumbnails of a 20 MP jpeg | 400 ms | 598 ms | 222 ms | 310 ms |
+| decode a 20 MP jpeg to 1440 px | 348 ms | 530 ms | 162 ms | 248 ms |
+
+Immich's pipeline costs half again with sharp, 39% with Imora, which streams the full size decode straight into
+the linear resize instead of copying it into a buffer first, saving about 60 MB per 20 MP decode.
+
 ## Server, against Gallery's server
 
 Measured on the container (4 cores) on 29 September, with Gallery 5.7.0 and Imora serving the
-same test database side by side (`dev/parity-env.sh bench`): latency at one request in flight and at
-16, requests per second over 3 seconds, and memory. The thumbnail rows are 404s on both sides (the test
+same test database side by side: latency at one request in flight and at 16, requests per second
+over 3 seconds, and memory. Gallery has since been removed from the container, `dev/docker-parity.sh
+bench` runs the same comparison against its docker image. The thumbnail rows are 404s on both sides (the test
 database has no files on disk), so they time the not found path.
 
 This run was made on the build before the parameter fix described under the next section: `/memories`
@@ -359,7 +476,7 @@ bun bench/report.ts local          # the tables above
 cargo bench -p imora-media         # one crate's side on its own, `BENCH_TIME_MS` per case
 node bench/js/media.mjs            # the gallery side of one suite
 python3 bench/profile.py p.json.gz # a samply profile of a benchmark, summarised in the terminal
-dev/parity-env.sh bench            # the server comparison on the container, short and loud
+dev/docker-parity.sh bench         # the server comparison, against gallery's docker image
 dev/local-parity.sh up             # two builds side by side locally, for http-bench and the flows
 ```
 
@@ -370,6 +487,6 @@ The machine learning suite needs both services running on the same model cache a
 PYTHONPATH=bench/py/cpu-only MACHINE_LEARNING_CACHE_FOLDER=$PWD/.dev/ml-cache IMMICH_PORT=3003 \
   python -m immich_ml                                  # gallery's service, from its machine-learning folder
 IMORA_ML_PROVIDERS=CPUExecutionProvider IMORA_ONNXRUNTIME_PATH=<the wheel's libonnxruntime> \
-  MACHINE_LEARNING_CACHE_FOLDER=$PWD/.dev/ml-cache IMMICH_PORT=3013 cargo ml
+  MACHINE_LEARNING_CACHE_FOLDER=$PWD/.dev/ml-cache IMORA_ML_PORT=3013 cargo ml
 bun bench/run.ts local ml
 ```

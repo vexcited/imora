@@ -1,6 +1,6 @@
 # Imora compared with Noodle Gallery
 
-Written on 2026-09-27. The reference is Noodle Gallery 5.7.0 as deployed on pct 106, which is Immich with the fork's
+Written on 2026-09-27. The reference is Noodle Gallery 5.7.0 as it was deployed on pct 106, which is Immich with the fork's
 additions. Every item below is something Gallery does, checked against Imora's source.
 
 - `[x]` Imora has it and behaves the same way.
@@ -22,7 +22,7 @@ out of the counts, so the web lists below hold the remaining 1,733 features.
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 262 | | 1 |
+| Server API operations | 263 | | 0 |
 | Route map | 33 | 1 | 1 |
 | App shell | 64 | 38 | 61 |
 | Auth | 25 | 3 | 2 |
@@ -47,7 +47,7 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
   search, duplicate, face, people identity, OCR, pet, classification, transcoding, storage template and file
   migration jobs, each compared against Gallery on real samples, and runs them in production in place of Gallery.
   The notification jobs send Gallery's emails, the nightly scheduler queues Gallery's nightly jobs, the integrity
-  checks run on their configured schedules, and deleted users are purged. Memory generation is not ported yet. The
+  checks run on their configured schedules, deleted users are purged, and memories are generated and cleaned up. The
   web app has admin pages for users, queues, server stats, storage migration and maintenance, and a system
   settings page for every Gallery section in scope, machine learning, video transcoding and images included.
 - **Upload is done.** The file picker, drag and drop, paste, the upload panel, album and shared link uploads and
@@ -62,17 +62,25 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 
 ## Server API
 
-262 of the 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
+All 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
 status, body, key order, headers, cookies, validation messages and database writes. That is checked by 87 flows in
 `dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
 Gallery's OpenAPI schemas.
+
+On 1 October 2026 they ran on one machine against Gallery 5.7.0's docker image (`dev/docker-parity.sh`): 81 of
+the 87 flows came out identical, the 6 others differ only by the Immich 3.3 changes below (hidden assets in large
+file search, `AuthUsersV2` in enum lists, the new `on_asset_update`, `.jfif` in the media types, linear light
+profile pictures and the integrity `limit`). Of the job flows, every one that runs on Immich's e2e assets matches
+apart from thumbnails and edits, which differ by their linear light pixels and thumbhashes. The people, trash and
+storage flows need the container's samples and were skipped. Memory generation matched Gallery on 48 of 48
+memories with the birthday rule set aside, and `dev/e2e.ts` passes its 97 checks.
 
 ### Differences inside implemented routes
 
 - [x] Like Gallery's api, Imora always queues the jobs Gallery queues after a write, the people routes included
   (person thumbnails, file deletes, space person metadata backfills, suggestion scans, and a merge's follow ups
-  after its commit). Redis is required with Gallery's defaults, and Gallery's `IMMICH_WORKERS_INCLUDE` and
-  `IMMICH_WORKERS_EXCLUDE` choose whether the process serves http (`api`) and works the queues (`microservices`).
+  after its commit). Redis is required with Gallery's defaults, and `IMORA_WORKERS_INCLUDE` and `IMORA_WORKERS_EXCLUDE`, Gallery's
+  `IMMICH_WORKERS_*`, choose whether the process serves http (`api`) and works the queues (`microservices`).
 - [x] Album notifications go through Gallery's `NotifyAlbumInvite` and `NotifyAlbumUpdate` jobs and emails. Emails
   match Gallery's html and text, custom templates included: the text comes from a port of html-to-text 9.0.5 and
   htmlparser2, and a template it throws on fails the job or the preview like it does in Gallery.
@@ -96,6 +104,34 @@ Gallery's OpenAPI schemas.
   the socket's `on_server_version` and the version history it records at startup. The release check and the
   release links read Imora's repository on code.vexcited.com, where no release is published yet. Clients that
   compare the server version with Gallery's releases see an older server.
+
+### Changes taken from Immich 3.3
+
+Gallery 5.7.0 is built on Immich 3.2. Imora takes these changes from Immich v3.3.0-rc.1 ahead of Gallery, so on
+them it answers like Immich 3.3 rather than like Gallery:
+
+- [x] Reverse geocoding names countries after GeoNames' `countryInfo.txt` (`The Netherlands`, `Czechia`, `Kosovo`...)
+  instead of i18n-iso-countries. `imora rename-geonames-countries` rewrites the names already stored, like Immich's
+  `RenameGeoNamesCountries` migration, and `--revert` puts them back.
+- [x] An OAuth login syncs the storage quota claim, and the storage label claim when it is not the default
+  `preferred_username`, of an existing user on every login, not only at registration. A quota claim of `-1` means
+  unlimited, and a storage label another user holds is left alone.
+- [x] Birthday memories follow Immich 3.3: the photos of a named person taken on their birthday in earlier years, up
+  to five a year and 25 in all, shown from three days before the birthday until its end, Feb 29 birthdays observed
+  on Feb 28 in other years. They are stored as Gallery's `birthday` rule memories, which Gallery's web and mobile
+  apps already show, rather than as Immich's new `birthday` memory type, which Gallery's mobile app cannot read.
+- [x] Thumbnails, previews, thumbhashes, face crops and profile pictures are resampled in linear light, byte for byte
+  like Immich 3.3's sharp pipeline.
+- [x] Rotated videos are scaled by their displayed orientation, and hardware decoding by their stored one.
+- [x] Samsung videos get their make and model from `SamsungModel` and `Author`, and Samsung's HEIF rotation tag is
+  ignored.
+- [x] `.jfif` files upload as jpegs.
+- [x] Large file search leaves hidden assets out unless asked for them.
+- [x] Updating an asset without changing its metadata sends `on_asset_update` instead of queueing a sidecar write.
+- [x] The integrity check matches untracked files whatever their unicode normalization, and the report `limit` is
+  coerced from the query string.
+- [x] The `AuthUsersV2` sync type of Immich 3.3's mobile app is accepted, its `oauthId` is null when unset.
+- [x] The expired trash check logs how many assets it queued.
 
 ### Outside the OpenAPI spec
 
@@ -488,7 +524,7 @@ Gallery's OpenAPI schemas.
 - [x] `GET /users/{id}` getUser
 - [x] `GET /users/{id}/profile-image` getProfileImage
 
-#### Users (admin) (11 of 12)
+#### Users (admin) (12 of 12)
 
 - [x] `GET /admin/users` searchUsersAdmin
 - [x] `POST /admin/users` createUserAdmin
@@ -496,7 +532,7 @@ Gallery's OpenAPI schemas.
 - [x] `GET /admin/users/{id}` getUserAdmin
 - [x] `PUT /admin/users/{id}` updateUserAdmin, deprecated
 - [x] `GET /admin/users/{id}/calendar-heatmap` getUserCalendarHeatmapAdmin
-- [ ] `GET /admin/users/{id}/library-manifest` getLibraryManifest
+- [x] `GET /admin/users/{id}/library-manifest` getLibraryManifest
 - [x] `GET /admin/users/{id}/preferences` getUserPreferencesAdmin
 - [x] `PUT /admin/users/{id}/preferences` updateUserPreferencesAdmin, deprecated
 - [x] `POST /admin/users/{id}/restore` restoreUserAdmin
@@ -2262,7 +2298,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 
 #### Create job modal
 - [~] Searchable combobox "Jobs" with the placeholder "Search jobs..." and a Create button. Imora: a plain select
-- [~] Options: Person cleanup, Tag cleanup, User cleanup, Memory cleanup, Memory generation, Create Database Dump. Imora: Person cleanup and User cleanup, the others are jobs it does not run
+- [~] Options: Person cleanup, Tag cleanup, User cleanup, Memory cleanup, Memory generation, Create Database Dump. Imora: Person cleanup, User cleanup, Memory cleanup and Memory generation, the others are jobs it does not run
 - [x] Options: Check for missing files, Check for untracked files, Check for checksum mismatches [fork?], and their refresh jobs
 - [ ] Options: Refresh missing file reports, Refresh untracked file reports, Refresh checksum mismatch reports [fork?]
 - [x] Options: Face identity backfill, Face suggestion maintenance, Space person metadata backfill [fork]
@@ -2314,7 +2350,7 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 #### System settings page: global features
 - [ ] "Search settings" bar filters the accordions by title or subtitle
 - [~] Each section is a collapsible accordion; open state is kept in the `?isOpen=` URL parameter, so a section can be deep linked. Imora: each section is its own page at /admin/settings/<section>, deep linkable, and gallery's `?isOpen=` links redirect there; no accordions
-- [~] Warning "Config is currently set by a config file", and all inputs disabled in that case. Imora: the server refuses saves while IMMICH_CONFIG_FILE is set, the page shows no warning and keeps inputs enabled
+- [~] Warning "Config is currently set by a config file", and all inputs disabled in that case. Imora: the server refuses saves while IMORA_CONFIG_FILE, Gallery's IMMICH_CONFIG_FILE, is set, the page shows no warning and keeps inputs enabled
 - [ ] Action "Copy to Clipboard" of the full config JSON, Shift+C
 - [ ] Action "Export as JSON" downloads immich-config.json, Shift+S or Shift+D
 - [ ] Action "Import from JSON" uploads a file and saves; hidden when the config file is used; Shift+U
