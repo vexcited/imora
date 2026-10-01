@@ -47,6 +47,9 @@ pub async fn check(state: AppState, _data: Value) -> anyhow::Result<JobStatus> {
     )
     .await?;
     queue_deletions(&state, &rows, |row| row["isOffline"].as_bool() != Some(true)).await?;
+    if !rows.is_empty() {
+        tracing::info!("Automatically queued {} expired trash asset(s) for deletion", rows.len());
+    }
     Ok(JobStatus::Success)
 }
 
