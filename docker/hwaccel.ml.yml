@@ -1,0 +1,31 @@
+# Configurations for hardware-accelerated machine learning, from Immich's hwaccel.ml.yml with the
+# backends imora-ml has images for: cpu, cuda with the -cuda tag and openvino with the -openvino tag.
+
+# If using Unraid or another platform that doesn't allow multiple Compose files,
+# you can inline the config for a backend by copying its contents
+# into the imora-machine-learning service in the compose.yml file.
+
+# See https://docs.immich.app/features/ml-hardware-acceleration for info on usage.
+
+services:
+  cpu: {}
+
+  cuda:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+
+  openvino:
+    devices:
+      - /dev/dri:/dev/dri
+
+  openvino-wsl:
+    devices:
+      - /dev/dxg:/dev/dxg
+    volumes:
+      - /usr/lib/wsl:/usr/lib/wsl
