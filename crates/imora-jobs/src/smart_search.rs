@@ -103,10 +103,8 @@ pub(crate) fn model(config: &Value) -> String {
 
 /// `getVectorExtension`: `DB_VECTOR_EXTENSION`, else vectorchord before pgvector.
 pub async fn vector_extension(state: &AppState) -> anyhow::Result<String> {
-    if let Ok(extension) = std::env::var("DB_VECTOR_EXTENSION")
-        && !extension.is_empty()
-    {
-        return Ok(extension);
+    if let Some(extension) = imora_core::db::bootstrap::configured_vector_extension()? {
+        return Ok(extension.to_string());
     }
     let rows =
         db::rows(state, "SELECT name FROM pg_available_extensions WHERE name IN ('vchord', 'vector')", vec![]).await?;

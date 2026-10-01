@@ -45,6 +45,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let config = Config::from_env()?;
+    db::bootstrap::bootstrap(&config.database_url).await?;
     let db = db::connect(&config.database_url).await?;
 
     // `Workers.bootstrap`: the maintenance server alone, or the normal one once no maintenance
