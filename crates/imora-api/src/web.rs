@@ -1,9 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use axum::{
     Router,
     extract::State,
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -12,24 +12,115 @@ use tower_http::services::{ServeDir, ServeFile};
 use imora_core::{auth, state::AppState, system_config::SystemConfig};
 use imora_sharing::shared_links;
 
-/// serves the built web app, unknown paths get `index.html` for client routing.
-pub fn router(root: &Path) -> Router<AppState> {
-    let index = ServeFile::new(root.join("index.html"));
-    let html = std::fs::read_to_string(root.join("index.html")).unwrap_or_default();
+/// the web app built into the binary, `web/dist` when it was compiled. a build without it has none.
+#[derive(rust_embed::Embed)]
+#[folder = "../../web/dist"]
+#[allow_missing = true]
+struct Embedded;
+
+/// where the web app comes from: a folder, `IMORA_WEB_ROOT`, else the one built in.
+#[derive(Clone)]
+pub enum Web {
+    Folder(PathBuf),
+    Embedded,
+}
+
+impl Web {
+    /// the folder when given, else the built in app when there is one.
+    pub fn new(root: Option<&Path>) -> Option<Self> {
+        match root {
+            Some(root) => Some(Web::Folder(root.to_path_buf())),
+            None => Embedded::get("index.html").is_some().then_some(Web::Embedded),
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Web::Folder(root) => format!("from {}", root.display()),
+            Web::Embedded => "built in".into(),
+        }
+    }
+
+    fn index(&self) -> String {
+        match self {
+            Web::Folder(root) => std::fs::read_to_string(root.join("index.html")).unwrap_or_default(),
+            Web::Embedded => Embedded::get("index.html").map(|f| String::from_utf8_lossy(&f.data).into_owned()).unwrap_or_default(),
+        }
+    }
+
+}
+
+/// the built in files, unknown paths falling back to `fallback`.
+fn embedded<F, T>(fallback: F) -> Router<AppState>
+where
+    F: axum::handler::Handler<T, AppState>,
+    T: 'static,
+{
+    Router::new().fallback(move |state: State<AppState>, request: axum::extract::Request| {
+        let fallback = fallback.clone();
+        async move {
+            match embedded_file(request.method(), request.headers(), request.uri().path()) {
+                Some(response) => response,
+                None => fallback.call(request, state.0).await,
+            }
+        }
+    })
+}
+
+/// a built in file, with its type, an etag from its hash and a long cache for vite's hashed assets.
+fn embedded_file(method: &Method, headers: &HeaderMap, path: &str) -> Option<Response> {
+    if method != Method::GET && method != Method::HEAD {
+        return None;
+    }
+    let name = path.trim_start_matches('/');
+    let file = Embedded::get(if name.is_empty() { "index.html" } else { name })?;
+    let hash: String = file.metadata.sha256_hash()[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let etag = format!("\"{hash}\"");
+    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "public, max-age=0" };
+    let mut response = if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else if method == Method::HEAD {
+        (StatusCode::OK, [(header::CONTENT_LENGTH, file.data.len().to_string())]).into_response()
+    } else {
+        (StatusCode::OK, file.data.into_owned()).into_response()
+    };
+    let headers = response.headers_mut();
+    if let Ok(value) = file.metadata.mimetype().parse() {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(header::ETAG, etag.parse().ok()?);
+    headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static(cache));
+    Some(response)
+}
+
+/// serves the web app, unknown paths get `index.html` for client routing.
+pub fn router(web: &Web) -> Router<AppState> {
+    let html = web.index();
     let page = move |state: State<AppState>, headers: HeaderMap, uri: Uri| {
         let html = html.clone();
         async move { share_page(state, headers, uri, html).await }
     };
-    Router::new()
-        .route("/share/{*rest}", get(page.clone()))
-        .route("/s/{*rest}", get(page))
-        .fallback_service(ServeDir::new(root).fallback(index))
+    let index = web.index();
+    let app = move || {
+        let index = index.clone();
+        async move {
+            ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], index)
+                .into_response()
+        }
+    };
+    let files = match web {
+        Web::Folder(root) => {
+            Router::new().fallback_service(ServeDir::new(root).fallback(ServeFile::new(root.join("index.html"))))
+        }
+        Web::Embedded => embedded(app),
+    };
+    Router::new().route("/share/{*rest}", get(page.clone())).route("/s/{*rest}", get(page)).merge(files)
 }
 
 /// `MaintenanceWorkerService.ssr`: files as usual, `/maintenance` pages get the app, every other page
 /// is sent to `/maintenance?continue=<path>`, and what is not a page falls through to the 404.
-pub fn maintenance_router(root: &Path) -> Router<AppState> {
-    let html = std::fs::read_to_string(root.join("index.html")).unwrap_or_default();
+pub fn maintenance_router(web: &Web) -> Router<AppState> {
+    let html = web.index();
     let page = move |method: axum::http::Method, headers: HeaderMap, uri: Uri| {
         let html = html.clone();
         async move {
@@ -56,7 +147,10 @@ pub fn maintenance_router(root: &Path) -> Router<AppState> {
                 .into_response()
         }
     };
-    Router::new().fallback_service(ServeDir::new(root).fallback(axum::routing::any(page)))
+    match web {
+        Web::Folder(root) => Router::new().fallback_service(ServeDir::new(root).fallback(axum::routing::any(page))),
+        Web::Embedded => embedded(page),
+    }
 }
 
 /// lodash `escape`.

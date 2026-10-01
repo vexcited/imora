@@ -81,12 +81,12 @@ async fn main() -> anyhow::Result<()> {
         imora_assets::hls::start(state.clone());
         Router::new().nest("/api", imora_api::api()).merge(imora_api::root())
     };
-    if let Some(root) = &config.web_root {
-        tracing::info!("serving web app from {}", root.display());
+    if let Some(web) = imora_api::web::Web::new(config.web_root.as_deref()) {
+        tracing::info!("serving the web app {}", web.describe());
         app = app.merge(if in_maintenance {
-            imora_api::web::maintenance_router(root)
+            imora_api::web::maintenance_router(&web)
         } else {
-            imora_api::web::router(root)
+            imora_api::web::router(&web)
         });
     }
     let app = app

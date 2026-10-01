@@ -24,6 +24,7 @@ imora-sharing = { path = "../imora-sharing" }
 imora-sync = { path = "../imora-sync" }
 imora-upload = { path = "../imora-upload" }
 jiff.workspace = true
+rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
