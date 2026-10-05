@@ -25,23 +25,6 @@ async fn main() -> anyhow::Result<()> {
 
     imora_core::config::warn_immich_variables();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("exif") {
-        imora_media::exif::print(&args[1..]).await;
-        return Ok(());
-    }
-
-    if args.first().map(String::as_str) == Some("rename-geonames-countries") {
-        let config = Config::from_env()?;
-        let db = db::connect(&config.database_url).await?;
-        let revert = args.get(1).map(String::as_str) == Some("--revert");
-        let rows = imora_assets::rename_countries(&mut db.clone(), revert)
-            .await
-            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-        println!("Renamed the country of {rows} rows");
-        return Ok(());
-    }
-
     let config = Config::from_env()?;
     db::bootstrap::bootstrap(&config.database_url).await?;
     let db = db::connect(&config.database_url).await?;
@@ -70,6 +53,13 @@ async fn main() -> anyhow::Result<()> {
         maintenance::listen(state.clone());
         if config.workers.microservices {
             imora_assets::geodata::init(&state).await?;
+            // immich's `RenameGeoNamesCountries` migration, kept running so a library moved from gallery
+            // gets geonames' country names too.
+            let rows =
+                imora_assets::rename_countries(&mut state.db()).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            if rows > 0 {
+                tracing::info!("Renamed the country of {rows} rows to geonames' names");
+            }
         }
         imora_core::jobs::worker::start(state.clone(), &imora_jobs::handlers::HANDLERS);
         imora_jobs::nightly::start(state.clone());

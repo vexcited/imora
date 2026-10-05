@@ -356,17 +356,11 @@ pub const GEONAMES_RENAMES: [(&str, &str); 32] = [
     ("Virgin Islands, U.S.", "U.S. Virgin Islands"),
 ];
 
-/// rewrites the stored country names to geonames' ones, or back with `revert`. gallery only ever
-/// wrote `Cote d'Ivoire`, so that is the name a revert gives back. returns the rows changed.
-pub async fn rename_countries(db: &mut imora_core::db::Db, revert: bool) -> ApiResult<usize> {
-    let pairs = GEONAMES_RENAMES.iter().filter(|(old, _)| !revert || *old != "Cote D'Ivoire");
+/// rewrites the stored country names to geonames' ones. returns the rows changed.
+pub async fn rename_countries(db: &mut imora_core::db::Db) -> ApiResult<usize> {
     let mut sql = Sql::default();
-    let values: Vec<String> = pairs
-        .map(|(old, new)| {
-            let (from, to) = if revert { (new, old) } else { (old, new) };
-            format!("({}, {})", sql.param(from), sql.param(to))
-        })
-        .collect();
+    let values: Vec<String> =
+        GEONAMES_RENAMES.iter().map(|(old, new)| format!("({}, {})", sql.param(old), sql.param(new))).collect();
     sql.push(&format!(
         r#"with "renames" ("old", "new") as (values {}),
         "exif" as (update "asset_exif" set "country" = "renames"."new" from "renames"
