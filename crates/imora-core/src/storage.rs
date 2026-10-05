@@ -242,9 +242,12 @@ pub async fn sync_media_location(state: &AppState) -> anyhow::Result<()> {
                 "Detected a change to media location, performing an automatic migration of file paths from {previous} to {current}, this may take awhile"
             );
             let pattern = format!("^{}", regex::escape(&previous));
-            for (table, column) in
-                [("asset", "originalPath"), ("asset_file", "path"), ("person", "thumbnailPath"), ("user", "profileImagePath")]
-            {
+            for (table, column) in [
+                ("asset", "originalPath"),
+                ("asset_file", "path"),
+                ("person", "thumbnailPath"),
+                ("user", "profileImagePath"),
+            ] {
                 let mut sql = crate::db::raw::Sql::default();
                 let (from, to) = (sql.param(&pattern), sql.param(&current));
                 sql.push(&format!(r#"update "{table}" set "{column}" = regexp_replace("{column}", {from}, {to})"#));

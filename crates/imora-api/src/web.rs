@@ -44,10 +44,11 @@ impl Web {
     fn index(&self) -> String {
         match self {
             Web::Folder(root) => std::fs::read_to_string(root.join("index.html")).unwrap_or_default(),
-            Web::Embedded => Embedded::get("index.html").map(|f| String::from_utf8_lossy(&f.data).into_owned()).unwrap_or_default(),
+            Web::Embedded => {
+                Embedded::get("index.html").map(|f| String::from_utf8_lossy(&f.data).into_owned()).unwrap_or_default()
+            }
         }
     }
-
 }
 
 /// the built in files, unknown paths falling back to `fallback`.
