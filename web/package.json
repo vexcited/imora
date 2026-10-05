@@ -12,18 +12,18 @@
   "dependencies": {
     "@noble/hashes": "2",
     "@solidjs/meta": "1.0.0-next.2",
-    "@solidjs/router": "2.0.0-next.30",
-    "@solidjs/web": "2.0.0-rc.9",
+    "@solidjs/router": "2.0.0-next.35",
+    "@solidjs/web": "2.0.0-rc.13",
     "handlebars": "4.7.8",
     "hls.js": "^1.6.16",
     "maplibre-gl": "^6.11.2",
     "socket.io-client": "4.8.3",
-    "solid-js": "2.0.0-rc.9",
+    "solid-js": "2.0.0-rc.13",
     "thumbhash": "0.1.1"
   },
   "devDependencies": {
     "@iconify-json/tabler": "1.2.40",
-    "@solidjs/vite-plugin": "3.0.0-next.44",
+    "@solidjs/vite-plugin": "3.0.0-next.47",
     "@types/geojson": "^7946.0.16",
     "@unocss/preset-wind4": "66.10.5",
     "prettier": "^3.9.9",
