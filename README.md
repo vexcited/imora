@@ -262,8 +262,7 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
   storage template section joins system settings.
 - maintenance: `/admin/maintenance` switches the server into maintenance mode, where it restarts into
   gallery's maintenance server (server config, ping, version, status, install check, token login and
-  ending it) and back, like gallery's workers restart. `imora enable-maintenance-mode` and
-  `imora disable-maintenance-mode` do the same from the command line. The integrity reports
+  ending it, through the login url it logs) and back, like gallery's workers restart. The integrity reports
   (`/admin/integrity`) list, download, export and resolve what the integrity checks found. The web app has
   the maintenance screen, the redirect into and out of it, and the admin maintenance and report pages.
   Restoring a database backup fails like a restore with a bad file, database backups are not planned.

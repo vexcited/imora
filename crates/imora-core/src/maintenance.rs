@@ -96,37 +96,6 @@ pub fn listen(state: AppState) {
     });
 }
 
-/// `CliService.enableMaintenanceMode` and `disableMaintenanceMode`, the restart sent like
-/// `sendOneShotAppRestart`.
-pub async fn command(state: &AppState, enable: bool) -> anyhow::Result<String> {
-    let current = read_mode(&mut state.db()).await?;
-    let active = current["isMaintenanceMode"].as_bool() == Some(true);
-    let config = db::config(state).await?;
-    if !enable {
-        if !active {
-            return Ok("The server is already out of maintenance mode!".into());
-        }
-        let value = json!({ "isMaintenanceMode": false });
-        set_mode(state, &value).await?;
-        state.socket.broadcast("AppRestartV1", vec![value.clone()]);
-        state.socket.server_send("AppRestart", vec![value]);
-        return Ok("Maintenance mode has been disabled.".into());
-    }
-    if active {
-        let url = login_url(&config, current["secret"].as_str().unwrap_or_default(), "cli-admin");
-        return Ok(format!("The server is already in maintenance mode!\n\nLog in using the following URL:\n{url}"));
-    }
-    let secret = generate_secret();
-    set_mode(state, &json!({ "isMaintenanceMode": true, "secret": secret, "action": { "action": "start" } })).await?;
-    let event = json!({ "isMaintenanceMode": true });
-    state.socket.broadcast("AppRestartV1", vec![event.clone()]);
-    state.socket.server_send("AppRestart", vec![event]);
-    Ok(format!(
-        "Maintenance mode has been enabled.\n\nLog in using the following URL:\n{}",
-        login_url(&config, &secret, "cli-admin")
-    ))
-}
-
 async fn set_mode(state: &AppState, value: &Value) -> anyhow::Result<()> {
     db::execute(
         state,

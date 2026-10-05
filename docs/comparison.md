@@ -141,8 +141,7 @@ them it answers like Immich 3.3 rather than like Gallery:
   Immich's `immich-model` for each provider, ported in `crates/imora-onnx`. 96 prepared graphs (16 models, 6
   providers) are bit for bit `immich-model`'s, and the service answers byte for byte like Immich 3.3's on the cpu
   and on openvino. Gallery's pet models only exist as `main` and run as they are. A library indexed with `main`
-  embeddings runs `imora refresh-smart-search`, which queues every asset again without deleting what is stored,
-  as v2's clip embeddings differ slightly. See `docs/benchmarks.md` for the timings.
+  embeddings runs Smart Search again on all assets, as v2's clip embeddings differ slightly. See `docs/benchmarks.md` for the timings.
 - [x] Clip models whose preprocessing config says `resize_mode: squash`, the SigLIP ones, are squashed onto their
   square instead of cropped, on both revisions, like Immich 3.3 and open_clip.
 

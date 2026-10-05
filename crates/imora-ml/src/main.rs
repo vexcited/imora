@@ -2,7 +2,7 @@
 //! onnx runtime, so it can run on any machine the imora server reaches over http.
 //!
 //! - `imora-ml` serves `/ping` and `/predict` on `IMORA_ML_HOST`:`IMORA_ML_PORT` (`[::]:3003` by default).
-//! - `imora-ml debug <step> <image>` prints a preprocessing step's bytes, compared with gallery's.
+//! - `imora-ml prepare <spec>` is the child process that prepares a model's graph, run by the service.
 
 use std::io::IsTerminal;
 
@@ -38,9 +38,8 @@ fn main() -> anyhow::Result<()> {
         tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(imora_ml::flush_denormals).build()?;
     match args.first().map(String::as_str) {
         None => runtime.block_on(imora_ml::serve()),
-        Some("debug") => imora_ml::debug(&args[1..]),
         Some("prepare") => imora_ml::prepare_child(args.get(1).map_or("", String::as_str)),
-        Some(other) => anyhow::bail!("unknown command `{other}`, usage: imora-ml [debug <step> <image>]"),
+        Some(other) => anyhow::bail!("unknown command `{other}`, usage: imora-ml"),
     }
 }
 

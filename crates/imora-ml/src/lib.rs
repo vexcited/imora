@@ -18,64 +18,6 @@ use std::path::PathBuf;
 pub use server::{flush_denormals, serve};
 pub use session::prepare_child;
 
-/// `imora-ml debug <step> <image>`: a preprocessing step's bytes on stdout, compared with gallery's.
-pub fn debug(args: &[String]) -> anyhow::Result<()> {
-    use std::io::Write;
-    let (Some(step), Some(file)) = (args.first(), args.get(1)) else {
-        anyhow::bail!("usage: imora-ml debug <decode|clip|letterbox|pet> <image>");
-    };
-    let rgb = decode(&std::fs::read(file)?)?;
-    let bytes: Vec<u8> = match step.as_str() {
-        "decode" => rgb.data.clone(),
-        "clip" => {
-            let size = 224;
-            let resized = if rgb.width < rgb.height {
-                pil::resize(
-                    &rgb,
-                    size,
-                    ((rgb.height as f64 / rgb.width as f64) * size as f64) as usize,
-                    pil::Filter::Bicubic,
-                )
-            } else {
-                pil::resize(
-                    &rgb,
-                    ((rgb.width as f64 / rgb.height as f64) * size as f64) as usize,
-                    size,
-                    pil::Filter::Bicubic,
-                )
-            };
-            resized.data
-        }
-        "letterbox" => {
-            let (h, w) = (rgb.height, rgb.width);
-            let (nh, nw) = if h > w {
-                (640, (640.0 * w as f64 / h as f64) as usize)
-            } else {
-                ((640.0 * h as f64 / w as f64) as usize, 640)
-            };
-            cv::resize(
-                &cv::View { width: w, height: h, channels: 3, data: &rgb.data },
-                nw,
-                nh,
-                cv::Interpolation::Linear,
-            )
-            .data
-        }
-        "pet" => {
-            cv::resize(
-                &cv::View { width: rgb.width, height: rgb.height, channels: 3, data: &rgb.data },
-                384,
-                384,
-                cv::Interpolation::Linear,
-            )
-            .data
-        }
-        other => anyhow::bail!("unknown step {other}"),
-    };
-    std::io::stdout().write_all(&bytes)?;
-    Ok(())
-}
-
 /// `ModelTask`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Task {

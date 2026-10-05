@@ -405,9 +405,8 @@ could not be measured here: this laptop has no intel gpu.
 **Switching revision means indexing again.** The v2 clip graphs are exported anew, so their embeddings are close
 to `main`'s but not equal: on the e2e images a cosine of 0.971 on average and 0.942 at worst for images, 0.988 for
 texts. Faces come out the same. Search and duplicate detection compare stored embeddings with new ones, so a
-library indexed with `main` runs `imora refresh-smart-search`, which queues every asset again and keeps each stored
-embedding until its new one replaces it, where Smart Search's "All" deletes them all first. Immich 3.3 keeps
-`main` as its default, Imora does not.
+library indexed with `main` runs Smart Search again on all assets from the admin page. Immich 3.3 keeps `main` as its
+default, Imora does not.
 
 ### Thumbnails in linear light
 
