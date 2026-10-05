@@ -276,27 +276,34 @@ export default function Timeline(props: TimelineProps) {
 
   // `handleTimelineScroll`: the month at the top of the viewport and how far into it we are,
   // with month heights scaled so the last month ends when the scroll does.
-  const position = createMemo<ScrubberPosition>(() => {
-    const { sections, height } = anchored();
-    const maxScrollPercent = height > 0 ? (height - viewport()) / height : 0;
-    if (maxScrollPercent < 0.5) {
-      const maxScroll = height - viewport();
-      return { monthPercent: 0, overallPercent: maxScroll > 0 ? Math.min(1, contentTop() / maxScroll) : 0 };
-    }
-    let top = contentTop();
-    for (let i = 0; i < sections.length; i++) {
-      const next = top - sections[i].height * maxScrollPercent;
-      if (next < -1) {
-        const percent = Math.max(0, top / (sections[i].height * maxScrollPercent));
-        if (percent > 0.9999 && i + 1 < sections.length - 1) {
-          return { month: sections[i + 1].bucket.timeBucket, monthPercent: 0, overallPercent: 0 };
-        }
-        return { month: sections[i].bucket.timeBucket, monthPercent: percent, overallPercent: 0 };
+  const position = createMemo<ScrubberPosition>(
+    () => {
+      const { sections, height } = anchored();
+      const maxScrollPercent = height > 0 ? (height - viewport()) / height : 0;
+      if (maxScrollPercent < 0.5) {
+        const maxScroll = height - viewport();
+        return { monthPercent: 0, overallPercent: maxScroll > 0 ? Math.min(1, contentTop() / maxScroll) : 0 };
       }
-      top = next;
-    }
-    return { month: sections.at(-1)?.bucket.timeBucket, monthPercent: 1, overallPercent: 0 };
-  });
+      let top = contentTop();
+      for (let i = 0; i < sections.length; i++) {
+        const next = top - sections[i].height * maxScrollPercent;
+        if (next < -1) {
+          const percent = Math.max(0, top / (sections[i].height * maxScrollPercent));
+          if (percent > 0.9999 && i + 1 < sections.length - 1) {
+            return { month: sections[i + 1].bucket.timeBucket, monthPercent: 0, overallPercent: 0 };
+          }
+          return { month: sections[i].bucket.timeBucket, monthPercent: percent, overallPercent: 0 };
+        }
+        top = next;
+      }
+      return { month: sections.at(-1)?.bucket.timeBucket, monthPercent: 1, overallPercent: 0 };
+    },
+    {
+      // a new object every run, equal when the three numbers are, so the scrubber only hears real moves.
+      equals: (a, b) =>
+        a.month === b.month && a.monthPercent === b.monthPercent && a.overallPercent === b.overallPercent,
+    },
+  );
 
   // `onScrub`: jumps to the same percentage of the real month.
   const scrub = ({ month, monthPercent, overallPercent }: ScrubberPosition) => {

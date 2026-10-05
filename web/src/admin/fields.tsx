@@ -176,15 +176,16 @@ export function TextList(props: {
   return (
     <div class="flex flex-col gap-1.5 py-2">
       <span class="text-[13px] font-medium">{props.label}</span>
-      <For each={props.value}>
+      {/* by position: a row stays the same input while its text changes. */}
+      <For each={props.value} keyed={false}>
         {(value, index) => (
           <div class="flex gap-2">
-            <input class="field flex-1" value={value} onInput={(e) => change(index(), e.currentTarget.value)} />
+            <input class="field flex-1" value={value()} onInput={(e) => change(index, e.currentTarget.value)} />
             <button
               class="btn-quiet"
               disabled={props.value.length <= 1}
               aria-label="Remove"
-              onClick={() => props.onChange(props.value.filter((_, i) => i !== index()))}
+              onClick={() => props.onChange(props.value.filter((_, i) => i !== index))}
             >
               Remove
             </button>

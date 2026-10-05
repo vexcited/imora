@@ -3,7 +3,7 @@ import { revalidate, useNavigate, useParams } from "@solidjs/router";
 
 import { adminSettingsFor } from "../legacy";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, For, Loading, onSettled, Show, snapshot } from "solid-js";
 
 import { ApiError } from "../api";
 import { type SystemConfig, systemConfig } from "../admin/api";
@@ -555,7 +555,9 @@ export default function AdminSettings() {
   const navigate = useNavigate();
   const [config, setConfig] = createSignal<SystemConfig>();
   const [defaults, setDefaults] = createSignal<SystemConfig>();
-  const [draft, setDraft] = createSignal<SystemConfig>();
+  // the edited config, a store so a field's write reaches only what reads that field.
+  const [draft, setDraft] = createStore<SystemConfig>({} as SystemConfig);
+  const [loaded, setLoaded] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
 
@@ -563,8 +565,9 @@ export default function AdminSettings() {
     Promise.all([systemConfig.get(), systemConfig.defaults()]).then(
       ([current, fallback]) => {
         setConfig(current);
-        setDraft(structuredClone(current));
+        setDraft(() => structuredClone(current));
         setDefaults(fallback);
+        setLoaded(true);
       },
       (e) => setError(message(e)),
     );
@@ -582,35 +585,33 @@ export default function AdminSettings() {
   const label = () => ADMIN_SETTINGS.find((item) => item.href.endsWith(`/${params.section}`))?.label ?? "Settings";
   const dirty = createMemo(() => {
     const s = section();
-    const d = draft();
     const c = config();
-    return !!(s && d && c && s.paths.some((path) => JSON.stringify(get(d, path)) !== JSON.stringify(get(c, path))));
+    return !!(
+      s &&
+      loaded() &&
+      c &&
+      s.paths.some((path) => JSON.stringify(get(draft, path)) !== JSON.stringify(get(c, path)))
+    );
   });
 
-  // signal writes apply on the next flush, so writes made in a row build on the pending draft rather
-  // than on `draft()`, which would still be the old one and drop all but the last write.
+  // writes the one value at `path` into the draft.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let pending: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const set = (path: string, value: any) => {
-    if (!pending) queueMicrotask(() => (pending = null));
-    const next = structuredClone(pending ?? draft()!);
-    pending = next;
-    const keys = path.split(".");
-    let target = next;
-    for (const key of keys.slice(0, -1)) target = target[key];
-    target[keys.at(-1)!] = value;
-    setDraft(next);
-  };
+  const set = (path: string, value: any) =>
+    setDraft((d) => {
+      const keys = path.split(".");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let target: any = d;
+      for (const key of keys.slice(0, -1)) target = target[key];
+      target[keys.at(-1)!] = value;
+    });
 
   const save = async () => {
-    const d = draft();
-    if (!d) return;
+    if (!loaded()) return;
     setBusy(true);
     try {
-      const saved = await systemConfig.save(d);
+      const saved = await systemConfig.save(snapshot(draft));
       setConfig(saved);
-      setDraft(structuredClone(saved));
+      setDraft(() => structuredClone(saved));
       revalidate([getFeatures.key, getServerConfig.key]);
       toast("Settings saved");
     } catch (e) {
@@ -620,19 +621,12 @@ export default function AdminSettings() {
     }
   };
 
-  // one write, solid applies signal writes on the next flush so chained `set` calls would lose all but the last.
+  // the section's values back to the defaults.
   const reset = () => {
     const s = section();
-    const d = defaults();
-    if (!s || !d) return;
-    const next = structuredClone(draft()!);
-    for (const path of s.paths) {
-      const keys = path.split(".");
-      let target = next;
-      for (const key of keys.slice(0, -1)) target = target[key];
-      target[keys.at(-1)!] = structuredClone(get(d, path));
-    }
-    setDraft(next);
+    const fallback = defaults();
+    if (!s || !fallback) return;
+    for (const path of s.paths) set(path, structuredClone(get(fallback, path)));
   };
 
   return (
@@ -665,39 +659,38 @@ export default function AdminSettings() {
 
       <Show when={error()}>{(e) => <Alert message={e()} />}</Show>
       <Show
-        when={draft()}
+        when={loaded()}
         fallback={
           <Show when={!error()}>
             <Spinner />
           </Show>
         }
       >
-        {(d) => (
-          <Show when={section()} fallback={<Alert message="This settings page does not exist." />}>
-            {(s) => (
-              <>
-                {s().render(d(), set, save)}
-                <div class="sticky bottom-4 flex justify-end gap-2">
-                  <div class="surface flex gap-2 p-2 shadow-lg shadow-black/10 dark:shadow-black/50">
-                    <button class="btn-quiet" onClick={reset} disabled={busy()}>
-                      Reset to defaults
-                    </button>
-                    <button
-                      class="btn-quiet"
-                      onClick={() => setDraft(structuredClone(config()!))}
-                      disabled={busy() || !dirty()}
-                    >
-                      Discard
-                    </button>
-                    <button class="btn-primary py-2" onClick={save} disabled={busy() || !dirty()}>
-                      Save
-                    </button>
-                  </div>
+        {/* keyed: a section's fields are built once when it opens, then follow the draft field by field. */}
+        <Show when={section()} keyed fallback={<Alert message="This settings page does not exist." />}>
+          {(s) => (
+            <>
+              {s.render(draft, set, save)}
+              <div class="sticky bottom-4 flex justify-end gap-2">
+                <div class="surface flex gap-2 p-2 shadow-lg shadow-black/10 dark:shadow-black/50">
+                  <button class="btn-quiet" onClick={reset} disabled={busy()}>
+                    Reset to defaults
+                  </button>
+                  <button
+                    class="btn-quiet"
+                    onClick={() => setDraft(() => structuredClone(config()!))}
+                    disabled={busy() || !dirty()}
+                  >
+                    Discard
+                  </button>
+                  <button class="btn-primary py-2" onClick={save} disabled={busy() || !dirty()}>
+                    Save
+                  </button>
                 </div>
-              </>
-            )}
-          </Show>
-        )}
+              </div>
+            </>
+          )}
+        </Show>
       </Show>
     </div>
   );

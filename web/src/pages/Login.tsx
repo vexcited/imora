@@ -1,5 +1,5 @@
 import { revalidate, useNavigate, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, onSettled, Loading, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Loading, Show } from "solid-js";
 import IconKey from "~icons/tabler/key";
 
 import { ApiError, auth, continueUrl, type LoginResponse } from "../api";
@@ -68,20 +68,27 @@ function LoginOptions() {
     }
   };
 
-  // decides how to log in once the server features are known.
-  onSettled(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.has("code") || params.has("error")) {
-      void finishOAuth();
-    } else if (
-      config().isInitialized &&
-      !me() &&
-      features().oauth &&
-      (search.autoLaunch === "1" || (features().oauthAutoLaunch && search.autoLaunch !== "0"))
-    ) {
-      void startOAuth();
-    }
-  });
+  // decides how to log in once the server features are known: the compute waits for them, the
+  // effect acts on the first decision only.
+  let decided = false;
+  createEffect(
+    () => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("code") || params.has("error")) return "callback";
+      const launch =
+        config().isInitialized &&
+        !me() &&
+        features().oauth &&
+        (search.autoLaunch === "1" || (features().oauthAutoLaunch && search.autoLaunch !== "0"));
+      return launch ? "launch" : "none";
+    },
+    (decision) => {
+      if (decided) return;
+      decided = true;
+      if (decision === "callback") void finishOAuth();
+      else if (decision === "launch") void startOAuth();
+    },
+  );
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
