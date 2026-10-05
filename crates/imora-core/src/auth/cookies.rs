@@ -6,13 +6,13 @@ use axum::{
 };
 use jiff::{SignedDuration, Timestamp};
 
-pub const ACCESS_TOKEN: &str = "immich_access_token";
-pub const AUTH_TYPE: &str = "immich_auth_type";
-pub const IS_AUTHENTICATED: &str = "immich_is_authenticated";
-pub const OAUTH_STATE: &str = "immich_oauth_state";
-pub const OAUTH_CODE_VERIFIER: &str = "immich_oauth_code_verifier";
-pub const SHARED_LINK_TOKEN: &str = "immich_shared_link_token";
-pub const MAINTENANCE_TOKEN: &str = "immich_maintenance_token";
+pub const ACCESS_TOKEN: &str = "imora_access_token";
+pub const AUTH_TYPE: &str = "imora_auth_type";
+pub const IS_AUTHENTICATED: &str = "imora_is_authenticated";
+pub const OAUTH_STATE: &str = "imora_oauth_state";
+pub const OAUTH_CODE_VERIFIER: &str = "imora_oauth_code_verifier";
+pub const SHARED_LINK_TOKEN: &str = "imora_shared_link_token";
+pub const MAINTENANCE_TOKEN: &str = "imora_maintenance_token";
 
 pub const AUTH_TYPE_PASSWORD: &str = "password";
 pub const AUTH_TYPE_OAUTH: &str = "oauth";
@@ -85,8 +85,8 @@ mod tests {
     #[test]
     fn writes_express_cookies() {
         let cookies = SetCookies::default().set(OAUTH_CODE_VERIFIER, None, true).clear(&[OAUTH_STATE]);
-        assert!(cookies.0[0].starts_with("immich_oauth_code_verifier=j%3Anull; Max-Age=34560000; Path=/; Expires="));
+        assert!(cookies.0[0].starts_with("imora_oauth_code_verifier=j%3Anull; Max-Age=34560000; Path=/; Expires="));
         assert!(cookies.0[0].ends_with(" GMT; HttpOnly; Secure; SameSite=Lax"));
-        assert_eq!(cookies.0[1], "immich_oauth_state=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(cookies.0[1], "imora_oauth_state=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
     }
 }

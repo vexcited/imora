@@ -330,7 +330,7 @@ async fn upload(State(state): State<AppState>, request: Request) -> ApiResult<Re
 
     let auth = Auth::<Shared<perm::AssetUpload>>::from_request_parts(&mut parts, &state).await?;
 
-    let checksum = parts.headers.get("x-immich-checksum").and_then(|v| v.to_str().ok());
+    let checksum = parts.headers.get("x-imora-checksum").and_then(|v| v.to_str().ok());
     if let Some(duplicate) = upload::duplicate_by_header(&state, &auth, checksum).await? {
         return Ok((StatusCode::OK, Json(duplicate)).into_response());
     }
@@ -525,13 +525,13 @@ struct HlsInitSegment(Option<i64>);
 
 impl Dto for HlsPosition {
     fn validate(v: &mut Validator) -> Self {
-        Self(v.coerced_number("x-immich-hls-pos", 0.0, f64::MAX, true))
+        Self(v.coerced_number("x-imora-hls-pos", 0.0, f64::MAX, true))
     }
 }
 
 impl Dto for HlsInitSegment {
     fn validate(v: &mut Validator) -> Self {
-        Self(v.optional_coerced_int("x-immich-hls-msn", 0, i64::MAX))
+        Self(v.optional_coerced_int("x-imora-hls-msn", 0, i64::MAX))
     }
 }
 

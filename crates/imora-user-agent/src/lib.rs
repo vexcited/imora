@@ -69,10 +69,10 @@ fn joined(headers: &HeaderMap, name: &str) -> String {
     headers.get_all(name).iter().map(|v| latin1(v.as_bytes())).collect::<Vec<_>>().join(", ")
 }
 
-/// mobile apps send `immich-ios/1.2.3`, older builds `Immich_iOS_1.2.3`.
+/// mobile apps send `imora-ios/1.2.3`, older builds `Imora_iOS_1.2.3`.
 fn app_version(ua: &str) -> Option<String> {
     static PATTERNS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
-        [r"^immich-(?:android|ios|unknown)\/(.+)$", r"^Immich_(?:Android|iOS|Unknown)_(.+)$"]
+        [r"^imora-(?:android|ios|unknown)\/(.+)$", r"^Imora_(?:Android|iOS|Unknown)_(.+)$"]
             .map(|source| Regex::new(source, "").unwrap())
     });
 
@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn reads_mobile_app_headers() {
         let mut headers = HeaderMap::new();
-        headers.insert("user-agent", HeaderValue::from_static("immich-ios/3.1.0"));
+        headers.insert("user-agent", HeaderValue::from_static("imora-ios/3.1.0"));
         headers.insert("devicemodel", HeaderValue::from_static("iPhone16,1"));
         headers.insert("devicetype", HeaderValue::from_static("iOS"));
 
@@ -230,7 +230,7 @@ mod tests {
     fn reads_headers_like_node() {
         let mut headers = HeaderMap::new();
         headers.append("user-agent", HeaderValue::from_bytes(b"Dart/3.5 (dart:io) \xe9").unwrap());
-        headers.append("user-agent", HeaderValue::from_static("immich-ios/1.0.0"));
+        headers.append("user-agent", HeaderValue::from_static("imora-ios/1.0.0"));
         headers.append("devicemodel", HeaderValue::from_static("Pixel 9"));
         headers.append("devicemodel", HeaderValue::from_static("Pixel 10"));
 

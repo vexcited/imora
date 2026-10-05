@@ -1,4 +1,4 @@
-// thin client for the immich compatible api served under `/api`.
+// thin client for the imora api served under `/api`.
 
 export class ApiError extends Error {
   constructor(

@@ -121,7 +121,7 @@ pub async fn route_errors(matched: Option<MatchedPath>, request: Request, next: 
 pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
     let path = path.strip_prefix("/api").unwrap_or(path).trim_end_matches('/');
     let name = match (method.as_str(), path) {
-        ("GET", "/.well-known/immich") => "getImmichWellKnown",
+        ("GET", "/.well-known/imora") => "getImoraWellKnown",
         ("GET", "/custom.css") => "getCustomCss",
         ("GET", "/queues") => "getQueues",
         ("GET", p) if p.starts_with("/queues/") && p.ends_with("/jobs") => "getQueueJobs",

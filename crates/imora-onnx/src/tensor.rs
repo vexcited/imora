@@ -249,7 +249,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn narrow_clamps_like_immich() {
+    fn narrow_clamps_like_upstream() {
         assert_eq!(narrow(1e-9).to_bits(), 1);
         assert_eq!(narrow(-1e-9).to_bits(), 0x8001);
         assert_eq!(narrow(1e6).to_f32(), 65504.0);

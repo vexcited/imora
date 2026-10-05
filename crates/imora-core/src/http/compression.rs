@@ -28,7 +28,7 @@ static DB: LazyLock<HashMap<&'static str, bool>> = LazyLock::new(|| {
 
 /// requests gallery hands to nest, past its web app: the api and the two root controllers.
 fn behind_compression(path: &str) -> bool {
-    path == "/api" || path.starts_with("/api/") || path == "/.well-known/immich" || path == "/custom.css"
+    path == "/api" || path.starts_with("/api/") || path == "/.well-known/imora" || path == "/custom.css"
 }
 
 pub async fn compress(request: Request, next: Next) -> Response {

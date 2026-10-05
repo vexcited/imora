@@ -1,5 +1,5 @@
 [Unit]
-Description=Imora, an immich compatible server
+Description=Imora, a photo and video server
 After=network.target postgresql.service redis-server.service imora-ml.service
 Wants=postgresql.service redis-server.service imora-ml.service
 

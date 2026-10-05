@@ -58,6 +58,11 @@ Make a database dump before anything, Imora has no backup feature:
 docker exec -t immich_postgres pg_dumpall --clean --if-exists --username=postgres | gzip > dump.sql.gz
 ```
 
+On its first start Imora renames what Immich named after itself: the database function `immich_uuid_v7`
+becomes `imora_uuid_v7`, with the triggers that call it, the `.immich` markers of the storage folders become
+`.imora`, and the queues move from `immich_bull` to `imora_bull` in redis. Gallery and Immich do not start on that
+database afterwards without renaming them back, and their mobile apps do not connect to Imora.
+
 ### Environment variables
 
 Immich's and Gallery's `IMMICH_*` variables are named `IMORA_*` in Imora, which warns about any `IMMICH_*` one
@@ -76,7 +81,8 @@ sed -i 's/^IMMICH_/IMORA_/' .env
 2. In `docker-compose.yml`, replace the server image with `code.vexcited.com/imora/imora:<version>` and the
    machine learning one with `code.vexcited.com/imora/imora-ml:<version>`, adding `-cuda` or `-openvino` when the
    old one had it. Keep the volumes, the database and redis services as they are: the media stays mounted at
-   `/data`, where the database's paths point.
+   `/data`, where the database's paths point. Rename the `immich-machine-learning` service to
+   `imora-machine-learning`, the url Imora's settings default to, or set that url in the admin settings.
 3. Rename the variables in `.env` as above. In the machine learning service, `IMMICH_PORT` becomes
    `IMORA_ML_PORT`.
 4. `docker compose up -d`.
@@ -140,7 +146,7 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
 - password login, logout, token validation, change password
 - OAuth / OpenID Connect: authorize with PKCE, callback, account link and unlink, mobile redirect,
   back-channel logout, RP initiated logout with `id_token_hint`
-- sessions (cookies, bearer, `x-immich-*` headers), child sessions, PIN code and locked sessions
+- sessions (cookies, bearer, `x-imora-*` headers), child sessions, PIN code and locked sessions
 - API keys with permission checks
 - `/server/{ping,version,config,features,about}`, `/users/me` and `/users/:id/profile-image`,
   OAuth logins sync the storage quota and label claims on every login like Immich 3.3, and import the provider `picture` claim as a thumbnail in the configured format when
@@ -169,7 +175,7 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
   from the web app.
 
 - uploads: `POST /assets` (multer and busboy ported, so malformed forms, field order, latin1 file names
-  and every error answer like gallery), the `x-immich-checksum` and constraint duplicate paths, quota,
+  and every error answer like gallery), the `x-imora-checksum` and constraint duplicate paths, quota,
   live photo links, shared link uploads, `POST /assets/bulk-upload-check`, `GET /server/media-types`
   and `POST/DELETE /users/profile-image` through the same libvips pipeline as gallery's. The web app
   uploads from the header button, drag and drop (folders too) or paste, hashes each file in a worker
@@ -346,9 +352,9 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
   External libraries and backups are not ported. Like gallery, imora needs its redis (`REDIS_*`, `redis:6379`
   by default) and always queues the jobs gallery's api queues. `IMORA_WORKERS_INCLUDE` and
   `IMORA_WORKERS_EXCLUDE`, Gallery's `IMMICH_WORKERS_*`, pick which of its two workers the process runs: `api` serves http and websockets,
-  `microservices` works the queues, both by default. The queues are gallery's own (`immich_bull` in gallery's
-  redis), so imora can take over gallery's pending work or share it with gallery's workers. Production runs
-  both, in place of gallery's workers.
+  `microservices` works the queues, both by default. The queues are gallery's, under imora's prefix (`imora_bull`): an
+  immich or gallery install's `immich_bull` keys are renamed on the first start, so its pending work carries over.
+  Production runs both workers.
 
 ## API compatibility
 
@@ -357,11 +363,13 @@ done, partial or missing in Imora. Features Imora will not implement (external l
 workflows, Takeout and iCloud imports, licensing, folders, tags, partners, user groups and the Android APK links) are
 kept apart under "Not planned" at its end.
 
-Imora answers exactly like Noodle Gallery 5.7.0 on the routes it implements, except that it reports its own
-version (0.0.0) and checks for releases at https://code.vexcited.com/imora/imora: status codes,
-bodies, validation errors (zod issues), json syntax errors (v8 messages), cookies, ETags,
-the helmet and correlation id headers, and the express 404 page. Tokens, API keys, PIN codes and
-passwords are stored the same way, so a session or key made by one server works on the other.
+Imora answers like Noodle Gallery 5.7.0 on the routes it implements, except that it reports its own
+version (0.0.0), checks for releases at https://code.vexcited.com/imora/imora, and uses its own names where
+Gallery uses Immich's: the `x-imora-*` headers, the `imora_*` cookies, `/.well-known/imora` and the
+`app.imora:///oauth-callback` mobile redirect. Status codes, bodies, validation errors (zod issues), json syntax
+errors (v8 messages), ETags, the helmet and correlation id headers and the express 404 page are Gallery's.
+Tokens, API keys, PIN codes and passwords are stored the same way, so a database taken over from Gallery keeps
+its sessions and keys. The official Immich and Gallery apps do not connect to Imora, its own apps do.
 This was checked against Gallery 5.7.0 by replaying full auth flows, single requests, every job and the socket
 traffic on both servers sharing one database, and diffing the answers, the rows and the files left behind, see
 `docs/comparison.md`. What stays in the repository are the recorded answers the tests replay:

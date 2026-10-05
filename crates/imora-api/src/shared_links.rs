@@ -30,7 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/assets", axum::routing::put(add_assets).delete(remove_assets))
 }
 
-/// the tokens of the links a visitor unlocked, `immich_shared_link_token` split on commas.
+/// the tokens of the links a visitor unlocked, `imora_shared_link_token` split on commas.
 fn tokens(headers: &HeaderMap) -> Vec<String> {
     let jar = CookieJar::from_headers(headers);
     let Some(cookie) = jar.get(cookies::SHARED_LINK_TOKEN) else {

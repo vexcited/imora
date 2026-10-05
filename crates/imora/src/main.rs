@@ -35,6 +35,12 @@ async fn main() -> anyhow::Result<()> {
     let in_maintenance = mode["isMaintenanceMode"].as_bool() == Some(true);
     let worker = in_maintenance.then(|| maintenance::Worker::new(&mode));
     let state = AppState::new(db, config.clone(), worker.clone())?;
+    // what an immich or gallery install named after immich, renamed before anything reads it.
+    let markers = maintenance::rename_upstream_markers(&config.media_location).await;
+    let queues = state.jobs.rename_upstream_queues().await?;
+    if markers + queues > 0 {
+        tracing::info!("Renamed {markers} storage markers and {queues} queue keys from immich's names");
+    }
 
     let mut app = if let Some(worker) = &worker {
         tracing::info!("Starting maintenance worker");

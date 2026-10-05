@@ -27,7 +27,7 @@ use imora_core::{
     users::{self, NewSession, NewUser},
 };
 
-const MOBILE_REDIRECT: &str = "app.immich:///oauth-callback";
+const MOBILE_REDIRECT: &str = "app.imora:///oauth-callback";
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 pub fn router() -> Router<AppState> {
@@ -510,7 +510,7 @@ mod tests {
     fn overrides_mobile_redirects() {
         let config = config("https://photos.example.com/api/oauth/mobile-redirect");
         assert_eq!(
-            resolve_redirect_uri(&config, "app.immich:///oauth-callback?code=1&state=2"),
+            resolve_redirect_uri(&config, "app.imora:///oauth-callback?code=1&state=2"),
             "https://photos.example.com/api/oauth/mobile-redirect?code=1&state=2"
         );
         assert_eq!(

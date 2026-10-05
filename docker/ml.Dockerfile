@@ -63,7 +63,7 @@ ENV IMMICH_BUILD= \
   IMORA_SOURCE_URL=${SERVER_URL}/${REPOSITORY}/commit/${BUILD_SOURCE_COMMIT}
 
 LABEL org.opencontainers.image.title="imora-ml" \
-  org.opencontainers.image.description="Imora's machine learning service, a Rust port of Immich's, on onnx runtime (${VARIANT})." \
+  org.opencontainers.image.description="Imora's machine learning service, on onnx runtime (${VARIANT})." \
   org.opencontainers.image.source="https://code.vexcited.com/imora/imora" \
   org.opencontainers.image.url="https://code.vexcited.com/imora/imora" \
   org.opencontainers.image.licenses="AGPL-3.0-only" \

@@ -126,7 +126,7 @@ pub fn maintenance_router(web: &Web) -> Router<AppState> {
         let html = html.clone();
         async move {
             let url = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
-            let excluded = ["/.well-known/immich", "/custom.css", "/favicon.ico"].iter().any(|p| url.starts_with(p));
+            let excluded = ["/.well-known/imora", "/custom.css", "/favicon.ico"].iter().any(|p| url.starts_with(p));
             if url.starts_with("/api") || method != axum::http::Method::GET || excluded {
                 return imora_core::http::middleware::not_found(method, axum::extract::OriginalUri(uri)).await;
             }

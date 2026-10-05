@@ -23,10 +23,10 @@ use crate::{
 
 pub mod header {
     pub const API_KEY: &str = "x-api-key";
-    pub const USER_TOKEN: &str = "x-immich-user-token";
-    pub const SESSION_TOKEN: &str = "x-immich-session-token";
-    pub const SHARED_LINK_KEY: &str = "x-immich-share-key";
-    pub const SHARED_LINK_SLUG: &str = "x-immich-share-slug";
+    pub const USER_TOKEN: &str = "x-imora-user-token";
+    pub const SESSION_TOKEN: &str = "x-imora-session-token";
+    pub const SHARED_LINK_KEY: &str = "x-imora-share-key";
+    pub const SHARED_LINK_SLUG: &str = "x-imora-share-slug";
 }
 
 pub mod query {

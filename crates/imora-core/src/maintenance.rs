@@ -145,7 +145,22 @@ pub fn login_url(config: &Value, secret: &str, username: &str) -> String {
     format!("{base}/maintenance?token={}", sign(secret, username))
 }
 
-/// `detectPriorInstall`: each storage folder, whether its `.immich` marker reads and rewrites, and
+/// the `.immich` markers an immich or gallery install left in the storage folders, renamed `.imora`.
+pub async fn rename_upstream_markers(media_location: &std::path::Path) -> usize {
+    let mut renamed = 0;
+    for folder in FOLDERS {
+        let (old, new) = (media_location.join(folder).join(".immich"), media_location.join(folder).join(".imora"));
+        if tokio::fs::try_exists(&old).await.unwrap_or(false) && !tokio::fs::try_exists(&new).await.unwrap_or(true) {
+            match tokio::fs::rename(&old, &new).await {
+                Ok(()) => renamed += 1,
+                Err(error) => tracing::warn!("Unable to rename {}: {error}", old.display()),
+            }
+        }
+    }
+    renamed
+}
+
+/// `detectPriorInstall`: each storage folder, whether its `.imora` marker reads and rewrites, and
 /// how many entries it holds besides the marker.
 pub async fn detect_install(state: &AppState) -> ApiResult<Value> {
     let mut storage = Vec::new();
@@ -154,11 +169,11 @@ pub async fn detect_install(state: &AppState) -> ApiResult<Value> {
         let mut entries = tokio::fs::read_dir(&path).await.map_err(ApiError::internal)?;
         let mut files = 0;
         while let Some(entry) = entries.next_entry().await.map_err(ApiError::internal)? {
-            if entry.file_name() != ".immich" {
+            if entry.file_name() != ".imora" {
                 files += 1;
             }
         }
-        let marker = path.join(".immich");
+        let marker = path.join(".imora");
         let readable = tokio::fs::read(&marker).await.is_ok();
         let writable =
             readable && tokio::fs::write(&marker, jiff::Timestamp::now().as_millisecond().to_string()).await.is_ok();

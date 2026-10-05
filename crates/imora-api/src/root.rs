@@ -19,7 +19,7 @@ use imora_core::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/.well-known/immich", get(well_known).fallback(middleware::not_found))
+        .route("/.well-known/imora", get(well_known).fallback(middleware::not_found))
         .route("/custom.css", get(custom_css).fallback(middleware::not_found))
         .route_layer(from_fn(super::route_errors))
 }

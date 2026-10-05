@@ -146,7 +146,7 @@ them it answers like Immich 3.3 rather than like Gallery:
 
 ### Outside the OpenAPI spec
 
-- [x] `/.well-known/immich`, which the mobile apps read to find the api, and `/custom.css` with the admin's custom
+- [x] `/.well-known/imora`, which imora's mobile app reads to find the api, and `/custom.css` with the admin's custom
   css, both served outside `/api` like Gallery's `AppController`.
 - [x] Express `compression` 1.8.1 on everything Nest answers: `Vary: Accept-Encoding` on compressible types (as
   mime-db 1.54 flags them), then br, gzip or deflate from 1 KB on, negotiated like negotiator 0.6.4.

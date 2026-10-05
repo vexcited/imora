@@ -2293,7 +2293,7 @@ async fn run(state: AppState, out: Out, user: Uuid, session: Uuid, types: Vec<St
     }
 
     let mut sql = Sql::default();
-    sql.push(r#"select immich_uuid_v7(now() - interval '1 millisecond')::text"#);
+    sql.push(r#"select imora_uuid_v7(now() - interval '1 millisecond')::text"#);
     let now = sql.text(&mut db).await?.unwrap_or_default();
     drop(db);
 

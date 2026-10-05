@@ -623,7 +623,7 @@ description() {
     cat <<EOF
 <div align='center'>
   <h2 style='font-size: 24px; margin: 20px 0;'>${APP} LXC</h2>
-  <p>A photo and video server compatible with Immich.</p>
+  <p>A self-hosted photo and video server.</p>
   <p><a href='${REPO_URL}' target='_blank' rel='noopener noreferrer'>Source</a>
    | <a href='http://${IP}:2283' target='_blank' rel='noopener noreferrer'>Open ${APP}</a></p>
 </div>

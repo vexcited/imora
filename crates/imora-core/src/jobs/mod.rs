@@ -2,7 +2,7 @@
 //! loop the handlers run under.
 //! like gallery's api, imora always queues. its `microservices` worker, on unless
 //! `IMORA_WORKERS_EXCLUDE` names it, works the queues. they are gallery's own, under its
-//! `immich_bull` prefix, so imora and gallery workers can share them.
+//! `imora_bull` prefix, so imora and gallery workers can share them.
 
 pub mod db;
 pub mod queues;
@@ -287,7 +287,7 @@ type Prepared = (JobItem, Map<String, Value>);
 pub struct Jobs(Arc<Inner>);
 
 /// gallery's bullmq prefix.
-const PREFIX: &str = "immich_bull";
+const PREFIX: &str = "imora_bull";
 
 struct Inner {
     microservices: bool,
@@ -314,6 +314,25 @@ impl Jobs {
         let client = &self.0.client;
         let conn = self.0.conn.get_or_try_init(|| client.get_multiplexed_async_connection()).await?;
         Ok(conn.clone())
+    }
+
+    /// the queues an immich or gallery install left under `immich_bull`, moved under imora's prefix.
+    pub async fn rename_upstream_queues(&self) -> anyhow::Result<usize> {
+        use redis::AsyncCommands;
+        let mut conn = self.connection().await?;
+        let keys: Vec<String> = {
+            let mut iter: redis::AsyncIter<String> = conn.scan_match("immich_bull:*").await?;
+            let mut keys = Vec::new();
+            while let Some(key) = iter.next_item().await {
+                keys.push(key?);
+            }
+            keys
+        };
+        for key in &keys {
+            let renamed = format!("{PREFIX}{}", &key["immich_bull".len()..]);
+            let _: bool = conn.rename_nx(key, &renamed).await?;
+        }
+        Ok(keys.len())
     }
 
     pub async fn queue_handle(&self, name: &str) -> anyhow::Result<Queue> {

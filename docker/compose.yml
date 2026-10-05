@@ -47,11 +47,6 @@ services:
       - model-cache:/cache
     env_file:
       - .env
-    networks:
-      default:
-        # the machine learning url Immich and Gallery save by default, http://immich-machine-learning:3003.
-        aliases:
-          - immich-machine-learning
     restart: always
     healthcheck:
       disable: false
@@ -82,6 +77,4 @@ services:
       disable: false
 
 volumes:
-  # Immich's compose names this volume immich_model-cache, use `name: immich_model-cache` here
-  # with `external: true` to keep the models it downloaded.
   model-cache:

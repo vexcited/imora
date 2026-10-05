@@ -1,6 +1,6 @@
 [package]
 name = "imora-user-agent"
-description = "immich's session device names, ua-parser-js 2.0.10 with javascript regex semantics"
+description = "session device names, ua-parser-js 2.0.10 with javascript regex semantics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

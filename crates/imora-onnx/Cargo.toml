@@ -1,6 +1,6 @@
 [package]
 name = "imora-onnx"
-description = "immich-model's runtime graph work on onnx files: fp16 derivation and the per provider rewrites"
+description = "the runtime graph work of the v2 model exports: fp16 derivation and the per provider rewrites"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

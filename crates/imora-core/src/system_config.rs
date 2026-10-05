@@ -59,7 +59,7 @@ pub fn defaults() -> Value {
     defaults["machineLearning"]["urls"] = json!([std::env::var("IMORA_MACHINE_LEARNING_URL")
         .ok()
         .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| "http://immich-machine-learning:3003".into())]);
+        .unwrap_or_else(|| "http://imora-machine-learning:3003".into())]);
     defaults
 }
 

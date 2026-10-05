@@ -8,7 +8,7 @@ export type AvatarUser = {
   profileChangedAt: string;
 };
 
-// the immich avatar palette, `primary` follows the imora tint.
+// the avatar palette, `primary` follows the imora tint.
 export const AVATAR_BACKGROUNDS: Record<string, string> = {
   primary: "bg-amethyst",
   pink: "bg-pink-400",

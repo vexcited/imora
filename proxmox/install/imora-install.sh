@@ -758,7 +758,7 @@ write_units() {
   UNITS_CHANGED=0
   write_if_changed /etc/systemd/system/imora.service <<EOF
 [Unit]
-Description=Imora, a photo and video server compatible with Immich
+Description=Imora, a photo and video server
 Documentation=${REPO_URL}
 After=network-online.target postgresql.service valkey-server.service redis-server.service imora-ml.service
 Wants=network-online.target imora-ml.service

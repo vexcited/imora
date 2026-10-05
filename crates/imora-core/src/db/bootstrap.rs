@@ -73,7 +73,7 @@ async fn create_if_empty(client: &Client) -> anyhow::Result<()> {
         (row.get(0), row.get(1), row.get(2), row.get(3));
     if migrated {
         tracing::debug!("database {database} has gallery's schema");
-        return Ok(());
+        return rename_upstream_function(client).await;
     }
     if tables {
         tracing::warn!("database {database} has tables but not gallery's schema, imora leaves it as it is");
@@ -93,6 +93,44 @@ async fn create_if_empty(client: &Client) -> anyhow::Result<()> {
     client.batch_execute(&sql).await?;
     client.batch_execute("commit").await?;
     tracing::info!("created gallery 5.7.0's schema in database {database}");
+    Ok(())
+}
+
+/// an immich or gallery database calls its uuid function `immich_uuid_v7`: renamed `imora_uuid_v7`,
+/// with the trigger functions and the schema tool's override that call it.
+async fn rename_upstream_function(client: &Client) -> anyhow::Result<()> {
+    let row = client
+        .query_one(
+            "select exists (select 1 from pg_proc where proname = 'immich_uuid_v7'),
+               exists (select 1 from pg_proc where proname = 'imora_uuid_v7')",
+            &[],
+        )
+        .await?;
+    let (upstream, ours): (bool, bool) = (row.get(0), row.get(1));
+    if !upstream || ours {
+        return Ok(());
+    }
+    client
+        .batch_execute(
+            "begin;
+            alter function immich_uuid_v7 rename to imora_uuid_v7;
+            do $$
+            declare f oid;
+            begin
+              for f in select p.oid from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                where n.nspname = 'public' and p.prosrc like '%immich_uuid_v7%' loop
+                execute replace(pg_get_functiondef(f), 'immich_uuid_v7', 'imora_uuid_v7');
+              end loop;
+              if to_regclass('public.migration_overrides') is not null then
+                update migration_overrides set name = 'function_imora_uuid_v7',
+                  value = replace(value::text, 'immich_uuid_v7', 'imora_uuid_v7')::jsonb
+                  where name = 'function_immich_uuid_v7';
+              end if;
+            end $$;
+            commit;",
+        )
+        .await?;
+    tracing::info!("renamed the database function immich_uuid_v7 to imora_uuid_v7");
     Ok(())
 }
 

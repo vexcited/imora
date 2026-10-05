@@ -49,7 +49,7 @@ ENV IMORA_BUILD=${BUILD_ID} \
   IMORA_SOURCE_URL=${SERVER_URL}/${REPOSITORY}/commit/${BUILD_SOURCE_COMMIT}
 
 LABEL org.opencontainers.image.title="imora" \
-  org.opencontainers.image.description="An Immich and Noodle Gallery compatible server written in Rust." \
+  org.opencontainers.image.description="Imora, a photo and video server written in Rust." \
   org.opencontainers.image.source="https://code.vexcited.com/imora/imora" \
   org.opencontainers.image.url="https://code.vexcited.com/imora/imora" \
   org.opencontainers.image.licenses="AGPL-3.0-only" \
