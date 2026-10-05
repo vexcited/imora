@@ -13,8 +13,7 @@
 # - REGISTRY_USERNAME and REGISTRY_TOKEN, a Forgejo user and one of its access tokens with the
 #   write:package scope, push the images. Without them the workflow logs in as the user who pushed
 #   the tag with the automatic token, which Forgejo may not allow to write packages.
-# The automatic token creates the release and attaches the files, it needs write access to the
-# repository's releases, which it has by default.
+# The automatic token creates the release, it has write access to the repository's releases by default.
 
 name: Release
 
@@ -25,164 +24,162 @@ on:
 
 env:
   REGISTRY: code.vexcited.com
+  REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
+  REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
   SERVER_IMAGE: code.vexcited.com/imora/imora
   ML_IMAGE: code.vexcited.com/imora/imora-ml
+  VERSION: ${{ forgejo.ref_name }}
+  PRERELEASE: ${{ contains(forgejo.ref_name, '-') }}
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
 
 jobs:
-  release:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            triple: x86_64-unknown-linux-gnu
+            ml: cpu cuda openvino
+          # Immich publishes its cuda and openvino images for amd64 only.
+          - arch: arm64
+            triple: aarch64-unknown-linux-gnu
+            ml: cpu
+    runs-on: ubuntu-${{ matrix.arch }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      RELEASE: target/${{ matrix.triple }}/release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+      - uses: https://github.com/Swatinem/rust-cache@v2
+      - uses: https://github.com/oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: https://github.com/mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: https://github.com/taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild@0.23.4
+
+      # nasm gives libjpeg-turbo its x86 simd code.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cmake nasm
+
+      - name: Build
+        run: |
+          (cd web && bun install --frozen-lockfile && bun run build)
+          # glibc 2.36 runs on debian 12 and newer.
+          cargo zigbuild --release --locked --target ${{ matrix.triple }}.2.36 --bin imora --bin imora-ml
+
+      - name: Check the binaries
+        run: |
+          set -euo pipefail
+          # at_most <binary> <glibc>: fails when the binary needs a newer glibc.
+          at_most() {
+            local found
+            found="$(objdump -T "$1" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+            echo "$1 needs glibc $found."
+            [ "$(printf '%s\n%s\n' "$found" "$2" | sort -V | tail -n 1)" = "$2" ] || { echo "::error::more than $2."; exit 1; }
+          }
+          at_most "$RELEASE/imora" 2.36
+          # the cuda image runs on ubuntu 22.04.
+          at_most "$RELEASE/imora-ml" "$([ "$ARCH" = amd64 ] && echo 2.35 || echo 2.36)"
+          # libjpeg-turbo silently builds without simd when nasm is missing.
+          nm "$RELEASE"/build/turbojpeg-sys-*/out/lib/libturbojpeg.a | grep -qE ' T jsimd_.*_(avx2|sse2|neon)$' \
+            || { echo "::error::libjpeg-turbo was built without its simd code."; exit 1; }
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="imora-$VERSION-linux-$ARCH"
+          mkdir -p "dist/$name" "docker/bin/$ARCH" docker/licenses digests
+          cp "$RELEASE/imora" "$RELEASE/imora-ml" LICENSE "dist/$name/"
+          cp "$RELEASE/imora" "$RELEASE/imora-ml" "docker/bin/$ARCH/"
+          cp LICENSE docker/licenses/
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+
+      - uses: https://github.com/docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ env.REGISTRY_USERNAME }}
+          password: ${{ env.REGISTRY_TOKEN }}
+      - uses: https://github.com/docker/setup-buildx-action@v4
+
+      # every image is pushed without a tag, its digest goes to the publish job that tags them.
+      - name: Push the images
+        run: |
+          set -euo pipefail
+          push() {
+            local name="$1" image="$2" dockerfile="$3"
+            shift 3
+            docker buildx build --platform "linux/$ARCH" --file "docker/$dockerfile" \
+              --build-arg BUILD_ID=${{ forgejo.run_number }} \
+              --build-arg BUILD_IMAGE="$VERSION" \
+              --build-arg BUILD_SOURCE_REF="$VERSION" \
+              --build-arg BUILD_SOURCE_COMMIT=${{ forgejo.sha }} \
+              --provenance=false --sbom=false \
+              --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
+              --metadata-file metadata.json "$@" docker
+            jq -er '."containerimage.digest"' metadata.json > "digests/$name-$ARCH"
+          }
+          push server "$SERVER_IMAGE" server.Dockerfile
+          for variant in ${{ matrix.ml }}; do
+            push "ml-$variant" "$ML_IMAGE" ml.Dockerfile --build-arg VARIANT="$variant"
+          done
+
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: build-${{ matrix.arch }}
+          path: |
+            dist
+            digests
+
+  publish:
+    needs: build
     runs-on: ubuntu-amd64
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Read the version
-        id: version
-        env:
-          VERSION: ${{ forgejo.ref_name }}
-        run: |
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          case "$VERSION" in
-            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
-            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
-          esac
-
-      # created once here, so the two builds attaching their files never race to create it.
-      - name: Create the release
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
-          TOKEN: ${{ forgejo.token }}
-          API: ${{ forgejo.server_url }}/api/v1/repos/${{ forgejo.repository }}/releases
-        run: |
-          set -euo pipefail
-          status="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: token $TOKEN" "$API/tags/$VERSION")"
-          if [ "$status" = 200 ]; then
-            echo "the release of $VERSION already exists."
-            exit 0
-          fi
-
-          # @mentor/release's notes: every commit since the previous release, without the release commit.
-          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "$VERSION^" 2>/dev/null || true)"
-          notes="$(git log --format='* %s' "${previous:+$previous..}$VERSION" | tail -n +2)"
-
-          body="$(jq -n --arg tag "$VERSION" --arg notes "$notes" --argjson prerelease "$PRERELEASE" \
-            '{tag_name: $tag, name: $tag, body: $notes, prerelease: $prerelease}')"
-          status="$(curl -sS -o "${RUNNER_TEMP:-/tmp}/release.json" -w '%{http_code}' -X POST \
-            -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' --data "$body" "$API")"
-          case "$status" in
-            201) echo "created the release of $VERSION." ;;
-            # a draft of this tag already exists.
-            409) echo "the release of $VERSION already exists as a draft." ;;
-            *) cat "${RUNNER_TEMP:-/tmp}/release.json"; exit 1 ;;
-          esac
-
-  amd64:
-    needs: release
-    runs-on: ubuntu-amd64
-    outputs:
-      server: ${{ steps.build.outputs.server }}
-      ml-cpu: ${{ steps.build.outputs.ml-cpu }}
-      ml-cuda: ${{ steps.build.outputs.ml-cuda }}
-      ml-openvino: ${{ steps.build.outputs.ml-openvino }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/cache@v4
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-amd64-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-amd64-
-
-      - uses: ./.forgejo/actions/build
-        id: build
+          pattern: build-*
+          merge-multiple: true
+      - uses: https://github.com/docker/login-action@v4
         with:
-          arch: amd64
-          version: ${{ needs.release.outputs.version }}
-          prerelease: ${{ needs.release.outputs.prerelease }}
-          ml-variants: cpu cuda openvino
-          registry-username: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
-          registry-token: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
+          registry: ${{ env.REGISTRY }}
+          username: ${{ env.REGISTRY_USERNAME }}
+          password: ${{ env.REGISTRY_TOKEN }}
 
-  arm64:
-    needs: release
-    runs-on: ubuntu-arm64
-    outputs:
-      server: ${{ steps.build.outputs.server }}
-      ml-cpu: ${{ steps.build.outputs.ml-cpu }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-arm64-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-arm64-
-
-      # Immich publishes its cuda and openvino images for amd64 only.
-      - uses: ./.forgejo/actions/build
-        id: build
-        with:
-          arch: arm64
-          version: ${{ needs.release.outputs.version }}
-          prerelease: ${{ needs.release.outputs.prerelease }}
-          ml-variants: cpu
-          registry-username: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
-          registry-token: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
-
-  images:
-    needs: [release, amd64, arm64]
-    runs-on: ubuntu-amd64
-    steps:
       - name: Tag the images
-        env:
-          VERSION: ${{ needs.release.outputs.version }}
-          PRERELEASE: ${{ needs.release.outputs.prerelease }}
-          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
-          SERVER_AMD64: ${{ needs.amd64.outputs.server }}
-          SERVER_ARM64: ${{ needs.arm64.outputs.server }}
-          ML_CPU_AMD64: ${{ needs.amd64.outputs.ml-cpu }}
-          ML_CPU_ARM64: ${{ needs.arm64.outputs.ml-cpu }}
-          ML_CUDA_AMD64: ${{ needs.amd64.outputs.ml-cuda }}
-          ML_OPENVINO_AMD64: ${{ needs.amd64.outputs.ml-openvino }}
         run: |
           set -euo pipefail
-          echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
-          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
-
-          # tag <image> <suffix> <digest>...: one manifest list over the digests, as <version><suffix>
-          # and, for a release, latest<suffix>.
+          # tag <image> <suffix> <digest>...: one manifest list as <version><suffix>, and latest<suffix> for a release.
           tag() {
             local image="$1" suffix="$2"
             shift 2
-            local tags=(--tag "$image:$VERSION$suffix") sources=()
-            if [ "$PRERELEASE" != true ]; then tags+=(--tag "$image:latest$suffix"); fi
-            for digest in "$@"; do
-              if [ -z "$digest" ]; then
-                echo "::error::a digest of $image is missing."
-                exit 1
-              fi
-              sources+=("$image@$digest")
-            done
-            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
-            docker buildx imagetools inspect "$image:$VERSION$suffix"
+            local args=(--tag "$image:$VERSION$suffix")
+            if [ "$PRERELEASE" != true ]; then args+=(--tag "$image:latest$suffix"); fi
+            for digest in "$@"; do args+=("$image@$(cat "digests/$digest")"); done
+            docker buildx imagetools create "${args[@]}"
           }
+          tag "$SERVER_IMAGE" "" server-amd64 server-arm64
+          tag "$ML_IMAGE" "" ml-cpu-amd64 ml-cpu-arm64
+          tag "$ML_IMAGE" -cuda ml-cuda-amd64
+          tag "$ML_IMAGE" -openvino ml-openvino-amd64
 
-          tag "$SERVER_IMAGE" "" "$SERVER_AMD64" "$SERVER_ARM64"
-          tag "$ML_IMAGE" "" "$ML_CPU_AMD64" "$ML_CPU_ARM64"
-          tag "$ML_IMAGE" -cuda "$ML_CUDA_AMD64"
-          tag "$ML_IMAGE" -openvino "$ML_OPENVINO_AMD64"
+      # @mentor/release's notes: every commit since the previous release, without the release commit.
+      - name: Write the release notes
+        id: notes
+        run: |
+          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "$VERSION^" 2>/dev/null || true)"
+          { echo 'notes<<EOF'; git log --format='* %s' "${previous:+$previous..}$VERSION" | tail -n +2; echo EOF; } >> "$GITHUB_OUTPUT"
+
+      - uses: https://data.forgejo.org/actions/forgejo-release@v2
+        with:
+          direction: upload
+          release-dir: dist
+          release-notes: ${{ steps.notes.outputs.notes }}
+          prerelease: ${{ env.PRERELEASE }}
