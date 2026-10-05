@@ -8,8 +8,6 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, For, Loading, Show } from "solid-js";
 import IconArrowLeft from "~icons/tabler/arrow-left";
 import IconArrowRight from "~icons/tabler/arrow-right";
-import IconBrandGithub from "~icons/tabler/brand-github";
-import IconBrandPlay from "~icons/tabler/brand-google-play";
 import IconBrandApple from "~icons/tabler/brand-apple";
 import IconCloudCheck from "~icons/tabler/cloud-check";
 import IconMobile from "~icons/tabler/device-mobile-down";
@@ -295,9 +293,7 @@ function Template(props: {
   };
   return (
     <div class="flex flex-col gap-2">
-      <p>
-        When enabled, this feature will auto-organize files based on a user-defined template.
-      </p>
+      <p>When enabled, this feature will auto-organize files based on a user-defined template.</p>
       <Show when={value()} fallback={<Spinner />}>
         {(current) => (
           <StorageTemplate
@@ -354,7 +350,7 @@ function Backup() {
   );
 }
 
-/** gallery's app download modal: the compatible mobile apps. */
+/** the app download modal: imora's ios app, in beta on testflight. */
 function MobileApp() {
   const [open, setOpen] = createSignal(false);
   onCleanup(() => setOpen(false));
@@ -369,23 +365,13 @@ function MobileApp() {
       <p>Download the companion mobile app using the following options</p>
       <button class="btn-primary w-full" onClick={() => setOpen(true)}>
         <IconMobile class="size-4.5" />
-        App Stores
+        iOS app
       </button>
       <Dialog open={open()} title="App download links" onClose={() => setOpen(false)}>
         <div class="flex flex-col gap-3 py-2">
           {link(
-            "https://github.com/open-noodle/gallery/releases",
-            "Get it on GitHub",
-            <IconBrandGithub class="size-4.5" />,
-          )}
-          {link(
-            "https://play.google.com/store/apps/details?id=de.opennoodle.gallery",
-            "Get it on Google Play",
-            <IconBrandPlay class="size-4.5" />,
-          )}
-          {link(
-            "https://apps.apple.com/us/app/noodle-gallery/id6761776289",
-            "Download on the App Store",
+            "https://testflight.apple.com/join/ZDugJf3Y",
+            "Join the iOS beta on TestFlight",
             <IconBrandApple class="size-4.5" />,
           )}
         </div>
