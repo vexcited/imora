@@ -304,17 +304,17 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
   rust, in place of the fork's python service: clip image and text embeddings (with the nllb language
   table), face detection and recognition (scrfd and arcface), ocr (pp-ocrv5 detection and
   recognition), and the fork's pet detection and recognition. It loads the same models from
-  hugging face and rapidocr, runs them through onnx runtime with the same execution providers
+  hugging face, runs them through onnx runtime with the same execution providers
   (openvino, cuda, rocm, cpu) and options, and unloads idle models the same way. The image
   preprocessing ports what the python code leans on, pillow's resampling, the opencv and numpy
   routines, openblas's small solves and numpy's float32 `exp` and sorts, so on 453 previews from the
-  library every answer is byte for byte the one the python service gives. The clip, face and ocr models follow
+  library every answer was byte for byte the one the python service gives on `main`. The clip, face and ocr models follow
   Immich 3.3's service, byte for byte on its own onnx runtime: one graph per input shape where a provider
   compiles fixed shapes (openvino, cuda, tensorrt rtx), faces recognized four at a time and text lines six at a
   time, ocr widths and canvases from Immich's buckets, denormals flushed, Immich's optimizer exclusions, four
   threads for text search, models that load side by side, preloaded models kept, memory handed back after five
-  idle seconds, and the TensorRT-RTX plugin first when its library sits beside onnx runtime. Immich's `v2` model
-  exports run with `MACHINE_LEARNING_MODEL_REVISION=v2`: `crates/imora-onnx` ports the runtime half of Immich's
+  idle seconds, and the TensorRT-RTX plugin first when its library sits beside onnx runtime. It always runs Immich's `v2`
+  model exports, Gallery's pet models aside, which only exist as `main`: `crates/imora-onnx` ports the runtime half of Immich's
   `immich-model` library, the fp16 derivation every provider but the cpu gets and each provider's graph rewrites,
   on the onnx protobuf itself, once per model in a child process. Its graphs are bit for bit those of
   `immich-model` on 16 model towers and 6 providers, checked by `dev/onnx-parity/parity.sh`. `dev/ml-parity.ts`
@@ -475,8 +475,7 @@ learning, so the service can run on any machine with a faster cpu or a gpu. Buil
 | `MACHINE_LEARNING_CACHE_FOLDER` | `~/.cache/immich_ml` | where models are downloaded |
 | `IMORA_ONNXRUNTIME_PATH` | `libonnxruntime.so` (`.dylib` on macos) | the onnx runtime library, a build with the execution providers wanted (openvino, cuda, rocm) |
 | `IMORA_TENSORRT_RTX_PATH` | beside onnx runtime | the `onnxruntime-ep-nv-tensorrt-rtx` plugin, used before cuda on ampere and newer gpus |
-| `MACHINE_LEARNING_MODEL_REVISION` | `main` | `v2` for Immich 3.3's newer exports, faster on gpus (see `docs/benchmarks.md`). Their clip embeddings differ from `main`'s, so switching means running Smart Search again on every asset |
-| `MACHINE_LEARNING_OPENVINO_PRECISION` | `FP32` on `main`, the device's own on `v2` | the precision openvino runs at, imora's own |
+| `MACHINE_LEARNING_OPENVINO_PRECISION` | the device's own | the precision openvino runs at, imora's own; the pet models run at `FP32` |
 | `MACHINE_LEARNING_*` | gallery's | the rest of gallery's settings: idle unloading, preloading, threads and device |
 
 Then add its url (for example `http://gpu-box:3003`) in System settings > Machine learning. Imora pings

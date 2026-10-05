@@ -156,6 +156,9 @@ pub fn clean_name(name: &str) -> String {
 }
 
 /// gallery's `Settings`, `MACHINE_LEARNING_*` variables with pydantic's parsing.
+/// the revision of immich's exports imora runs, its `v2` ones: fp16 on the gpus and faster everywhere.
+pub const MODEL_REVISION: &str = "v2";
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub cache_folder: PathBuf,
@@ -177,8 +180,6 @@ pub struct Settings {
     pub preload_ocr_max_resolution: u32,
     /// `MACHINE_LEARNING_MODEL_ORGANIZATION`, the hugging face organization models come from.
     pub model_organization: String,
-    /// `MACHINE_LEARNING_MODEL_REVISION`: `main` for the exports gallery runs, `v2` for the newer ones.
-    pub model_revision: String,
     pub host: String,
     pub port: u16,
     /// imora's own: where `libonnxruntime` is, gallery's python package ships one.
@@ -204,11 +205,6 @@ fn env_number<T: std::str::FromStr>(name: &str) -> Option<T> {
 }
 
 impl Settings {
-    /// `legacy_models`: the exports from before the `v2` revision.
-    pub fn legacy_models(&self) -> bool {
-        self.model_revision == "main"
-    }
-
     pub fn from_env() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         let mut preload = Vec::new();
@@ -248,7 +244,6 @@ impl Settings {
             max_batch_pet_recognition: env_number("MACHINE_LEARNING_MAX_BATCH_SIZE__PET_RECOGNITION"),
             preload_ocr_max_resolution: env_number("MACHINE_LEARNING_PRELOAD__OCR__MAX_RESOLUTION").unwrap_or(736),
             model_organization: env("MACHINE_LEARNING_MODEL_ORGANIZATION").unwrap_or_else(|| "immich-app".into()),
-            model_revision: env("MACHINE_LEARNING_MODEL_REVISION").unwrap_or_else(|| "main".into()),
             host: env("IMORA_ML_HOST").unwrap_or_else(|| "[::]".into()),
             port: env_number("IMORA_ML_PORT").unwrap_or(3003),
             onnxruntime: env("IMORA_ONNXRUNTIME_PATH").unwrap_or_else(|| default_library.into()),

@@ -1,4 +1,4 @@
-// `TextDetector` and `TextRecognizer`, paddle's pp-ocrv5 through rapidocr's files: a db detector
+// `TextDetector` and `TextRecognizer`, paddle's pp-ocrv5 as immich exports it: a db detector
 // over a lanczos resized image, then a ctc recognizer on each box cut out upright.
 
 use anyhow::anyhow;
@@ -57,19 +57,6 @@ impl Texts {
     pub fn json(&self) -> Raw {
         let boxes = Raw::array(self.boxes.iter().map(|b| Raw::array(b.iter().map(|p| Raw(json::f32_array(p))))));
         Raw::object(&[("boxes", boxes), ("scores", Raw(json::f32_array(&self.scores)))])
-    }
-}
-
-/// `LangRec[model_name.split("__")[0]]`, chinese without a prefix.
-pub fn language(name: &str) -> &'static str {
-    match name.split_once("__").map(|(prefix, _)| prefix) {
-        Some("EN") => "en",
-        Some("LATIN") => "latin",
-        Some("KOREAN") => "korean",
-        Some("ESLAV") => "eslav",
-        Some("TH") => "th",
-        Some("EL") => "el",
-        _ => "ch",
     }
 }
 

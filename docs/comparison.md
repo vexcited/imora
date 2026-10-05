@@ -136,11 +136,13 @@ them it answers like Immich 3.3 rather than like Gallery:
   coerced from the query string.
 - [x] The `AuthUsersV2` sync type of Immich 3.3's mobile app is accepted, its `oauthId` is null when unset.
 - [x] The expired trash check logs how many assets it queued.
-- [x] The machine learning service runs Immich's `v2` model exports with `MACHINE_LEARNING_MODEL_REVISION=v2`:
-  downloaded from that revision into `<model>/v2`, fp16 on every provider but the cpu, and the rewrites of
+- [x] The machine learning service always runs Immich's `v2` model exports, where Gallery and Immich default to
+  `main`: downloaded from that revision into `<model>/v2`, fp16 on every provider but the cpu, and the rewrites of
   Immich's `immich-model` for each provider, ported in `crates/imora-onnx`. 96 prepared graphs (16 models, 6
   providers) are bit for bit `immich-model`'s, and the service answers byte for byte like Immich 3.3's on the cpu
-  and on openvino. `main` stays the default, as in Immich. See `docs/benchmarks.md` for the timings.
+  and on openvino. Gallery's pet models only exist as `main` and run as they are. A library indexed with `main`
+  embeddings runs `imora refresh-smart-search`, which queues every asset again without deleting what is stored,
+  as v2's clip embeddings differ slightly. See `docs/benchmarks.md` for the timings.
 - [x] Clip models whose preprocessing config says `resize_mode: squash`, the SigLIP ones, are squashed onto their
   square instead of cropped, on both revisions, like Immich 3.3 and open_clip.
 

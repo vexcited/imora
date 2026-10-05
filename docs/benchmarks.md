@@ -338,8 +338,8 @@ differently, as gcc fuses their multiply adds on aarch64, and Imora fuses the sa
 
 ### Immich's v2 model exports
 
-Measured on 5 October 2026 on the same laptop, medians of 3 interleaved rounds where the services ran together, of 3 rounds one after the other on the gpu. `MACHINE_LEARNING_MODEL_REVISION=v2` downloads Immich 3.3's newer
-exports: graphs that take the raw pixels and normalize them themselves, split face detector heads and a greedy
+Measured on 5 October 2026 on the same laptop, medians of 3 interleaved rounds where the services ran together, of 3 rounds one after the other on the gpu. Imora always runs Immich 3.3's newer `v2`
+exports, its `main` ones measured here from the build before: graphs that take the raw pixels and normalize them themselves, split face detector heads and a greedy
 ctc head inside the ocr recognizer, their weights in a safetensors sidecar. Immich prepares them at runtime with
 its `immich-model` library: an fp16 copy for every provider but the cpu, then rewrites per provider (attention
 decomposed for openvino, tensorrt and migraphx, hard swish and skip layer norm fused, the patch embedding as a
@@ -405,8 +405,9 @@ could not be measured here: this laptop has no intel gpu.
 **Switching revision means indexing again.** The v2 clip graphs are exported anew, so their embeddings are close
 to `main`'s but not equal: on the e2e images a cosine of 0.971 on average and 0.942 at worst for images, 0.988 for
 texts. Faces come out the same. Search and duplicate detection compare stored embeddings with new ones, so a
-library moving to `v2` should run Smart Search again on every asset. Immich 3.3 keeps `main` as its default, and
-so does Imora.
+library indexed with `main` runs `imora refresh-smart-search`, which queues every asset again and keeps each stored
+embedding until its new one replaces it, where Smart Search's "All" deletes them all first. Immich 3.3 keeps
+`main` as its default, Imora does not.
 
 ### Thumbnails in linear light
 

@@ -461,9 +461,6 @@ pub async fn serve() -> anyhow::Result<()> {
     let settings = Arc::new(Settings::from_env());
     session::init(&settings)?;
     tracing::info!("Execution providers: {:?}", session::providers(&settings));
-    if !settings.legacy_models() {
-        tracing::info!("Using the '{}' model exports", settings.model_revision);
-    }
     let ml = Ml {
         settings: settings.clone(),
         cache: Arc::default(),

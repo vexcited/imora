@@ -571,8 +571,9 @@ impl Session {
         let dynamic = free || is_dynamic(providers[0]);
         let shapes = if dynamic { vec![policy.pinned()] } else { policy.dims.clone() };
         // the v2 exports go fp16 everywhere but the cpu, then through the provider's rewrites.
-        let half = !settings.legacy_models() && providers[0] != "CPUExecutionProvider";
-        let source = if settings.legacy_models() {
+        // gallery's pet models, the ones without shapes, are not immich's exports and run as they are.
+        let half = !free && providers[0] != "CPUExecutionProvider";
+        let source = if free {
             path.to_path_buf()
         } else {
             let label = providers[0].trim_end_matches("ExecutionProvider").to_ascii_lowercase();
