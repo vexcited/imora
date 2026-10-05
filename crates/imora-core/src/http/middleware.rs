@@ -234,7 +234,7 @@ mod tests {
         let headers = helmet_headers(Some(&config));
         assert_eq!(
             headers[0].1,
-            "default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';img-src 'self' data: blob:;object-src 'none';script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline' https://www.gstatic.com;script-src-attr 'none';style-src 'self' 'unsafe-inline';media-src 'self' data: blob:;connect-src 'self' blob: https://pay.futo.org https://static.immich.cloud https://tiles.openfreemap.org;worker-src 'self' blob:;frame-src 'none'"
+            "default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';img-src 'self' data: blob: https://imora.vexcited.com;object-src 'none';script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline' https://www.gstatic.com;script-src-attr 'none';style-src 'self' 'unsafe-inline';media-src 'self' data: blob:;connect-src 'self' blob: https://tiles.openfreemap.org;worker-src 'self' blob:;frame-src 'none'"
         );
     }
 }

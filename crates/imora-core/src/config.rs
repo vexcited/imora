@@ -69,6 +69,11 @@ pub fn warn_immich_variables() {
 }
 
 impl Config {
+    /// this server's own address, the links' fallback when no external domain is set.
+    pub fn local_url(&self) -> String {
+        format!("http://localhost:{}", self.listen.port())
+    }
+
     pub fn from_env() -> anyhow::Result<Self> {
         let host = var("IMORA_HOST").unwrap_or_else(|| "0.0.0.0".into());
         let port: u16 = var("IMORA_PORT").map(|p| p.parse()).transpose()?.unwrap_or(2283);

@@ -4,8 +4,6 @@
 # you can inline the config for a backend by copying its contents
 # into the imora-server service in the compose.yml file.
 
-# See https://docs.immich.app/features/hardware-transcoding for more info on using hardware transcoding.
-
 services:
   cpu: {}
 

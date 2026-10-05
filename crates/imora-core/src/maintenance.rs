@@ -136,11 +136,11 @@ fn verify(secret: &str, token: &str) -> Option<Value> {
     jsonwebtoken::decode::<Value>(token, &key, &validation).ok().map(|data| data.claims)
 }
 
-/// `createMaintenanceLoginUrl`.
-pub fn login_url(config: &Value, secret: &str, username: &str) -> String {
+/// `createMaintenanceLoginUrl`, on `fallback` when no external domain is set.
+pub fn login_url(config: &Value, secret: &str, username: &str, fallback: &str) -> String {
     let base = match config["server"]["externalDomain"].as_str() {
         Some(domain) if !domain.is_empty() => domain.to_string(),
-        _ => "https://my.immich.app".into(),
+        _ => fallback.to_string(),
     };
     format!("{base}/maintenance?token={}", sign(secret, username))
 }

@@ -17,7 +17,8 @@
       "img-src": [
         "'self'",
         "data:",
-        "blob:"
+        "blob:",
+        "https://imora.vexcited.com"
       ],
       "media-src": [
         "'self'",
@@ -27,8 +28,6 @@
       "connect-src": [
         "'self'",
         "blob:",
-        "https://pay.futo.org",
-        "https://static.immich.cloud",
         "https://tiles.openfreemap.org"
       ],
       "worker-src": [

@@ -5,8 +5,6 @@
 # you can inline the config for a backend by copying its contents
 # into the imora-machine-learning service in the compose.yml file.
 
-# See https://docs.immich.app/features/ml-hardware-acceleration for info on usage.
-
 services:
   cpu: {}
 

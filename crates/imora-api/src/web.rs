@@ -179,7 +179,7 @@ async fn share_page(State(state): State<AppState>, headers: HeaderMap, uri: Uri,
         let mut db = state.db();
         let config = SystemConfig::load_cached(&mut db).await?;
         let domain = if config.server.external_domain.is_empty() {
-            host.map_or_else(|| "https://my.immich.app".into(), |host| format!("{protocol}://{host}"))
+            host.map_or_else(|| state.config.local_url(), |host| format!("{protocol}://{host}"))
         } else {
             config.server.external_domain.clone()
         };

@@ -104,5 +104,5 @@ async fn template(
     Path(name): Path<String>,
     Body(dto): Body<TemplateBody>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(notifications::template(&mut state.db(), &name, dto).await?))
+    Ok(Json(notifications::template(&mut state.db(), &name, dto, &state.config.local_url()).await?))
 }

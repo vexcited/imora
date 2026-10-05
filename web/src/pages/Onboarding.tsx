@@ -259,7 +259,7 @@ function ServerPrivacy(props: {
           <div>
             <Toggle
               label="Map"
-              hint="The map feature relies on an external tile service (tiles.immich.cloud)"
+              hint="The map feature relies on an external tile service (tiles.openfreemap.org)"
               checked={value().map}
               onChange={(v) => change({ map: v })}
             />
@@ -296,17 +296,7 @@ function Template(props: {
   return (
     <div class="flex flex-col gap-2">
       <p>
-        When enabled, this feature will auto-organize files based on a user-defined template. For more information,
-        please see the{" "}
-        <a
-          class="text-grape underline dark:text-wisteria"
-          href="https://docs.immich.app/administration/storage-template"
-          target="_blank"
-          rel="noreferrer"
-        >
-          documentation
-        </a>
-        .
+        When enabled, this feature will auto-organize files based on a user-defined template.
       </p>
       <Show when={value()} fallback={<Spinner />}>
         {(current) => (
@@ -360,18 +350,6 @@ function Backup() {
           </For>
         </div>
       </div>
-      <p class="text-[13px] leading-relaxed muted">
-        For more information about backing up, please refer to the{" "}
-        <a
-          class="text-grape underline dark:text-wisteria"
-          href="https://docs.immich.app/administration/backup-and-restore/"
-          target="_blank"
-          rel="noreferrer"
-        >
-          documentation
-        </a>
-        .
-      </p>
     </div>
   );
 }

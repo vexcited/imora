@@ -235,7 +235,7 @@ pub async fn sync_media_location(state: &AppState) -> anyhow::Result<()> {
             tracing::info!("Media location changed (from={previous}, to={current})");
             if !path.starts_with(&previous) {
                 anyhow::bail!(
-                    "Detected an inconsistent media location. For more information, see https://docs.immich.app/errors#inconsistent-media-location"
+                    "Detected an inconsistent media location: the stored paths do not start with the previous media folder"
                 );
             }
             tracing::warn!(

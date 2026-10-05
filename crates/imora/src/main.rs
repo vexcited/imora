@@ -45,7 +45,12 @@ async fn main() -> anyhow::Result<()> {
     let mut app = if let Some(worker) = &worker {
         tracing::info!("Starting maintenance worker");
         let db_config = imora_core::jobs::db::config(&state).await.unwrap_or_default();
-        let url = maintenance::login_url(&db_config, mode["secret"].as_str().unwrap_or_default(), "imora-admin");
+        let url = maintenance::login_url(
+            &db_config,
+            mode["secret"].as_str().unwrap_or_default(),
+            "imora-admin",
+            &config.local_url(),
+        );
         tracing::info!("\n\n🚧 Imora is in maintenance mode, you can log in using the following URL:\n{url}\n");
         maintenance::listen(state.clone());
         if !mode["action"].is_null() {

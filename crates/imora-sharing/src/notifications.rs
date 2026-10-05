@@ -289,11 +289,11 @@ pub async fn create(db: &mut imora_core::db::Db, dto: NotificationCreate) -> Api
     .await
 }
 
-/// `getExternalDomain`.
-fn base_url(config: &Value) -> String {
+/// `getExternalDomain`, on `fallback` when none is set.
+fn base_url(config: &Value, fallback: &str) -> String {
     match config["server"]["externalDomain"].as_str() {
         Some(domain) if !domain.is_empty() => domain.to_string(),
-        _ => "https://my.immich.app".into(),
+        _ => fallback.to_string(),
     }
 }
 
@@ -311,7 +311,7 @@ pub async fn send_test_email(state: &AppState, auth: &AuthContext, dto: SmtpBody
     let config = system_config::load_value(db).await?;
     let email = emails::render(
         &Template::Test,
-        &[("baseUrl", Some(&base_url(&config))), ("displayName", Some(&user.name))],
+        &[("baseUrl", Some(&base_url(&config, &state.config.local_url()))), ("displayName", Some(&user.name))],
         "",
     )
     .map_err(ApiError::internal)?;
@@ -333,9 +333,9 @@ pub async fn send_test_email(state: &AppState, auth: &AuthContext, dto: SmtpBody
 
 /// `getTemplate`: sample data, the stored custom template when none is sent. like gallery, the album
 /// update preview falls back to the album invite template.
-pub async fn template(db: &mut imora_core::db::Db, name: &str, dto: TemplateBody) -> ApiResult<Value> {
+pub async fn template(db: &mut imora_core::db::Db, name: &str, dto: TemplateBody, fallback: &str) -> ApiResult<Value> {
     let config = system_config::load_value(db).await?;
-    let base = base_url(&config);
+    let base = base_url(&config, fallback);
     let stored = |key: &str| config["templates"]["email"][key].as_str().unwrap_or_default().to_string();
     let custom = |key: &str| if dto.template.is_empty() { stored(key) } else { dto.template.clone() };
     let html = match Template::from_name(name) {
@@ -483,7 +483,7 @@ pub async fn notify_album_invite(state: AppState, data: Value) -> anyhow::Result
     let email = emails::render(
         &Template::AlbumInvite,
         &[
-            ("baseUrl", Some(&base_url(&config))),
+            ("baseUrl", Some(&base_url(&config, &state.config.local_url()))),
             ("albumId", album["id"].as_str()),
             ("albumName", Some(name)),
             ("senderName", sender),
@@ -514,7 +514,7 @@ pub async fn notify_album_update(state: AppState, data: Value) -> anyhow::Result
     let email = emails::render(
         &Template::AlbumUpdate,
         &[
-            ("baseUrl", Some(&base_url(&config))),
+            ("baseUrl", Some(&base_url(&config, &state.config.local_url()))),
             ("albumId", album["id"].as_str()),
             ("albumName", Some(name)),
             ("recipientName", Some(&user.name)),
@@ -536,7 +536,7 @@ pub async fn notify_user_signup(state: AppState, data: Value) -> anyhow::Result<
     let email = emails::render(
         &Template::Welcome,
         &[
-            ("baseUrl", Some(&base_url(&config))),
+            ("baseUrl", Some(&base_url(&config, &state.config.local_url()))),
             ("displayName", Some(&user.name)),
             ("username", Some(&user.email)),
             ("password", data["password"].as_str()),
