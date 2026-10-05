@@ -157,7 +157,7 @@ fn internal_error(error: impl std::fmt::Display) -> Response {
 }
 
 async fn root() -> Response {
-    json(StatusCode::OK, Raw::object(&[("message", Raw::string("Immich ML"))]))
+    json(StatusCode::OK, Raw::object(&[("message", Raw::string("Imora ML"))]))
 }
 
 async fn ping() -> Response {

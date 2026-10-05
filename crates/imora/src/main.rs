@@ -39,8 +39,8 @@ async fn main() -> anyhow::Result<()> {
     let mut app = if let Some(worker) = &worker {
         tracing::info!("Starting maintenance worker");
         let db_config = imora_core::jobs::db::config(&state).await.unwrap_or_default();
-        let url = maintenance::login_url(&db_config, mode["secret"].as_str().unwrap_or_default(), "immich-admin");
-        tracing::info!("\n\n🚧 Immich is in maintenance mode, you can log in using the following URL:\n{url}\n");
+        let url = maintenance::login_url(&db_config, mode["secret"].as_str().unwrap_or_default(), "imora-admin");
+        tracing::info!("\n\n🚧 Imora is in maintenance mode, you can log in using the following URL:\n{url}\n");
         maintenance::listen(state.clone());
         if !mode["action"].is_null() {
             let (worker, state, action) = (worker.clone(), state.clone(), mode["action"].clone());
@@ -105,8 +105,8 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `immich-admin enable-maintenance-mode` and `disable-maintenance-mode`, the restart sent through the
-/// socket cluster to the running servers.
+/// waits for ctrl c, sigterm, or a restart asked through the socket cluster, like a switch of
+/// maintenance mode.
 async fn shutdown() {
     let ctrl_c = tokio::signal::ctrl_c();
     #[cfg(unix)]

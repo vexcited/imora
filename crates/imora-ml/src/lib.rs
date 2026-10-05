@@ -169,7 +169,7 @@ impl Settings {
         Self {
             cache_folder: env("MACHINE_LEARNING_CACHE_FOLDER")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(home).join(".cache").join("immich_ml")),
+                .unwrap_or_else(|| PathBuf::from(home).join(".cache").join("imora_ml")),
             model_ttl: env_number("MACHINE_LEARNING_MODEL_TTL").unwrap_or(300),
             model_ttl_poll_s: env_number("MACHINE_LEARNING_MODEL_TTL_POLL_S").unwrap_or(10),
             request_threads: env_number("MACHINE_LEARNING_REQUEST_THREADS")

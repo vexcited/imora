@@ -100,7 +100,7 @@ pub async fn move_file(
                 std::fs::FileTimes::new().set_accessed(metadata.accessed()?).set_modified(metadata.modified()?),
             )?;
             if let Err(error) = std::fs::remove_file(&from) {
-                tracing::warn!("Unable to delete old file, it will now no longer be tracked by Immich: {error}");
+                tracing::warn!("Unable to delete old file, it will now no longer be tracked by Imora: {error}");
             }
         }
     }

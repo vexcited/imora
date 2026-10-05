@@ -349,10 +349,10 @@ mod tests {
     fn signs_tokens_it_can_verify() {
         let secret = generate_secret();
         assert_eq!(secret.len(), 128);
-        let token = sign(&secret, "immich-admin");
+        let token = sign(&secret, "imora-admin");
         assert!(token.starts_with("eyJhbGciOiJIUzI1NiJ9."));
         let payload = verify(&secret, &token).unwrap();
-        assert_eq!(payload["username"], "immich-admin");
+        assert_eq!(payload["username"], "imora-admin");
         assert_eq!(payload.as_object().unwrap().keys().collect::<Vec<_>>(), ["username", "iat", "exp"]);
         assert!(verify("other", &token).is_none());
     }

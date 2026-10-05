@@ -122,7 +122,7 @@ async fn vector_extension(client: &Client) -> anyhow::Result<&'static Extension>
     if !in_range(&version, extension.range) {
         let ((min_major, min_minor), (max_major, max_minor)) = extension.range;
         anyhow::bail!(
-            "The {} extension version is {version}, but Immich only supports >={min_major}.{min_minor} <{max_major}.{max_minor}.",
+            "The {} extension version is {version}, but Imora only supports >={min_major}.{min_minor} <{max_major}.{max_minor}.",
             extension.label
         );
     }

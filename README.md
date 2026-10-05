@@ -414,7 +414,7 @@ learning, so the service can run on any machine with a faster cpu or a gpu. Buil
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `IMORA_ML_HOST`, `IMORA_ML_PORT` | `[::]`, `3003` | address to listen on, `IMMICH_HOST` and `IMMICH_PORT` in Gallery's service |
-| `MACHINE_LEARNING_CACHE_FOLDER` | `~/.cache/immich_ml` | where models are downloaded |
+| `MACHINE_LEARNING_CACHE_FOLDER` | `~/.cache/imora_ml` | where models are downloaded |
 | `IMORA_ONNXRUNTIME_PATH` | `libonnxruntime.so` (`.dylib` on macos) | the onnx runtime library, a build with the execution providers wanted (openvino, cuda, rocm) |
 | `IMORA_TENSORRT_RTX_PATH` | beside onnx runtime | the `onnxruntime-ep-nv-tensorrt-rtx` plugin, used before cuda on ampere and newer gpus |
 | `MACHINE_LEARNING_OPENVINO_PRECISION` | the device's own | the precision openvino runs at, imora's own; the pet models run at `FP32` |

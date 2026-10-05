@@ -265,7 +265,7 @@ async fn encode_video(state: &AppState, config: &Value, original: &str) -> Optio
     } else {
         (0..8).map(|i| duration * (0.05 + (0.9 * f64::from(i)) / 7.0)).collect()
     };
-    let dir = std::env::temp_dir().join(format!("immich-video-clip-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("imora-video-clip-{}", uuid::Uuid::new_v4()));
     if std::fs::create_dir_all(&dir).is_err() {
         return None;
     }

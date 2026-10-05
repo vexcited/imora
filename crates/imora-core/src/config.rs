@@ -146,7 +146,7 @@ fn database_url() -> anyhow::Result<String> {
         .map_err(|_| anyhow::anyhow!("invalid DB_USERNAME"))?;
     url.set_password(Some(&var("DB_PASSWORD").unwrap_or_else(|| "postgres".into())))
         .map_err(|_| anyhow::anyhow!("invalid DB_PASSWORD"))?;
-    url.set_path(&var("DB_DATABASE_NAME").unwrap_or_else(|| "immich".into()));
+    url.set_path(&var("DB_DATABASE_NAME").unwrap_or_else(|| "imora".into()));
     url.query_pairs_mut().append_pair("application_name", "imora").append_pair("sslmode", "disable");
 
     Ok(url.into())
