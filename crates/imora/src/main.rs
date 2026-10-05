@@ -46,6 +46,16 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // queues every asset for smart search, the embeddings kept until replaced, after a change of
+    // model revision.
+    if args.first().map(String::as_str) == Some("refresh-smart-search") {
+        let config = Config::from_env()?;
+        let db = db::connect(&config.database_url).await?;
+        let status = imora_jobs::refresh_smart_search(AppState::new(db, config, None)?).await?;
+        println!("Smart search refresh: {status:?}");
+        return Ok(());
+    }
+
     let config = Config::from_env()?;
     db::bootstrap::bootstrap(&config.database_url).await?;
     let db = db::connect(&config.database_url).await?;

@@ -28,3 +28,4 @@ mod users;
 pub mod version;
 
 pub use imora_core::jobs::{JobItem, db, queues, worker};
+pub use smart_search::refresh as refresh_smart_search;

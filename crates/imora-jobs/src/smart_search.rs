@@ -188,11 +188,16 @@ pub async fn queue_all(state: AppState, data: Value) -> anyhow::Result<JobStatus
         return Ok(JobStatus::Skipped);
     }
     let force = data.get("force").and_then(Value::as_bool) == Some(true);
+    // imora's own: every asset again, each embedding kept until its new one replaces it.
+    let refresh = data.get("refresh").and_then(Value::as_bool) == Some(true);
     if force {
         set_dimension_size(&state, clip_dimension(&model(&config))?).await?;
     }
-    let missing =
-        if force { "" } else { r#" and not exists (select from "smart_search" where "assetId" = "asset"."id")"# };
+    let missing = if force || refresh {
+        ""
+    } else {
+        r#" and not exists (select from "smart_search" where "assetId" = "asset"."id")"#
+    };
     let sql = format!(
         r#"select "asset"."id" from "asset" inner join "asset_job_status" as "job_status" on "assetId" = "asset"."id" where "asset"."visibility" != 'hidden' and "asset"."deletedAt" is null and exists (select from "asset_file" where "assetId" = "asset"."id" and "asset_file"."type" = 'preview'){missing}"#
     );
@@ -202,6 +207,12 @@ pub async fn queue_all(state: AppState, data: Value) -> anyhow::Result<JobStatus
         state.jobs.queue_all(jobs).await?;
     }
     Ok(JobStatus::Success)
+}
+
+/// queues every asset for smart search without deleting the embeddings first, for a model whose
+/// embeddings keep their size but change, like a switch of model revision.
+pub async fn refresh(state: AppState) -> anyhow::Result<JobStatus> {
+    queue_all(state, json!({ "refresh": true })).await
 }
 
 /// `SmartSearch`.
