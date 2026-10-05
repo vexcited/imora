@@ -314,8 +314,11 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
   time, ocr widths and canvases from Immich's buckets, denormals flushed, Immich's optimizer exclusions, four
   threads for text search, models that load side by side, preloaded models kept, memory handed back after five
   idle seconds, and the TensorRT-RTX plugin first when its library sits beside onnx runtime. Immich's `v2` model
-  exports are not supported, they need its graph rewriting. `dev/ml-parity.ts` compares two services request by
-  request and times them. The admin system settings have gallery's machine
+  exports run with `MACHINE_LEARNING_MODEL_REVISION=v2`: `crates/imora-onnx` ports the runtime half of Immich's
+  `immich-model` library, the fp16 derivation every provider but the cpu gets and each provider's graph rewrites,
+  on the onnx protobuf itself, once per model in a child process. Its graphs are bit for bit those of
+  `immich-model` on 16 model towers and 6 providers, checked by `dev/onnx-parity/parity.sh`. `dev/ml-parity.ts`
+  compares two services request by request and times them. The admin system settings have gallery's machine
   learning, classification, video, image, job, logging, map and the other sections.
 
 - realtime: a websocket only socket.io 4 server at `/api/socket.io` like gallery's gateway (engine.io
@@ -472,7 +475,9 @@ learning, so the service can run on any machine with a faster cpu or a gpu. Buil
 | `MACHINE_LEARNING_CACHE_FOLDER` | `~/.cache/immich_ml` | where models are downloaded |
 | `IMORA_ONNXRUNTIME_PATH` | `libonnxruntime.so` (`.dylib` on macos) | the onnx runtime library, a build with the execution providers wanted (openvino, cuda, rocm) |
 | `IMORA_TENSORRT_RTX_PATH` | beside onnx runtime | the `onnxruntime-ep-nv-tensorrt-rtx` plugin, used before cuda on ampere and newer gpus |
-| `MACHINE_LEARNING_*` | gallery's | the rest of gallery's settings: idle unloading, preloading, threads, openvino precision and device |
+| `MACHINE_LEARNING_MODEL_REVISION` | `main` | `v2` for Immich 3.3's newer exports, faster on gpus (see `docs/benchmarks.md`). Their clip embeddings differ from `main`'s, so switching means running Smart Search again on every asset |
+| `MACHINE_LEARNING_OPENVINO_PRECISION` | `FP32` on `main`, the device's own on `v2` | the precision openvino runs at, imora's own |
+| `MACHINE_LEARNING_*` | gallery's | the rest of gallery's settings: idle unloading, preloading, threads and device |
 
 Then add its url (for example `http://gpu-box:3003`) in System settings > Machine learning. Imora pings
 every url, sends requests to the first healthy one and falls back to the next, so the local service can

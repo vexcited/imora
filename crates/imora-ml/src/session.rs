@@ -170,6 +170,11 @@ fn openvino_devices(settings: &Settings) -> Vec<String> {
 }
 
 /// the openvino device, a gpu when there is one.
+/// the precision openvino is asked for: the gpu would otherwise run an fp32 graph at fp16.
+fn openvino_precision(settings: &Settings, half: bool) -> Option<&str> {
+    settings.openvino_precision.as_deref().or(if half { None } else { Some("FP32") })
+}
+
 fn openvino_device(settings: &Settings) -> String {
     static DEVICE: OnceLock<String> = OnceLock::new();
     DEVICE
@@ -286,6 +291,8 @@ pub struct Graph {
     input_types: Vec<Option<TensorElementType>>,
     /// whether the graph scales and shifts the image itself, so it is handed raw pixels.
     pub normalizes_input: bool,
+    /// coreml's rewrite moves the layout change out of the graph, so the image is fed channels first.
+    channels_first: bool,
 }
 
 impl Graph {
@@ -319,13 +326,12 @@ impl Graph {
                 "OpenVINOExecutionProvider" => {
                     let device = openvino_device(settings);
                     let cache = spec.directory.join("openvino").join(device.to_ascii_lowercase());
-                    dispatch.push(
-                        ep::OpenVINO::default()
-                            .with_device_type(&device)
-                            .with_precision(&settings.openvino_precision)
-                            .with_cache_dir(cache.to_string_lossy())
-                            .build(),
-                    );
+                    let mut openvino =
+                        ep::OpenVINO::default().with_device_type(&device).with_cache_dir(cache.to_string_lossy());
+                    if let Some(precision) = openvino_precision(settings, spec.half) {
+                        openvino = openvino.with_precision(precision);
+                    }
+                    dispatch.push(openvino.build());
                 }
                 "CPUExecutionProvider" => {
                     dispatch.push(ep::CPU::default().with_arena_allocator(settings.model_arena).build())
@@ -378,7 +384,7 @@ impl Graph {
         }
         let inner = builder.commit_from_file(path).with_context(|| format!("loading {}", path.display()))?;
         let input_names = inner.inputs().iter().map(|i| i.name().to_string()).collect();
-        let input_shapes = inner
+        let input_shapes: Vec<Vec<i64>> = inner
             .inputs()
             .iter()
             .map(|i| i.dtype().tensor_shape().map(|s| s.iter().copied().collect()).unwrap_or_default())
@@ -393,7 +399,16 @@ impl Graph {
             .collect();
         let input_types: Vec<_> = inner.inputs().iter().map(|i| i.dtype().tensor_type()).collect();
         let normalizes_input = input_types.first() == Some(&Some(TensorElementType::Uint8));
-        Ok(Self { inner: Mutex::new(inner), input_names, input_shapes, input_symbols, input_types, normalizes_input })
+        let channels_first: bool = normalizes_input && input_shapes.first().is_some_and(|s| s.len() == 4 && s[1] == 3);
+        Ok(Self {
+            inner: Mutex::new(inner),
+            input_names,
+            input_shapes,
+            input_symbols,
+            input_types,
+            normalizes_input,
+            channels_first,
+        })
     }
 
     /// a model metadata entry, the ocr charset lives there.
@@ -409,6 +424,18 @@ impl Graph {
             let value = match input {
                 Input::F32(shape, data) => Tensor::from_array((shape, data))?.into_dyn(),
                 Input::I32(shape, data) => Tensor::from_array((shape, data))?.into_dyn(),
+                Input::U8(shape, data) if self.channels_first && shape.len() == 4 => {
+                    let (b, h, w, c) = (shape[0], shape[1], shape[2], shape[3]);
+                    let mut planar = vec![0u8; data.len()];
+                    for n in 0..b {
+                        for (i, pixel) in data[n * h * w * c..(n + 1) * h * w * c].chunks_exact(c).enumerate() {
+                            for (channel, v) in pixel.iter().enumerate() {
+                                planar[(n * c + channel) * h * w + i] = *v;
+                            }
+                        }
+                    }
+                    Tensor::from_array((vec![b, c, h, w], planar))?.into_dyn()
+                }
                 Input::U8(shape, data) => Tensor::from_array((shape, data))?.into_dyn(),
             };
             values.push((name, value));
@@ -425,6 +452,13 @@ impl Graph {
                 TensorElementType::Float32 => {
                     let (shape, data) = value.try_extract_tensor::<f32>()?;
                     Output { shape: shape.iter().map(|d| *d as usize).collect(), data: data.to_vec(), ints: None }
+                }
+                // an fp16 graph hands its outputs back in fp16, widened here exactly.
+                TensorElementType::Float16 => {
+                    let (shape, data) = value.try_extract_tensor::<half::f16>()?;
+                    let mut wide = vec![0f32; data.len()];
+                    half::slice::HalfFloatSliceExt::convert_to_f32_slice(data, &mut wide);
+                    Output { shape: shape.iter().map(|d| *d as usize).collect(), data: wide, ints: None }
                 }
                 TensorElementType::Int64 => {
                     let (shape, data) = value.try_extract_tensor::<i64>()?;
@@ -482,6 +516,8 @@ struct Spec {
     threads: usize,
     /// where providers keep what they compile for this shape.
     directory: PathBuf,
+    /// whether the graph was narrowed to fp16, which openvino then runs at its own precision.
+    half: bool,
 }
 
 /// `_disabled_optimizers_default`.
@@ -507,6 +543,9 @@ fn is_dynamic(provider: &str) -> bool {
 /// `OrtSession`: the graphs of one model file.
 pub struct Session {
     path: PathBuf,
+    /// the graph opened, the v2 export prepared for the first provider or the file itself.
+    source: PathBuf,
+    half: bool,
     settings: Settings,
     policy: Policy,
     threads: usize,
@@ -531,11 +570,22 @@ impl Session {
         let policy = if free { Policy::default() } else { policy };
         let dynamic = free || is_dynamic(providers[0]);
         let shapes = if dynamic { vec![policy.pinned()] } else { policy.dims.clone() };
+        // the v2 exports go fp16 everywhere but the cpu, then through the provider's rewrites.
+        let half = !settings.legacy_models() && providers[0] != "CPUExecutionProvider";
+        let source = if settings.legacy_models() {
+            path.to_path_buf()
+        } else {
+            let label = providers[0].trim_end_matches("ExecutionProvider").to_ascii_lowercase();
+            let directory = path.parent().unwrap_or(Path::new(".")).join("prepared").join(label).join("graph");
+            crate::prepare::graph(path, &directory, providers[0], half)?
+        };
         let mut batches: Vec<usize> = shapes.iter().map(|s| s.batch).collect();
         batches.sort_unstable_by(|a, b| b.cmp(a));
         batches.dedup();
         let session = Self {
             path: path.to_path_buf(),
+            source,
+            half,
             settings: settings.clone(),
             policy,
             threads,
@@ -577,6 +627,7 @@ impl Session {
             disabled_optimizers: disabled_optimizers(&self.providers),
             threads: self.threads,
             directory: self.path.parent().unwrap_or(Path::new(".")).join(shape.label()),
+            half: self.half,
         };
         let path = self.prepared(&spec, &shape);
         let graph = Arc::new(Graph::open(&path, &spec, &self.settings, None)?);
@@ -591,7 +642,7 @@ impl Session {
         let first = spec.providers[0];
         let prepack = first == "CPUExecutionProvider";
         if !prepack && !matches!(first, TENSORRT_RTX | "OpenVINOExecutionProvider") {
-            return self.path.clone();
+            return self.source.clone();
         }
         let directory = if prepack {
             let label = if self.free { "free".to_string() } else { shape.label() };
@@ -599,25 +650,32 @@ impl Session {
         } else {
             spec.directory.clone()
         };
-        let mut facts = crate::prepare::facts(&self.path, &spec.providers, &spec.overrides, &spec.disabled_optimizers);
+        let mut facts =
+            crate::prepare::facts(&self.source, &spec.providers, &spec.overrides, &spec.disabled_optimizers);
         facts["device_id"] = self.settings.device_id.clone().into();
+        if self.half {
+            facts["half"] = true.into();
+        }
         if first == "OpenVINOExecutionProvider" {
-            facts["openvino"] = serde_json::json!({ "device": openvino_device(&self.settings), "precision": self.settings.openvino_precision });
+            let precision = openvino_precision(&self.settings, self.half);
+            facts["openvino"] =
+                serde_json::json!({ "device": openvino_device(&self.settings), "precision": precision });
         }
         let child = serde_json::json!({
-            "model": self.path,
+            "model": self.source,
+            "half": self.half,
             "directory": directory,
             "providers": spec.providers,
             "overrides": spec.overrides,
             "threads": spec.threads,
             "facts": facts,
         });
-        match crate::prepare::prepared(&self.path, &directory, &child, &facts) {
+        match crate::prepare::prepared(&self.source, &directory, &child, &facts) {
             Ok(()) if prepack => directory.join("model.onnx"),
-            Ok(()) => self.path.clone(),
+            Ok(()) => self.source.clone(),
             Err(error) => {
-                tracing::warn!("{error:#}, loading {} as it is", self.path.display());
-                self.path.clone()
+                tracing::warn!("{error:#}, loading {} as it is", self.source.display());
+                self.source.clone()
             }
         }
     }
@@ -651,6 +709,9 @@ impl Session {
 /// `imora-ml prepare <spec>`: the child that prepares a graph, see [`crate::prepare`].
 pub fn prepare_child(spec: &str) -> anyhow::Result<()> {
     let spec: serde_json::Value = serde_json::from_str(spec)?;
+    if spec["kind"] == "graph" {
+        return crate::prepare::graph_child(&spec);
+    }
     let settings = Settings::from_env();
     init(&settings)?;
     let text = |value: &serde_json::Value| value.as_str().map(PathBuf::from).ok_or_else(|| anyhow!("bad spec"));
@@ -677,6 +738,7 @@ pub fn prepare_child(spec: &str) -> anyhow::Result<()> {
         overrides,
         threads: spec["threads"].as_u64().unwrap_or(2) as usize,
         directory: directory.clone(),
+        half: spec["half"].as_bool().unwrap_or(false),
     };
     crate::prepare::prepare(&directory, &spec["facts"], prepack, |save| {
         Graph::open(&model, &graph_spec, &settings, save).map(drop)

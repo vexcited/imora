@@ -462,8 +462,7 @@ pub async fn serve() -> anyhow::Result<()> {
     session::init(&settings)?;
     tracing::info!("Execution providers: {:?}", session::providers(&settings));
     if !settings.legacy_models() {
-        // the v2 exports need immich-model's graph rewrites and fp16 derivation before most providers run them.
-        tracing::warn!("Model revision '{}' is not supported, using the 'main' exports", settings.model_revision);
+        tracing::info!("Using the '{}' model exports", settings.model_revision);
     }
     let ml = Ml {
         settings: settings.clone(),

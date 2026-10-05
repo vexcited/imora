@@ -1,0 +1,19 @@
+[package]
+name = "imora-onnx"
+description = "immich-model's runtime graph work on onnx files: fp16 derivation and the per provider rewrites"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+half = "2.7"
+protobuf = "3.7"
+sha2.workspace = true
+const-hex.workspace = true
+
+[build-dependencies]
+protobuf-codegen = "3.7"

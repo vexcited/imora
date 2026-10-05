@@ -70,10 +70,14 @@ Gallery's OpenAPI schemas.
 On 1 October 2026 they ran on one machine against Gallery 5.7.0's docker image (`dev/docker-parity.sh`): 81 of
 the 87 flows came out identical, the 6 others differ only by the Immich 3.3 changes below (hidden assets in large
 file search, `AuthUsersV2` in enum lists, the new `on_asset_update`, `.jfif` in the media types, linear light
-profile pictures and the integrity `limit`). Of the job flows, every one that runs on Immich's e2e assets matches
-apart from thumbnails and edits, which differ by their linear light pixels and thumbhashes. The people, trash and
-storage flows need the container's samples and were skipped. Memory generation matched Gallery on 48 of 48
-memories with the birthday rule set aside, and `dev/e2e.ts` passes its 97 checks.
+profile pictures and the integrity `limit`). Memory generation matched Gallery on 48 of 48 memories with the
+birthday rule set aside, and `dev/e2e.ts` passes its 97 checks.
+
+On 2 October 2026 all 33 job flows ran on Immich's e2e assets plus 28 production files (named people seen in several
+photos, live photos and videos, `PARITY_EXTRA_SAMPLES`), with nothing skipped: 28 came out identical. Thumbnails,
+edits, edits undo and the face repair thumbnail differ by their linear light pixels and thumbhashes. HLS differs in
+segment bytes only: both servers run the same ffmpeg command, and x265 gives other bytes for the same command run
+twice in Gallery's image.
 
 ### Differences inside implemented routes
 
@@ -132,6 +136,13 @@ them it answers like Immich 3.3 rather than like Gallery:
   coerced from the query string.
 - [x] The `AuthUsersV2` sync type of Immich 3.3's mobile app is accepted, its `oauthId` is null when unset.
 - [x] The expired trash check logs how many assets it queued.
+- [x] The machine learning service runs Immich's `v2` model exports with `MACHINE_LEARNING_MODEL_REVISION=v2`:
+  downloaded from that revision into `<model>/v2`, fp16 on every provider but the cpu, and the rewrites of
+  Immich's `immich-model` for each provider, ported in `crates/imora-onnx`. 96 prepared graphs (16 models, 6
+  providers) are bit for bit `immich-model`'s, and the service answers byte for byte like Immich 3.3's on the cpu
+  and on openvino. `main` stays the default, as in Immich. See `docs/benchmarks.md` for the timings.
+- [x] Clip models whose preprocessing config says `resize_mode: squash`, the SigLIP ones, are squashed onto their
+  square instead of cropped, on both revisions, like Immich 3.3 and open_clip.
 
 ### Outside the OpenAPI spec
 

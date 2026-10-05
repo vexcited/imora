@@ -201,6 +201,8 @@ the benchmark was run before the change.
   are integers, so the result is identical, and memory is read in order. This mattered most for ocr
   detection, where resizing was a fifth of the time.
 - **Allocator.** Both binaries use `mimalloc`.
+- **v2 exports.** `imora-onnx` derives the fp16 graphs and applies the provider rewrites in Rust, see "Immich's
+  v2 model exports" below.
 - The model inference itself is onnx runtime on both sides, the same library build. What differs is
   the work around it: decoding, resizing, alignment, postprocessing and json.
 
@@ -330,8 +332,81 @@ batch where Immich 3.3, and so Imora, sends batches of four, which suits tensorr
 
 Every answer is byte for byte the one Immich 3.3's service gives, on the cpu and on tensorrt rtx, for the 31 jpeg
 samples of Immich's e2e assets and the bench previews (clip image and text, faces, ocr), checked by
-`dev/ml-parity.ts`. Imora before answers byte for byte like Gallery 5.7.0. Immich's `v2` model exports are not
-supported: they need its `immich-model` graph rewrites and fp16 derivation.
+`dev/ml-parity.ts`. On 2 October 2026 the same held for those samples and 22 production previews on openvino's cpu
+device in Immich's openvino image, and on an arm64 Ampere cpu: there opencv's `minAreaRect` and `boxPoints` round
+differently, as gcc fuses their multiply adds on aarch64, and Imora fuses the same ones when built for aarch64. Imora before answers byte for byte like Gallery 5.7.0.
+
+### Immich's v2 model exports
+
+Measured on 5 October 2026 on the same laptop, medians of 3 interleaved rounds where the services ran together, of 3 rounds one after the other on the gpu. `MACHINE_LEARNING_MODEL_REVISION=v2` downloads Immich 3.3's newer
+exports: graphs that take the raw pixels and normalize them themselves, split face detector heads and a greedy
+ctc head inside the ocr recognizer, their weights in a safetensors sidecar. Immich prepares them at runtime with
+its `immich-model` library: an fp16 copy for every provider but the cpu, then rewrites per provider (attention
+decomposed for openvino, tensorrt and migraphx, hard swish and skip layer norm fused, the patch embedding as a
+matmul, the ctc decode moved to the host on openvino...). `crates/imora-onnx` does the same on the onnx protobuf.
+
+**The graphs are Immich's.** `dev/onnx-parity/parity.sh` prepares each model with `immich-model` (the release
+Immich 3.3 pins, on onnx 1.23.1 and onnxscript 0.7.2) and with `imora-onnx`, then runs both on onnx runtime's cpu
+provider: 16 model towers (clip ViT-B-32, ViT-L-14, SigLIP2 B-16, SO400M-14-384 with its ragged patch grid, RN50,
+XLM-Roberta and NLLB text towers, buffalo_l and antelopev2, PP-OCRv5 mobile and server) times 6 providers (cpu,
+cuda, openvino, migraphx, coreml, tensorrt rtx), 96 graphs with the same operators and outputs bit for bit.
+
+**The answers are Immich's.** Against Immich 3.3's own service with the `v2` revision, on the 31 images and 14
+texts of `dev/ml-parity.ts` (clip image and text, faces, ocr), every answer is byte for byte the same on the cpu
+(onnx runtime 1.30) and on openvino's cpu device (Immich's openvino image, onnx runtime 1.24.1, openvino 2025.4.1).
+
+**Preparing is cheaper.** Once per model and provider, in a child process, and shared by every shape a
+provider pins, where Immich prepares one copy per shape:
+
+| Model, for openvino | `immich-model` | `imora-onnx` |
+| --- | ---: | ---: |
+| clip ViT-B-32 visual | 1.40 s, 447 MB peak | 0.65 s, 22 MB peak |
+| clip SO400M-14-384 visual | 4.54 s, 1.76 GB peak | 2.27 s, 35 MB peak |
+
+On the cpu, 4 cores and 4 GB in docker, on the onnx runtime of Immich's image (1.30), Imora's binary inside it:
+
+| Request | Immich 3.3, main | Immich 3.3, v2 | Imora, main | Imora, v2 |
+| --- | ---: | ---: | ---: | ---: |
+| clip text search | 18.7 ms | 17.6 ms | 17.9 ms | 16.9 ms |
+| clip image embedding | 59.1 ms | 56.8 ms | 54.5 ms | 52.5 ms |
+| faces in a group photo (25 faces) | 1518 ms | 1519 ms | 1516 ms | 1513 ms |
+| faces in a photo without people | 123.7 ms | 121.1 ms | 119.8 ms | 117.6 ms |
+| ocr of a photo | 149.4 ms | 115.8 ms | 140.1 ms | 108.5 ms |
+
+Once idle, containers of 426 MiB (Immich, main), 438 MiB (Immich, v2), 254 MiB (Imora, main) and 252 MiB (Imora,
+v2). The cpu gets no fp16 graph, as Immich decides: v2 helps it through the normalization folded into the first
+convolution, the fused skip layer norm, and an ocr recognizer that reads raw pixels.
+
+On openvino's cpu device, in Immich's openvino image (onnx runtime 1.24.1), the revision changes little, since
+openvino turns the fp16 weights back to fp32 for the cpu:
+
+| Request | Immich 3.3, main | Immich 3.3, v2 | Imora, main | Imora, v2 |
+| --- | ---: | ---: | ---: | ---: |
+| clip text search | 12.7 ms | 12.4 ms | 11.2 ms | 11.3 ms |
+| clip image embedding | 33.3 ms | 32.9 ms | 28.7 ms | 29.3 ms |
+| faces in a group photo (25 faces) | 877 ms | 878 ms | 868 ms | 824 ms |
+| faces in a photo without people | 81.1 ms | 80.0 ms | 79.8 ms | 79.9 ms |
+| ocr of a photo | 98.7 ms | 98.4 ms | 96.3 ms | 96.3 ms |
+
+On the gpu, natively on the onnx runtime of Immich's cuda image (1.27.1, tensorrt rtx plugin 1.6.1), where the
+fp16 graphs count:
+
+| Request | Imora, main, tensorrt rtx | Imora, v2, tensorrt rtx | Imora, main, cuda | Imora, v2, cuda |
+| --- | ---: | ---: | ---: | ---: |
+| clip text search | 2.05 ms | 1.26 ms | 2.59 ms | 1.44 ms |
+| clip image embedding | 13.8 ms | 11.7 ms | 14.2 ms | 12.1 ms |
+| faces in a group photo (25 faces) | 68.6 ms | 31.9 ms | 75.5 ms | 51.6 ms |
+| faces in a photo without people | 12.4 ms | 8.5 ms | 13.5 ms | 10.4 ms |
+| ocr of a photo | 32.7 ms | 25.1 ms | 42.1 ms | 29.3 ms |
+
+An intel gpu like production's runs `main` at fp32, as Immich asks openvino to, and `v2` at its own fp16, which
+could not be measured here: this laptop has no intel gpu.
+
+**Switching revision means indexing again.** The v2 clip graphs are exported anew, so their embeddings are close
+to `main`'s but not equal: on the e2e images a cosine of 0.971 on average and 0.942 at worst for images, 0.988 for
+texts. Faces come out the same. Search and duplicate detection compare stored embeddings with new ones, so a
+library moving to `v2` should run Smart Search again on every asset. Immich 3.3 keeps `main` as its default, and
+so does Imora.
 
 ### Thumbnails in linear light
 

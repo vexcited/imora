@@ -165,7 +165,9 @@ pub struct Settings {
     pub model_inter_op_threads: usize,
     pub model_intra_op_threads: usize,
     pub model_arena: bool,
-    pub openvino_precision: String,
+    /// `MACHINE_LEARNING_OPENVINO_PRECISION`, imora's own. unset, an fp32 graph runs at fp32 and an fp16
+    /// one at the device's own precision, like immich.
+    pub openvino_precision: Option<String>,
     pub device_id: String,
     pub preload: Vec<(String, Kind, Task)>,
     pub max_batch_facial_recognition: usize,
@@ -237,7 +239,7 @@ impl Settings {
             model_inter_op_threads: env_number("MACHINE_LEARNING_MODEL_INTER_OP_THREADS").unwrap_or(0),
             model_intra_op_threads: env_number("MACHINE_LEARNING_MODEL_INTRA_OP_THREADS").unwrap_or(0),
             model_arena: env_bool("MACHINE_LEARNING_MODEL_ARENA", true),
-            openvino_precision: env("MACHINE_LEARNING_OPENVINO_PRECISION").unwrap_or_else(|| "FP32".into()),
+            openvino_precision: env("MACHINE_LEARNING_OPENVINO_PRECISION"),
             device_id: env("MACHINE_LEARNING_DEVICE_ID").unwrap_or_else(|| "0".into()),
             preload,
             max_batch_facial_recognition: env_number("MACHINE_LEARNING_MAX_BATCH_SIZE__FACIAL_RECOGNITION")

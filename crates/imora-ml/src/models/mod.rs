@@ -101,9 +101,10 @@ impl Class {
     }
 }
 
-/// `cache_dir`: `<cache folder>/<task>/<clean name>`.
+/// `_cache_dir_default`: `<cache folder>/<task>/<clean name>`, then the revision past `main`.
 pub fn cache_dir(settings: &Settings, name: &str, task: Task) -> PathBuf {
-    settings.cache_folder.join(task.as_str()).join(clean_name(name))
+    let cache_dir = settings.cache_folder.join(task.as_str()).join(clean_name(name));
+    if settings.legacy_models() { cache_dir } else { cache_dir.join(&settings.model_revision) }
 }
 
 /// `InferenceModel.download` then `load`, the files fetched when missing.
@@ -133,16 +134,20 @@ pub async fn load(
             model_path.display()
         );
         match class {
-            Class::TextDetector | Class::TextRecognizer => {
+            // the older exports come from rapidocr, the newer ones from the organization like the rest.
+            Class::TextDetector | Class::TextRecognizer if settings.legacy_models() => {
                 let language = ocr::language(name);
                 let task = if class == Class::TextDetector { "det" } else { "rec" };
                 let language = if class == Class::TextDetector { "ch" } else { language };
                 download::ocr(task, language, !name.contains("mobile"), &model_path).await?;
             }
             Class::PetDetector | Class::PetRecognizer => {
-                download::snapshot(&format!("open-noodle/{model}"), &cache_dir).await?
+                download::snapshot(&format!("open-noodle/{model}"), "main", &cache_dir).await?
             }
-            _ => download::snapshot(&format!("{}/{model}", settings.model_organization), &cache_dir).await?,
+            _ => {
+                let repo = format!("{}/{model}", settings.model_organization);
+                download::snapshot(&repo, &settings.model_revision, &cache_dir).await?
+            }
         }
     }
     tracing::info!("Loading {} model '{}' to memory", kind.as_str(), clean_name(name));

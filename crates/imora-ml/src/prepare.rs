@@ -7,7 +7,7 @@
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, anyhow};
@@ -88,6 +88,57 @@ pub fn prepare(
         open(None)?;
     }
     std::fs::write(directory.join("manifest.json"), json!({ "facts": facts }).to_string())?;
+    Ok(())
+}
+
+/// the graph a v2 export is opened as: narrowed to fp16 for the providers that are not the cpu, then
+/// the provider's rewrites. made once per model and provider, in a child process like the rest,
+/// and shared by every shape. returns the source itself when nothing applies.
+pub fn graph(source: &Path, directory: &Path, provider: &str, half: bool) -> anyhow::Result<PathBuf> {
+    let plan = imora_onnx::plan(provider);
+    if !half && plan.rewrites.is_empty() {
+        return Ok(source.to_path_buf());
+    }
+    let mut facts = facts(source, &[provider], &[], &[]);
+    facts["half"] = half.into();
+    facts["rewrite"] = plan.digest.clone().into();
+    let spec =
+        json!({ "kind": "graph", "model": source, "directory": directory, "provider": provider, "facts": facts });
+    prepared(source, directory, &spec, &facts)?;
+    let manifest: Value = serde_json::from_slice(&std::fs::read(directory.join("manifest.json"))?)?;
+    let graph = manifest["graph"].as_str().ok_or_else(|| anyhow!("no graph in {}", directory.display()))?;
+    Ok(PathBuf::from(graph))
+}
+
+/// the child's half of [`graph`].
+pub fn graph_child(spec: &Value) -> anyhow::Result<()> {
+    let text = |value: &Value| value.as_str().map(PathBuf::from).ok_or_else(|| anyhow!("bad spec"));
+    let (source, directory) = (text(&spec["model"])?, text(&spec["directory"])?);
+    let facts = &spec["facts"];
+    let parent = directory.parent().ok_or_else(|| anyhow!("no parent for {}", directory.display()))?;
+    std::fs::create_dir_all(parent)?;
+    let lock = File::create(parent.join("prepare.lock"))?;
+    if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) } != 0 {
+        return Err(anyhow!("could not lock {}", parent.display()));
+    }
+    if fresh(&directory, facts) {
+        return Ok(());
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory)?;
+    let provider = spec["provider"].as_str().unwrap_or_default();
+    let plan = imora_onnx::plan(provider);
+    let half = facts["half"].as_bool().unwrap_or(false);
+    let start = std::time::Instant::now();
+    let graph = imora_onnx::prepare(&source, &directory, half, &plan)?;
+    tracing::info!(
+        "Prepared {} for {provider} in {:.1?}: {}{:?}",
+        source.display(),
+        start.elapsed(),
+        if half { "fp16, " } else { "" },
+        plan.rewrites
+    );
+    std::fs::write(directory.join("manifest.json"), json!({ "facts": facts, "graph": graph }).to_string())?;
     Ok(())
 }
 

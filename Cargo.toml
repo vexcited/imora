@@ -35,7 +35,7 @@ libloading = "0.9"
 memchr = "2"
 mimalloc = { version = "0.1", default-features = false }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-24", "openvino", "cuda", "migraphx", "coreml"] }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-24", "half", "openvino", "cuda", "migraphx", "coreml"] }
 percent-encoding = "2"
 rand = "0.10"
 redis = { version = "1.7.1", features = ["tokio-comp", "aio", "connection-manager"] }

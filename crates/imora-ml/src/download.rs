@@ -27,10 +27,11 @@ async fn fetch(url: &str, target: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// `snapshot_download(repo, local_dir=cache_dir, ignore_patterns)`, the onnx files and configs.
-pub async fn snapshot(repo: &str, cache_dir: &Path) -> anyhow::Result<()> {
+/// `snapshot_download(repo, revision, local_dir=cache_dir, ignore_patterns)`, the onnx files, their
+/// weights and configs.
+pub async fn snapshot(repo: &str, revision: &str, cache_dir: &Path) -> anyhow::Result<()> {
     let listing: Value = client()?
-        .get(format!("https://huggingface.co/api/models/{repo}/tree/main?recursive=true"))
+        .get(format!("https://huggingface.co/api/models/{repo}/tree/{revision}?recursive=true"))
         .send()
         .await?
         .error_for_status()
@@ -53,7 +54,7 @@ pub async fn snapshot(repo: &str, cache_dir: &Path) -> anyhow::Result<()> {
             continue;
         }
         tracing::info!("downloading {repo}/{path}");
-        fetch(&format!("https://huggingface.co/{repo}/resolve/main/{path}"), &target).await?;
+        fetch(&format!("https://huggingface.co/{repo}/resolve/{revision}/{path}"), &target).await?;
     }
     Ok(())
 }

@@ -23,6 +23,8 @@ fn read_json(path: &Path) -> anyhow::Result<Value> {
 pub struct Visual {
     session: Session,
     size: usize,
+    /// `resize_mode`: squashed onto the square, or the short side resized and the centre cropped.
+    squash: bool,
     filter: Filter,
     mean: [f32; 3],
     std: [f32; 3],
@@ -47,18 +49,28 @@ impl Visual {
             "lanczos" => Filter::Lanczos,
             _ => Filter::Bicubic,
         };
+        // open_clip's default for older configs.
+        let squash = match cfg["resize_mode"].as_str().unwrap_or("shortest") {
+            "squash" => true,
+            "shortest" => false,
+            mode => return Err(anyhow!("Unsupported resize_mode {mode:?} in preprocess_cfg.json")),
+        };
         Ok(Self {
             session: Session::open(&model_dir.join("model.onnx"), Policy::default(), 2, settings)?,
             size,
+            squash,
             filter,
             mean: triple(&cfg["mean"])?,
             std: triple(&cfg["std"])?,
         })
     }
 
-    /// `transform`: short side to `size`, a centred square, scaled to 0..1 and normalised, CHW.
-    fn transform(&self, image: &pil::Rgb) -> Vec<f32> {
+    /// `_resize`: the square the encoder reads.
+    fn square(&self, image: &pil::Rgb) -> pil::Rgb {
         let size = self.size;
+        if self.squash {
+            return pil::resize(image, size, size, self.filter);
+        }
         let resized = if image.width < image.height {
             pil::resize(image, size, ((image.height as f64 / image.width as f64) * size as f64) as usize, self.filter)
         } else {
@@ -66,7 +78,12 @@ impl Visual {
         };
         let left = ((resized.width as f64 / 2.0) - (size as f64 / 2.0)) as i64;
         let top = ((resized.height as f64 / 2.0) - (size as f64 / 2.0)) as i64;
-        let crop = resized.crop(left, top, left + size as i64, top + size as i64);
+        resized.crop(left, top, left + size as i64, top + size as i64)
+    }
+
+    /// `normalize(to_numpy(image), mean, std)`, scaled to 0..1 and normalised, CHW.
+    fn normalize(&self, crop: &pil::Rgb) -> Vec<f32> {
+        let size = self.size;
         // `img *= 1.0 / std` then `img -= mean / std`, in float32 like numpy.
         let inv: [f32; 3] = std::array::from_fn(|c| 1.0f32 / self.std[c]);
         let shift: [f32; 3] = std::array::from_fn(|c| self.mean[c] / self.std[c]);
@@ -85,10 +102,16 @@ impl Visual {
         let Payload::Image(image) = payload else {
             return Err(anyhow!("the visual encoder needs an image"));
         };
-        let tensor = self.transform(image);
+        let square = self.square(image);
         let graph = self.session.first()?;
         let name = graph.input_names.first().cloned().unwrap_or_else(|| "image".into());
-        let outputs = graph.run(vec![(name, Input::F32(vec![1, 3, self.size, self.size], tensor))])?;
+        // a graph that normalizes the image itself takes the pixels.
+        let input = if graph.normalizes_input {
+            Input::U8(vec![1, self.size, self.size, 3], square.data)
+        } else {
+            Input::F32(vec![1, 3, self.size, self.size], self.normalize(&square))
+        };
+        let outputs = graph.run(vec![(name, input)])?;
         let first = outputs.into_iter().next().ok_or_else(|| anyhow!("no output"))?;
         let width = first.shape.last().copied().unwrap_or(first.data.len());
         Ok(Produced::Clip(json::f32_array(&first.data[..width])))
