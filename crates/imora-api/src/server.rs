@@ -24,7 +24,6 @@ pub fn router() -> Router<AppState> {
         .route("/media-types", get(media_types))
         .route("/statistics", get(statistics))
         .route("/storage", get(storage))
-        .route("/imora", get(imora))
 }
 
 /// the optional api areas imora serves. gallery and immich have more, and an area missing here is one imora does
@@ -49,22 +48,6 @@ pub(super) const FEATURES: &[&str] = &[
     "hls",
 ];
 
-/// imora's own identification, outside gallery's api. gallery and immich answer it with their 404 page, so a client
-/// tells the three apart from this route alone, signed in or not.
-pub(super) async fn imora() -> Json<Value> {
-    Json(imora_info())
-}
-
-fn imora_info() -> Value {
-    let (major, minor, patch) = VERSION;
-    json!({
-        "product": "imora",
-        "version": format!("{major}.{minor}.{patch}"),
-        "repositoryUrl": REPOSITORY_URL,
-        "features": FEATURES,
-    })
-}
-
 async fn statistics(State(state): State<AppState>, _: Auth<perm::ServerStatistics>) -> ApiResult<Json<Value>> {
     Ok(Json(imora_admin::server_stats::statistics(&mut state.db()).await?))
 }
@@ -77,17 +60,21 @@ async fn ping() -> Json<Value> {
     Json(json!({ "res": "pong" }))
 }
 
+/// gallery's `getServerVersion` with imora's identification after it. clients already read this route, signed in or
+/// not, so they tell imora apart from gallery and immich, whose answer stops at `prerelease`, without a second request.
 #[derive(Serialize)]
 pub(super) struct Version {
     major: u32,
     minor: u32,
     patch: u32,
     prerelease: Option<String>,
+    product: &'static str,
+    features: &'static [&'static str],
 }
 
 pub(super) async fn version() -> Json<Version> {
     let (major, minor, patch) = VERSION;
-    Json(Version { major, minor, patch, prerelease: None })
+    Json(Version { major, minor, patch, prerelease: None, product: "imora", features: FEATURES })
 }
 
 /// `getVersionCheck`.
@@ -270,12 +257,15 @@ async fn media_types() -> Json<Value> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn names_itself_with_its_features() {
-        let info = imora_info();
-        assert_eq!(info["product"], "imora");
+    #[tokio::test]
+    async fn version_names_imora_with_its_features() {
+        let info = serde_json::to_value(version().await.0).expect("serializes");
         let (major, minor, patch) = VERSION;
-        assert_eq!(info["version"], format!("{major}.{minor}.{patch}"));
+        assert_eq!(info["major"], major);
+        assert_eq!(info["minor"], minor);
+        assert_eq!(info["patch"], patch);
+        assert_eq!(info["prerelease"], Value::Null);
+        assert_eq!(info["product"], "imora");
         let features = info["features"].as_array().expect("features is a list");
         assert!(features.iter().any(|feature| feature == "albums"));
         assert!(!features.iter().any(|feature| feature == "sharedSpaces"));

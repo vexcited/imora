@@ -103,6 +103,10 @@ twice in Gallery's image.
   stricter lose their tags, a new clip model drops or resizes the embeddings, a new pet recognition model purges
   and reprocesses, and turning suggestions or the version check on queues their jobs. The same listeners run at
   startup, and Imora runs Gallery's hourly release check.
+- [~] `/server/version` adds `product: "imora"` and `features`, the optional api areas Imora serves, after Gallery's
+  fields. Clients such as Imora for iOS already read this public route, so they tell Imora apart from Gallery and
+  Immich, whose answer stops at `prerelease`, without a second request, and gate on `features` for what Imora leaves
+  out. The socket's `on_server_version` keeps Gallery's shape.
 - [~] Imora reports its own version, 0.0.0, where Gallery reports its release: `/server/version`, `/server/about`,
   the socket's `on_server_version` and the version history it records at startup. The release check and the
   release links read Imora's repository on code.vexcited.com, where no release is published yet. Clients that
@@ -154,10 +158,6 @@ them it answers like Immich 3.3 rather than like Gallery:
   and no `Vary`, as in Gallery where the parser answers before either middleware runs.
 - [x] `/favicon.ico` and `/favicon.svg` are served from Imora's own web app, with the Imora mark, in place of
   Gallery's static web files.
-- [x] Imora only: `GET /api/server/imora`, public, names the server (`product: "imora"`), its version and the
-  optional api areas it serves (`features`). Gallery and Immich answer it with their 404 page, so clients such as
-  Imora for iOS tell the three apart without reading version numbers, and gate on `features` for what Imora leaves
-  out. It is served in maintenance mode too.
 
 ### Realtime socket
 

@@ -77,7 +77,6 @@ pub fn maintenance_api() -> Router<AppState> {
         .route("/server/config", get(|| async { Json(json!({ "maintenanceMode": true })) }))
         .route("/server/ping", get(|| async { Json(json!({ "res": "pong" })) }))
         .route("/server/version", get(super::server::version))
-        .route("/server/imora", get(super::server::imora))
         .route("/admin/maintenance/status", get(worker_status))
         .route("/admin/maintenance/detect-install", get(worker_detect_install))
         .route("/admin/maintenance/login", post(worker_login))
