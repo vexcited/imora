@@ -410,8 +410,8 @@ per connection. The auth and settings rows are plain structs with their own sql
 
 Production is the Proxmox container `pct 106` (named `immich`), installed like `proxmox/` does it, so its
 `update` command installs the latest release like any community-scripts container. Releases deploy by themselves:
-once a stable release's amd64 build is attached, the release workflow runs `update` in the container over ssh,
-with a key that may only run that command. `deploy/deploy.sh` puts a build of this checkout there in between
+Forgejo's `action_run_success` webhook of a release run reaches the container's `webhook` server, whose hook in
+`/srv/hooks` runs `update`. `deploy/deploy.sh` puts a build of this checkout there in between
 releases: it cross compiles both binaries with `cargo zigbuild` and swaps `/opt/imora/bin`, until the next
 `update`. The container is laid out like the Proxmox installer does it: the `imora` user, `/opt/imora/.env`, the media in
 `/opt/imora/upload`, the model cache in `/opt/imora/cache`, onnx runtime with OpenVINO in
@@ -452,9 +452,6 @@ release, attaches `imora-X.Y.Z-linux-<amd64|arm64>.tar.gz` with its `.sha256`, a
 packages needs the `REGISTRY_USERNAME` and `REGISTRY_TOKEN` secrets, a Forgejo user and one of its tokens with
 the `write:package` scope.
 
-A stable release then deploys itself: once its amd64 tarball is attached, the `deploy` job runs `update` in the
-production container over ssh. It needs three secrets: `DEPLOY_SSH_KEY`, a private key the container lists in
-`/root/.ssh/authorized_keys` as `command="/usr/bin/update",restrict <public key>` so it can run nothing else,
-`DEPLOY_HOST` (`root@192.168.1.112`), and `DEPLOY_KNOWN_HOSTS`, the container's line of `ssh-keyscan -t ed25519
-192.168.1.112`. Without them the job warns and deploys nothing. Prereleases are never deployed, `update` installs
-the latest stable release.
+A successful release run then deploys production: Forgejo sends its `action_run_success` webhook, signed with a
+shared secret, to the `webhook` server of the production container, and its hook runs `update` there when the run's
+tag is the latest release.
