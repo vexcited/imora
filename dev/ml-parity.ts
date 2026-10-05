@@ -60,7 +60,9 @@ async function predict(base: string, entries: object, body: { image?: Blob; text
   if (body.image) form.set("image", body.image);
   if (body.text !== undefined) form.set("text", body.text);
   const start = performance.now();
-  const response = await fetch(`${base}/predict`, { method: "POST", body: form });
+  // gunicorn drops idle connections after 2 seconds, a reused one can be reset on the way.
+  const send = () => fetch(`${base}/predict`, { method: "POST", body: form });
+  const response = await send().catch((error) => (error?.code === "ECONNRESET" ? send() : Promise.reject(error)));
   const text = await response.text();
   return { status: response.status, text, ms: performance.now() - start };
 }

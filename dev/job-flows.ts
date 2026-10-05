@@ -1543,7 +1543,7 @@ async function ready(who: Who) {
 
 // what the hls flow played, read back by its capture.
 let hlsCase: { responses: unknown[]; files: string[] } = { responses: [], files: [] };
-const hlsOut = "/opt/imora-parity/hls-capture";
+const hlsOut = join(dirname(media), "hls-capture");
 
 // what the face repair flow saw, read back by its capture.
 let repairCase: { scan: string; responses: unknown[]; misfiled: string[]; source: string; target: string } = { scan: "", responses: [], misfiled: [], source: "", target: "" };
@@ -1693,8 +1693,10 @@ for (const flow of jobFlows) {
       counts.set(where, (counts.get(where) ?? 0) + 1);
     }
     for (const [where, count] of [...counts].sort((a, b) => b[1] - a[1]).slice(0, 40)) console.log(`    ${count}x ${where}`);
-    await Bun.write(join(out, `${flow.name}-problems.txt`), problems.join("\n"));
-    console.log(`    full list in ${join(out, `${flow.name}-problems.txt`)}`);
+    // beside `out`, which every flow starts by emptying.
+    const list = join(dirname(out), "problems", `${flow.name}.txt`);
+    await Bun.write(list, problems.join("\n"));
+    console.log(`    full list in ${list}`);
   } else {
     for (const problem of problems) console.log(`    ${problem}`);
   }

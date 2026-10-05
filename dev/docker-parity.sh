@@ -47,6 +47,8 @@ samples() {
   # the job flows also take every other file here, the people cases need a photo with many faces.
   "$root/bench/fixtures/fetch.sh" >/dev/null
   cp "$root/bench/fixtures/cache/group.jpg" "$dir/samples/group.jpg"
+  # `PARITY_EXTRA_SAMPLES`, a folder of more files, people seen in several photos and live photos.
+  if [ -n "${PARITY_EXTRA_SAMPLES:-}" ]; then cp "$PARITY_EXTRA_SAMPLES"/* "$dir/samples/"; fi
 }
 
 # name port redis-db [entrypoint] [extra env...]
