@@ -20,8 +20,3 @@ serde_json.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
-imora-bench.workspace = true
-
-[[bench]]
-name = "js"
-harness = false

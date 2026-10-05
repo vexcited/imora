@@ -13,10 +13,5 @@ http.workspace = true
 memchr.workspace = true
 
 [dev-dependencies]
-imora-bench.workspace = true
 flate2.workspace = true
 serde_json.workspace = true
-
-[[bench]]
-name = "user-agent"
-harness = false

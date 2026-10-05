@@ -1,5 +1,5 @@
 //! gallery's react email templates. `emails.json` holds each template rendered by gallery's own code
-//! with marker values (`dev/gallery-emails.mjs`), imora fills the markers the way react would. the plain
+//! with marker values, imora fills the markers the way react would. the plain
 //! text comes from the filled html through html-to-text, like `render(component, { plainText: true })`.
 
 use std::{collections::HashMap, sync::LazyLock};

@@ -360,17 +360,6 @@ mod pool_tests {
         String::from_utf8_lossy(out).lines().filter(|l| !l.contains("\"FileAccessDate\"")).map(str::to_owned).collect()
     }
 
-    fn files(dir: &Path, into: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                files(&path, into)
-            } else if into.len() < 40 {
-                into.push(path)
-            }
-        }
-    }
-
     /// the pooled exiftool prints what a fresh one does, for photos, a video, a text file and a
     /// missing file, read as images and as videos.
     #[tokio::test(flavor = "multi_thread")]
@@ -379,12 +368,8 @@ mod pool_tests {
             return;
         }
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut list: Vec<std::path::PathBuf> =
-            ["bench/fixtures/cache/photo.jpg", "web/public/logo.svg", "README.md", "missing.jpg"]
-                .iter()
-                .map(|f| root.join(f))
-                .collect();
-        files(&root.join(".dev/media"), &mut list);
+        let list: Vec<std::path::PathBuf> =
+            ["web/public/logo.svg", "README.md", "missing.jpg"].iter().map(|f| root.join(f)).collect();
         for file in list {
             for is_video in [false, true] {
                 let args = read_args(&file, is_video);

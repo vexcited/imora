@@ -15,7 +15,7 @@ use jiff::{civil::date, tz::TimeZone};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// `UserPreferencesUpdateDto`, dumped from gallery by `dev/gallery-schema.mjs`.
+/// `UserPreferencesUpdateDto`, dumped from gallery's compiled dto.
 static UPDATE_SCHEMA: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("preferences.json")).unwrap());
 

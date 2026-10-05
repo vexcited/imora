@@ -1219,7 +1219,7 @@ mod tests {
         );
     }
 
-    /// every case from `dev/ffmpeg-cases.mjs`, gallery's own builder run over mixed configs with immich
+    /// every case gallery's own command builder gave, run over mixed configs with immich
     /// v3.3's scaling of rotated videos.
     #[test]
     fn matches_gallery_commands() {
@@ -1261,7 +1261,7 @@ mod tests {
         );
     }
 
-    /// every case from `dev/hls-cases.mjs`: tuned hls commands, output sizes and codec strings, with immich
+    /// every case gallery's own builder gave for hls: tuned hls commands, output sizes and codec strings, with immich
     /// v3.3's scaling of rotated videos.
     #[test]
     fn matches_gallery_hls() {

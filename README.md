@@ -103,8 +103,6 @@ For the community-scripts Immich LXC, a Gallery install, or any install with sys
 | --------- | -------------------------------------------------------------------------- |
 | `crates/` | the server, a Cargo workspace of the crates below: Tokio, axum, and tokio-postgres on the Immich schema |
 | `web/`    | the web app: Solid 2, `@solidjs/router`, `@solidjs/meta`, UnoCSS, unplugin-icons, Vite, Bun |
-| `dev/`    | local database, mock OpenID provider, e2e and parity checks, Gallery API contract |
-| `bench/`  | benchmarks of each crate against the Gallery code it replaces, see `docs/benchmarks.md` |
 | `deploy/` | systemd units and the deploy script of the production container            |
 | `docker/` | Dockerfiles of the server and machine learning images, compose file       |
 | `proxmox/`| Proxmox VE container script and the Debian installer it runs               |
@@ -220,7 +218,7 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
 - accounts and administration: `/users/me` updates, `/users/me/preferences`, `/assets/statistics`,
   every `/admin/users` route (list, create, get, update, delete, restore, sessions, statistics,
   preferences) and `/system-config` (read, defaults, save). The config is validated against gallery's
-  own admin schema, dumped from its compiled zod by `dev/gallery-schema.mjs` into
+  own admin schema, dumped from its compiled zod into
   `crates/imora-core/src/system_config/gallery.json`, and saved as the part that differs from the defaults like
   gallery does. A save tells gallery's nodes through the socket cluster, so they reload it at once. Creating a user
   with `notify` queues the welcome email. The erasing job of a forced delete is left out, deleted accounts
@@ -236,8 +234,8 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
   rather than trashed, files dropped on the page upload as locked, and "Lock" locks the session again.
 - notifications: `/notifications` and `/admin/notifications` (create, test email, template previews),
   the `NotifyAlbumInvite`, `NotifyAlbumUpdate`, `NotifyUserSignup`, `SendMail` and `NotificationsCleanup` jobs, and
-  gallery's emails: `crates/imora-emails/src/emails.json` holds gallery's react email templates rendered with marker values
-  (`dev/gallery-emails.mjs`), which `crates/imora-emails/src/lib.rs` fills the way react would, so the html is gallery's byte for
+  gallery's emails: `crates/imora-emails/src/emails.json` holds gallery's react email templates rendered with marker values,
+  which `crates/imora-emails/src/lib.rs` fills the way react would, so the html is gallery's byte for
   byte, and `crates/imora-core/src/smtp.rs` sends them like nodemailer. The web app has the notification bell, the email switches
   in user settings, the email and template sections in system settings, and the welcome email switch.
 - trash: `/trash/empty`, `/trash/restore` and `/trash/restore/assets`, and a `/trash` page (when the
@@ -269,8 +267,8 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
 - `GET /users/{id}`, and the fork's `GET /admin/users/{id}/library-manifest`, a paged list of a user's originals
   with their checksums and albums for exports.
 
-- map: `/map/markers`, `/map/reverse-geocode` (countries named after GeoNames like Immich 3.3, `imora
-  rename-geonames-countries [--revert]` renames the ones already stored) and the fork's filtered `/gallery/map/markers` (gallery's flat
+- map: `/map/markers`, `/map/reverse-geocode` (countries named after GeoNames like Immich 3.3, the names
+  already stored renamed at startup) and the fork's filtered `/gallery/map/markers` (gallery's flat
   search filters, person tokens included). The web app has a map page with clustered markers, the
   filter panel, a side timeline for a cluster or the visible area and the position in the url, a mini
   map in the details panel, and a location picker to set or change where photos were taken.
@@ -316,8 +314,7 @@ vocabulary crate, feature crates side by side on top of it, then the api and the
   model exports, Gallery's pet models aside, which only exist as `main`: `crates/imora-onnx` ports the runtime half of Immich's
   `immich-model` library, the fp16 derivation every provider but the cpu gets and each provider's graph rewrites,
   on the onnx protobuf itself, once per model in a child process. Its graphs are bit for bit those of
-  `immich-model` on 16 model towers and 6 providers, checked by `dev/onnx-parity/parity.sh`. `dev/ml-parity.ts`
-  compares two services request by request and times them. The admin system settings have gallery's machine
+  `immich-model` on 16 model towers and 6 providers, see `docs/benchmarks.md`. The admin system settings have gallery's machine
   learning, classification, video, image, job, logging, map and the other sections.
 
 - realtime: a websocket only socket.io 4 server at `/api/socket.io` like gallery's gateway (engine.io
@@ -365,91 +362,37 @@ version (0.0.0) and checks for releases at https://code.vexcited.com/imora/imora
 bodies, validation errors (zod issues), json syntax errors (v8 messages), cookies, ETags,
 the helmet and correlation id headers, and the express 404 page. Tokens, API keys, PIN codes and
 passwords are stored the same way, so a session or key made by one server works on the other.
-Four tools keep it that way:
-
-- `dev/flows.ts` replays full auth flows (sign up, login, sessions, PIN codes, API keys, OAuth
-  with every provider failure mode, back-channel logout...) against a throwaway Gallery and Imora
-  sharing an empty database, and diffs every response and the rows left behind. Each flow runs
-  twice with the servers swapped, so tokens minted by Gallery are used on Imora and the reverse.
-  `dev/docker-parity.sh up` sets that pair up on this machine, Gallery 5.7.0 from its docker image and
-  Imora inside the same image (own database, redis and mock provider), `run [filter]` runs the flows,
-  `down` removes it.
-  Gallery's job queues stay paused there apart from notifications, so both servers are compared
-  without the work gallery's workers would do afterwards.
-- `dev/docker-parity.sh parity` runs `dev/parity.ts` on the isolated pair: the same requests to Gallery
-  and Imora, responses diffed. It only sends requests that read or get rejected before writing.
-  Set `PARITY_API_KEY` to an API key to include authenticated requests.
-- `bun dev/e2e.ts` checks every successful response against Gallery's OpenAPI document
-  (`dev/gallery-openapi.json`) and compares validation errors with the ones zod 4.4.3 produces
-  for Gallery's schemas (`dev/contract.ts`).
-- `bun dev/socket-interop.ts` puts a real socket.io node with gallery's adapter version next to a
-  local imora in one redis and checks events and cluster requests both ways. The flows compare the
-  socket frames both servers send for every action, and `dev/parity.ts` its http answers, upgrades
-  and protocol errors.
-- `dev/docker-parity.sh jobs [filter]` runs `dev/job-flows.ts`: real samples are uploaded through the
-  throwaway gallery, then each job runs once on gallery's queues and once on imora's from the same
-  snapshot, and the rows it leaves, the follow up jobs it queues and the files it writes are diffed
-  (bytes, else image metadata and psnr, or ffprobe streams for videos).
-- `crates/imora-media/src/ffmpeg-cases.json.gz` holds 3000 ffmpeg commands and errors from gallery's own
-  builder (`dev/ffmpeg-cases.mjs`), checked by the ffmpeg port's tests.
-- `crates/imora-core/tests/v8_json_errors.json` holds `JSON.parse` messages recorded from node.
-- `dev/gallery-sql.sh` prints the sql a gallery repository method builds and `dev/gallery-zod.sh`
-  runs gallery's compiled zod dtos on an input. They and the other oracles (`gallery-schema.mjs`,
-  `gallery-emails.mjs`, `ffmpeg-cases.mjs`...) run with node in Gallery's server image through
-  `dev/gallery-node.sh`.
+This was checked against Gallery 5.7.0 by replaying full auth flows, single requests, every job and the socket
+traffic on both servers sharing one database, and diffing the answers, the rows and the files left behind, see
+`docs/comparison.md`. What stays in the repository are the recorded answers the tests replay:
+`crates/imora-media/src/ffmpeg-cases.json.gz` holds 3000 ffmpeg commands and errors from gallery's own builder, and
+`crates/imora-core/tests/v8_json_errors.json` the `JSON.parse` messages of node.
 
 ## Development
 
-Requirements: Rust nightly, NASM (libjpeg-turbo is built without its simd code otherwise), Bun, Node 22.12+ (Vite), PostgreSQL 17 client and server binaries with pgvector, and Redis
-for the job queues and the socket cluster.
+Requirements: Rust nightly, NASM (libjpeg-turbo is built without its simd code otherwise), Bun, Node 22.12+ (Vite),
+PostgreSQL with pgvector or VectorChord, and Redis for the job queues and the socket cluster.
 
 ```sh
-dev/db.sh start            # local postgres on :5433 with pgvector, the immich schema and seed data, redis on :6390
-cp .env.example .env
+cp .env.example .env       # then point DB_URL and REDIS_* at your database and redis
 cargo server               # api on http://localhost:2284
 cargo ml                   # optional, machine learning on http://localhost:3003
-bun dev/mock-oidc.ts       # mock openid provider and clip text encoder on http://localhost:9999
 cd web && bun run dev      # web app on http://localhost:5173, proxies /api
+cargo test                 # unit tests
+cd web && bun run build    # type check and build
 ```
 
 The server serves the web app it was built with: `web/dist` is compiled into the binary, so build the web app
 before a release build. `IMORA_WEB_ROOT` serves another folder instead. The server listens on 2283 unless
 `IMORA_PORT` says otherwise, `.env.example` moves it to 2284 for development.
 
-Seeded accounts are `admin@imora.local` and `user@imora.local`, both with the password `password`.
-The mock provider logs in as the admin unless the authorize url carries `login_hint=user` or
-`login_hint=new`.
-
-Checks:
-
-```sh
-(cd dev && bun install)                     # tooling for the checks below
-cargo test                                  # unit tests
-dev/db.sh reset && bun dev/e2e.ts           # end to end checks, restart the server after a reset
-bun dev/seed.ts                             # timeline fixtures with thumbnails in .dev/media
-dev/docker-parity.sh up && dev/docker-parity.sh run  # full flows against gallery's docker image, then `down`
-dev/docker-parity.sh parity                 # compare single requests with that gallery
-dev/local-parity.sh up && dev/local-parity.sh run  # the same flows, the previous build against this one
-cd web && bun run build                     # type check and build
-```
-
-`dev/docker-parity.sh` runs the flows, `dev/parity.ts`, the job flows, the e2e checks and the server benchmark
-against Gallery 5.7.0 from its docker image, with Imora inside the same image so both use Gallery's libvips,
-exiftool and ffmpeg, and Immich's e2e test assets as samples. Nothing leaves the machine. The job flows that need
-more people, live photos or stacks than those samples have are skipped.
-
-`dev/local-parity.sh` runs the flows on this machine with two Imora builds in the roles of Gallery
-and Imora: a copy of the build before a change (`.dev/parity/imora-reference`) and the build under
-test. It checks a rewrite changes no answer without Gallery. The flows that need sample photos, or
-Gallery's shared spaces, fail on both sides alike there.
-
-`dev/schema.sql` is Gallery's schema. Imora never migrates the database: the schema belongs to
-Immich. On a database with no tables it creates the one Gallery 5.7.0 creates on its first start, migration
-rows included, so Gallery accepts it later: `dev/gallery-bootstrap.sh` dumps it from Gallery's own run, once
-with pgvector and once with VectorChord, into `crates/imora-core/src/db/bootstrap/`, and Imora picks the dump
-like Gallery picks its extension (`DB_VECTOR_EXTENSION`, else VectorChord before pgvector), under Gallery's
-migration lock. A database with tables is left as it is. Queries go through tokio-postgres with a `deadpool-postgres` pool, each statement prepared
-once per connection. The auth and settings rows are plain structs with their own sql
+Imora never migrates the database: the schema belongs to Immich. On a database with no tables it creates the one
+Gallery 5.7.0 creates on its first start, migration rows included, so Gallery accepts it later: Gallery's own
+database after its migrations, dumped once with pgvector and once with VectorChord into
+`crates/imora-core/src/db/bootstrap/`. Imora picks the dump like Gallery picks its extension
+(`DB_VECTOR_EXTENSION`, else VectorChord before pgvector), under Gallery's migration lock. A database with tables
+is left as it is. Queries go through tokio-postgres with a `deadpool-postgres` pool, each statement prepared once
+per connection. The auth and settings rows are plain structs with their own sql
 (`crates/imora-core/src/db/models.rs`), everything else is sql written after Gallery's queries.
 
 ## Deployment

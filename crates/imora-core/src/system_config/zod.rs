@@ -1,6 +1,6 @@
-//! runs gallery's admin config schema, dumped from its compiled zod by
-//! `dev/gallery-config-schema.mjs`, and answers like zod v4: the parsed output in
-//! schema order with defaults filled in, or the issues in the order zod reports them.
+//! runs gallery's admin config schema, dumped from its compiled zod, and answers like zod v4: the
+//! parsed output in schema order with defaults filled in, or the issues in the order zod reports
+//! them.
 
 use serde_json::{Map, Number, Value, json};
 

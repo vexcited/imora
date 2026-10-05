@@ -1,28 +1,27 @@
 # Benchmarks
 
 Imora reimplements Gallery (Noodle Gallery, the Immich fork) byte for byte, so every crate can be timed
-against the code it replaces, on the same input, with the same answer. This page compares them per crate,
-says what was optimized along the way, and how to run everything again.
+against the code it replaces, on the same input, with the same answer. This page compares them per crate
+and says what was optimized along the way. The benchmark harnesses that produced these numbers are not part of
+the repository anymore.
 
 ## How it is measured
 
-- **Same timing on every side.** `crates/imora-bench` (Rust), `bench/js/harness.mjs` (Node) and
-  `bench/py/harness.py` (Python) all warm up, size batches to at least 10 ms, sample for a fixed time
-  (`BENCH_TIME_MS`, 2 s by default) and report the median time per operation, one JSON line per case.
+- **Same timing on every side.** The Rust, Node and Python harnesses all warmed up, sized batches to at least
+  10 ms, sampled for 2 s and reported the median time per operation.
 - **Gallery's own code at Gallery's versions.** The reference side runs the libraries Gallery pins in its
-  lockfile at v5.7.0 (`bench/js/package.json`): sharp 0.35.3, html-to-text 9.0.5 through
+  lockfile at v5.7.0: sharp 0.35.3, html-to-text 9.0.5 through
   `@react-email/render` 2.1.0, ua-parser-js 2.0.10, thumbhash 0.1.1, bullmq 5.81.3, exiftool-vendored
-  35.21.0, zod 4.4.3, and Gallery's own React email templates (`bench/js/gallery`). The machine learning
+  35.21.0, zod 4.4.3, and Gallery's own React email templates. The machine learning
   comparison runs Gallery's Python service itself.
 - **The same native libraries.** Where both sides call into C, they load the same build: Imora loads the
   libvips sharp bundles, and the ONNX Runtime of the Python wheel. Otherwise a comparison measures two
   builds of libvips, not two programs.
 - **Identical output first.** Every benchmark checks that both sides produce the same bytes (thumbnails,
   thumbhashes, email HTML and text, device names, JSON) before timing them.
-- **Interleaved rounds.** `bench/run.ts` runs Imora's and Gallery's side of each suite in turns, three
-  rounds by default, and keeps the median of the rounds, so background load falls on both alike.
-- **Public inputs.** Photos come from Wikimedia Commons (`bench/fixtures/fetch.sh` downloads and checks
-  them): a CC0 20 MP camera JPEG with full EXIF, and a public domain group photo with 25 faces. JSON
+- **Interleaved rounds.** Imora's and Gallery's side of each suite ran in turns, three rounds, keeping the
+  median of the rounds, so background load fell on both alike.
+- **Public inputs.** Photos come from Wikimedia Commons: a CC0 20 MP camera JPEG with full EXIF, and a public domain group photo with 25 faces. JSON
   payloads are real responses of the local server over the seeded library.
 
 ## Results
@@ -145,7 +144,6 @@ the benchmark was run before the change.
 | `imora-upload` | busboy 1.6.0, which gallery's multer uses | results above |
 | `imora-people`, `imora-sharing`, `imora-admin` | gallery's server: their work is sql, which both send alike | server comparison |
 | `imora-jobs`, `imora-api`, `imora` | gallery's server and workers, end to end | server comparison |
-| `imora-bench` | nothing, it is the timing harness | |
 
 ### `imora-js`
 
@@ -236,8 +234,8 @@ the benchmark was run before the change.
 ## Immich 3.3, machine learning and thumbnails
 
 Measured on 1 October 2026 on a laptop: AMD Ryzen 7 7435HS (8 cores, 16 threads), 16 GB, NVIDIA GeForce RTX
-4050 Laptop GPU (6 GB). Each case is the median of 3 interleaved rounds of `bench/js/ml.mjs`, on the 1440 px
-previews of `bench/fixtures`, models warmed up first. "Imora before" is the build before this round, "Imora now"
+4050 Laptop GPU (6 GB). Each case is the median of 3 interleaved rounds of the same `/predict` requests, on 1440 px
+previews of the benchmark photos, models warmed up first. "Imora before" is the build before this round, "Imora now"
 the build after it.
 
 ### On the CPU, 4 cores like production
@@ -331,8 +329,8 @@ batch where Immich 3.3, and so Imora, sends batches of four, which suits tensorr
   detector's input.
 
 Every answer is byte for byte the one Immich 3.3's service gives, on the cpu and on tensorrt rtx, for the 31 jpeg
-samples of Immich's e2e assets and the bench previews (clip image and text, faces, ocr), checked by
-`dev/ml-parity.ts`. On 2 October 2026 the same held for those samples and 22 production previews on openvino's cpu
+samples of Immich's e2e assets and the bench previews (clip image and text, faces, ocr), compared request by request.
+On 2 October 2026 the same held for those samples and 22 production previews on openvino's cpu
 device in Immich's openvino image, and on an arm64 Ampere cpu: there opencv's `minAreaRect` and `boxPoints` round
 differently, as gcc fuses their multiply adds on aarch64, and Imora fuses the same ones when built for aarch64. Imora before answers byte for byte like Gallery 5.7.0.
 
@@ -345,14 +343,14 @@ its `immich-model` library: an fp16 copy for every provider but the cpu, then re
 decomposed for openvino, tensorrt and migraphx, hard swish and skip layer norm fused, the patch embedding as a
 matmul, the ctc decode moved to the host on openvino...). `crates/imora-onnx` does the same on the onnx protobuf.
 
-**The graphs are Immich's.** `dev/onnx-parity/parity.sh` prepares each model with `immich-model` (the release
-Immich 3.3 pins, on onnx 1.23.1 and onnxscript 0.7.2) and with `imora-onnx`, then runs both on onnx runtime's cpu
+**The graphs are Immich's.** Each model was prepared with `immich-model` (the release Immich 3.3 pins, on onnx
+1.23.1 and onnxscript 0.7.2) and with `imora-onnx`, then both ran on onnx runtime's cpu
 provider: 16 model towers (clip ViT-B-32, ViT-L-14, SigLIP2 B-16, SO400M-14-384 with its ragged patch grid, RN50,
 XLM-Roberta and NLLB text towers, buffalo_l and antelopev2, PP-OCRv5 mobile and server) times 6 providers (cpu,
 cuda, openvino, migraphx, coreml, tensorrt rtx), 96 graphs with the same operators and outputs bit for bit.
 
-**The answers are Immich's.** Against Immich 3.3's own service with the `v2` revision, on the 31 images and 14
-texts of `dev/ml-parity.ts` (clip image and text, faces, ocr), every answer is byte for byte the same on the cpu
+**The answers are Immich's.** Against Immich 3.3's own service with the `v2` revision, on 31 images of Immich's e2e
+assets and 14 texts (clip image and text, faces, ocr), every answer is byte for byte the same on the cpu
 (onnx runtime 1.30) and on openvino's cpu device (Immich's openvino image, onnx runtime 1.24.1, openvino 2025.4.1).
 
 **Preparing is cheaper.** Once per model and provider, in a child process, and shared by every shape a
@@ -410,9 +408,8 @@ default, Imora does not.
 
 ### Thumbnails in linear light
 
-Immich 3.3 resizes thumbnails in linear light. Imora follows it byte for byte, checked on 498 comparisons
-(`dev/immich-thumbnails.mjs` and `cargo test -p imora-jobs matches_immich_linear_light`), on the same libvips 8.18.3
-as sharp 0.35.3:
+Immich 3.3 resizes thumbnails in linear light. Imora follows it byte for byte, checked on 498 comparisons with
+Immich's own pipeline, on the same libvips 8.18.3 as sharp 0.35.3:
 
 | Case | Gallery 5.7 (sharp) | Immich 3.3 (sharp) | Imora before | Imora now |
 | --- | ---: | ---: | ---: | ---: |
@@ -426,8 +423,7 @@ the linear resize instead of copying it into a buffer first, saving about 60 MB 
 
 Measured on the container (4 cores) on 29 September, with Gallery 5.7.0 and Imora serving the
 same test database side by side: latency at one request in flight and at 16, requests per second
-over 3 seconds, and memory. Gallery has since been removed from the container, `dev/docker-parity.sh
-bench` runs the same comparison against its docker image. The thumbnail rows are 404s on both sides (the test
+over 3 seconds, and memory. Gallery has since been removed from the container. The thumbnail rows are 404s on both sides (the test
 database has no files on disk), so they time the not found path.
 
 This run was made on the build before the parameter fix described under the next section: `/memories`
@@ -479,9 +475,7 @@ below are made on a development Mac instead.
 ## Server, before and after the rewrite
 
 The same requests on a development Mac (M4 Pro), the build before this round (Toasty, `Value` based
-responses) on one port and the build after it on another, both on the same local test database
-(`dev/local-parity.sh up`, then `bun dev/http-bench.ts` with `BENCH_LABELS=imora-before,imora` and
-`BENCH_PID_GALLERY`, `BENCH_PID_IMORA` set to the two processes). The two builds take turns for 5 rounds,
+responses) on one port and the build after it on another, both on the same local test database. The two builds take turns for 5 rounds,
 so load from other programs falls on both.
 
 What changed:
@@ -539,29 +533,3 @@ What changed:
 Resident memory after the runs: before 453 MiB, now 236 MiB.
 
 <!-- results:server-local:end -->
-
-## Running them
-
-```sh
-bench/fixtures/fetch.sh            # the photos, and their 1440 px previews
-(cd bench/js && bun install)       # gallery's libraries at gallery's versions
-(cd bench/js && bun run gallery)   # gallery's email templates from github at v5.7.0, bundled
-bun bench/run.ts local             # every suite, imora and gallery in turns, into bench/results/local.jsonl
-bun bench/report.ts local          # the tables above
-cargo bench -p imora-media         # one crate's side on its own, `BENCH_TIME_MS` per case
-node bench/js/media.mjs            # the gallery side of one suite
-python3 bench/profile.py p.json.gz # a samply profile of a benchmark, summarised in the terminal
-dev/docker-parity.sh bench         # the server comparison, against gallery's docker image
-dev/local-parity.sh up             # two builds side by side locally, for http-bench and the flows
-```
-
-The machine learning suite needs both services running on the same model cache and on the CPU provider
-(CoreML cannot start from every macOS sandbox, and production has none):
-
-```sh
-PYTHONPATH=bench/py/cpu-only MACHINE_LEARNING_CACHE_FOLDER=$PWD/.dev/ml-cache IMMICH_PORT=3003 \
-  python -m immich_ml                                  # gallery's service, from its machine-learning folder
-IMORA_ML_PROVIDERS=CPUExecutionProvider IMORA_ONNXRUNTIME_PATH=<the wheel's libonnxruntime> \
-  MACHINE_LEARNING_CACHE_FOLDER=$PWD/.dev/ml-cache IMORA_ML_PORT=3013 cargo ml
-bun bench/run.ts local ml
-```

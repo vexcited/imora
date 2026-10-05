@@ -46,10 +46,3 @@ tower-http.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-imora-bench.workspace = true
-
-[[bench]]
-name = "core"
-harness = false

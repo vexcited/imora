@@ -13,9 +13,4 @@ imora-js = { path = "../imora-js" }
 tracing.workspace = true
 
 [dev-dependencies]
-imora-bench.workspace = true
 serde_json.workspace = true
-
-[[bench]]
-name = "html-to-text"
-harness = false

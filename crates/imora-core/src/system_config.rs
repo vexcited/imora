@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 
 pub const SYSTEM_CONFIG_KEY: &str = "system-config";
 
-/// gallery's admin config schema and defaults, dumped from its compiled dto by
-/// `dev/gallery-schema.mjs`.
+/// gallery's admin config schema and defaults, dumped from its compiled dto.
 static GALLERY: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("system_config/gallery.json")).unwrap());
 
@@ -25,8 +24,8 @@ pub fn schema() -> &'static Value {
     &GALLERY["schema"]
 }
 
-/// the config schemas gallery narrows to the properties users and visitors may see, dumped by
-/// `dev/gallery-schema.mjs config UserConfigDto` and `PublicConfigDto`.
+/// the config schemas gallery narrows to the properties users and visitors may see, its
+/// `UserConfigDto` and `PublicConfigDto`, dumped the same way.
 static USER_SCHEMA: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(include_str!("system_config/gallery-user.json")).unwrap());
 static PUBLIC_SCHEMA: LazyLock<Value> =

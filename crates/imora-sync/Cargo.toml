@@ -18,11 +18,3 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-flate2.workspace = true
-imora-bench.workspace = true
-
-[[bench]]
-name = "sync"
-harness = false

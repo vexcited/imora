@@ -1,6 +1,6 @@
 //! sets up an empty database the way gallery 5.7.0 does on its first start, so a fresh install
-//! needs no gallery. the sql is gallery's own database after its migrations, dumped by
-//! `dev/gallery-bootstrap.sh` once per vector extension. a database with tables is never touched.
+//! needs no gallery. the sql is gallery's own database after its migrations, dumped once
+//! per vector extension. a database with tables is never touched.
 
 use std::io::Read;
 

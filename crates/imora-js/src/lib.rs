@@ -413,8 +413,7 @@ mod tests {
     fn restringify_sync_rows() {
         let rows = {
             let file =
-                std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/fixtures/sync-rows.txt.gz"))
-                    .expect("fixture");
+                std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sync-rows.txt.gz")).expect("fixture");
             std::io::read_to_string(flate2::read::GzDecoder::new(file)).expect("gzip")
         };
         for row in rows.lines() {

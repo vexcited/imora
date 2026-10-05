@@ -14,9 +14,4 @@ imora-html-to-text = { path = "../imora-html-to-text" }
 serde_json.workspace = true
 
 [dev-dependencies]
-imora-bench.workspace = true
 sha2.workspace = true
-
-[[bench]]
-name = "emails"
-harness = false

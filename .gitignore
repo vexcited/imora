@@ -7,9 +7,4 @@ node_modules
 !.env.example
 .DS_Store
 /.playwright-mcp
-bench/fixtures/cache/
-bench/js/node_modules/
-bench/results/*.local.jsonl
-bench/js/gallery/src/
-bench/js/gallery/render.mjs
 __pycache__/

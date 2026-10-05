@@ -63,15 +63,14 @@ Read the web numbers with the scope in mind. Large blocks are missing on purpose
 ## Server API
 
 All 263 operations in scope are implemented, out of Gallery's 371. Every implemented route answers like Gallery byte for byte:
-status, body, key order, headers, cookies, validation messages and database writes. That is checked by 87 flows in
-`dev/flows.ts` and `dev/parity.ts` against an isolated Gallery, and by `dev/contract.ts` against
-Gallery's OpenAPI schemas.
+status, body, key order, headers, cookies, validation messages and database writes. That was checked by 87 flows and single
+requests replayed against an isolated Gallery, and against Gallery's OpenAPI schemas.
 
-On 1 October 2026 they ran on one machine against Gallery 5.7.0's docker image (`dev/docker-parity.sh`): 81 of
+On 1 October 2026 they ran on one machine against Gallery 5.7.0's docker image: 81 of
 the 87 flows came out identical, the 6 others differ only by the Immich 3.3 changes below (hidden assets in large
 file search, `AuthUsersV2` in enum lists, the new `on_asset_update`, `.jfif` in the media types, linear light
 profile pictures and the integrity `limit`). Memory generation matched Gallery on 48 of 48 memories with the
-birthday rule set aside, and `dev/e2e.ts` passes its 97 checks.
+birthday rule set aside, and the 97 end to end checks passed.
 
 On 2 October 2026 all 33 job flows ran on Immich's e2e assets plus 28 production files (named people seen in several
 photos, live photos and videos, `PARITY_EXTRA_SAMPLES`), with nothing skipped: 28 came out identical. Thumbnails,
@@ -115,8 +114,8 @@ Gallery 5.7.0 is built on Immich 3.2. Imora takes these changes from Immich v3.3
 them it answers like Immich 3.3 rather than like Gallery:
 
 - [x] Reverse geocoding names countries after GeoNames' `countryInfo.txt` (`The Netherlands`, `Czechia`, `Kosovo`...)
-  instead of i18n-iso-countries. `imora rename-geonames-countries` rewrites the names already stored, like Immich's
-  `RenameGeoNamesCountries` migration, and `--revert` puts them back.
+  instead of i18n-iso-countries. The names already stored are rewritten at startup, like Immich's
+  `RenameGeoNamesCountries` migration.
 - [x] An OAuth login syncs the storage quota claim, and the storage label claim when it is not the default
   `preferred_username`, of an existing user on every login, not only at registration. A quota claim of `-1` means
   unlimited, and a storage label another user holds is left alone.

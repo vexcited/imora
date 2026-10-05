@@ -1601,7 +1601,6 @@ dependencies = [
  "anyhow",
  "axum",
  "crc32fast",
- "imora-bench",
  "imora-core",
  "imora-js",
  "imora-media",
@@ -1616,24 +1615,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "imora-bench"
-version = "0.0.0"
-dependencies = [
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "imora-bullmq"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "imora-bench",
  "jiff",
  "redis",
  "rmpv",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -1651,7 +1640,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "handlebars",
- "imora-bench",
  "imora-bullmq",
  "imora-js",
  "imora-media",
@@ -1685,7 +1673,6 @@ name = "imora-emails"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "imora-bench",
  "imora-html-to-text",
  "serde_json",
  "sha2 0.11.0",
@@ -1695,7 +1682,6 @@ dependencies = [
 name = "imora-html-to-text"
 version = "0.0.0"
 dependencies = [
- "imora-bench",
  "imora-js",
  "serde_json",
  "tracing",
@@ -1731,7 +1717,6 @@ name = "imora-js"
 version = "0.0.0"
 dependencies = [
  "flate2",
- "imora-bench",
  "itoa",
  "jiff",
  "memchr",
@@ -1748,7 +1733,6 @@ version = "0.0.0"
 dependencies = [
  "icu_collator",
  "imora-assets",
- "imora-bench",
  "imora-core",
  "imora-js",
  "imora-people",
@@ -1765,7 +1749,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "flate2",
- "imora-bench",
  "imora-js",
  "indexmap",
  "libloading",
@@ -1859,9 +1842,7 @@ name = "imora-sync"
 version = "0.0.0"
 dependencies = [
  "axum",
- "flate2",
  "futures-util",
- "imora-bench",
  "imora-core",
  "imora-js",
  "jiff",
@@ -1880,7 +1861,6 @@ dependencies = [
  "const-hex",
  "futures-util",
  "imora-assets",
- "imora-bench",
  "imora-core",
  "imora-js",
  "imora-media",
@@ -1900,7 +1880,6 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "http",
- "imora-bench",
  "memchr",
  "serde_json",
 ]

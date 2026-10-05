@@ -14,11 +14,3 @@ jiff.workspace = true
 redis.workspace = true
 rmpv.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-imora-bench.workspace = true
-tokio.workspace = true
-
-[[bench]]
-name = "bullmq"
-harness = false
