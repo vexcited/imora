@@ -1,4 +1,4 @@
-// the opencv 4.11 routines the text detector's db post processing runs: `dilate` with a 2x2 kernel,
+// the opencv 4.14 routines the text detector's db post processing runs: `dilate` with a 2x2 kernel,
 // `findContours(RETR_LIST, CHAIN_APPROX_SIMPLE)` (the suzuki scanner of `contours_new.cpp`),
 // `minAreaRect` (sklansky's `convexHull` then `rotatingCalipers`), `boxPoints`, `fillPoly` with
 // `LINE_8` and `mean` under a mask. each keeps opencv's arithmetic, float where it is float.
@@ -341,8 +341,18 @@ pub struct RotatedRect {
     pub angle: f32,
 }
 
-/// `rotatingCalipers(points, n, CALIPERS_MINAREARECT, out)`: a corner and the two side vectors.
-fn rotating_calipers(points: &[[f32; 2]]) -> [[f32; 2]; 3] {
+/// `a * b + c` as opencv computes it: gcc fuses it into one rounding on aarch64, x86-64 builds
+/// without fma round twice.
+fn madd(a: f32, b: f32, c: f32) -> f32 {
+    if cfg!(target_arch = "aarch64") { a.mul_add(b, c) } else { a * b + c }
+}
+
+fn madd64(a: f64, b: f64, c: f64) -> f64 {
+    if cfg!(target_arch = "aarch64") { a.mul_add(b, c) } else { a * b + c }
+}
+
+/// `rotatingCalipers(points, n, 1, CALIPERS_MINAREARECT, out)`: a corner and the two side vectors.
+fn rotating_calipers(points: &[[f32; 2]]) -> [f32; 6] {
     let n = points.len();
     let mut minarea = f32::MAX;
     let mut vect = vec![[0f32; 2]; n];
@@ -371,18 +381,13 @@ fn rotating_calipers(points: &[[f32; 2]]) -> [[f32; 2]; 3] {
         let dx = (pt[0] - pt0[0]) as f64;
         let dy = (pt[1] - pt0[1]) as f64;
         vect[i] = [dx as f32, dy as f32];
-        inv_length[i] = (1.0 / (dx * dx + dy * dy).sqrt()) as f32;
+        inv_length[i] = (1.0 / madd64(dx, dx, dy * dy).sqrt()) as f32;
         pt0 = pt;
     }
 
     let mut seq = [bottom, right, top, left];
     let mut best = (0usize, 0f32, 0f32, 0f32, 0f32, 0usize);
-
     let rotate_cw = |v: [f32; 2]| [v[1], -v[0]];
-    let first_is_right = |a: [f32; 2], b: [f32; 2]| {
-        let t = rotate_cw(a);
-        t[0] * b[0] + t[1] * b[1] < 0.0
-    };
     for _ in 0..n {
         let rot = [
             vect[seq[0]],
@@ -390,9 +395,11 @@ fn rotating_calipers(points: &[[f32; 2]]) -> [[f32; 2]; 3] {
             [-vect[seq[2]][0], -vect[seq[2]][1]],
             [-vect[seq[3]][1], vect[seq[3]][0]],
         ];
+        // `firstVecIsRight`.
         let mut main = 0usize;
         for i in 1..4 {
-            if first_is_right(rot[i], rot[main]) {
+            let t = rotate_cw(rot[i]);
+            if madd(t[0], rot[main][0], t[1] * rot[main][1]) < 0.0 {
                 main = i;
             }
         }
@@ -412,10 +419,10 @@ fn rotating_calipers(points: &[[f32; 2]]) -> [[f32; 2]; 3] {
 
         let dx = points[seq[1]][0] - points[seq[3]][0];
         let dy = points[seq[1]][1] - points[seq[3]][1];
-        let width = dx * base_a + dy * base_b;
+        let width = madd(dx, base_a, dy * base_b);
         let dx = points[seq[2]][0] - points[seq[0]][0];
         let dy = points[seq[2]][1] - points[seq[0]][1];
-        let height = -dx * base_b + dy * base_a;
+        let height = madd(-dx, base_b, dy * base_a);
         let area = width * height;
         if area <= minarea {
             minarea = area;
@@ -425,35 +432,46 @@ fn rotating_calipers(points: &[[f32; 2]]) -> [[f32; 2]; 3] {
 
     let (leftmost, a1, width, b1, height, lowest) = best;
     let (a2, b2) = (-b1, a1);
-    let c1 = a1 * points[leftmost][0] + points[leftmost][1] * b1;
-    let c2 = a2 * points[lowest][0] + points[lowest][1] * b2;
-    let idet = 1.0f32 / (a1 * b2 - a2 * b1);
-    let px = (c1 * b2 - c2 * b1) * idet;
-    let py = (a1 * c2 - a2 * c1) * idet;
-    [[px, py], [a1 * width, b1 * width], [a2 * height, b2 * height]]
+    let c1 = madd(a1, points[leftmost][0], points[leftmost][1] * b1);
+    let c2 = madd(a2, points[lowest][0], points[lowest][1] * b2);
+    let idet = 1.0f32 / madd(a1, b2, -(a2 * b1));
+    let px = madd(c1, b2, -(c2 * b1)) * idet;
+    let py = madd(a1, c2, -(a2 * c1)) * idet;
+    [px, py, a1 * width, b1 * width, a2 * height, b2 * height]
 }
 
-/// `cv::minAreaRect` over integer points.
+/// `cv::minAreaRect` over integer points, the angle in `[-90, 0)`.
 pub fn min_area_rect(points: &[[i32; 2]]) -> RotatedRect {
     let hull: Vec<[f32; 2]> = convex_hull(points).iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
     let mut rect = RotatedRect::default();
+    let mut angle = -std::f64::consts::PI / 2.0;
+    let length = |x: f32, y: f32| madd64(x as f64, x as f64, y as f64 * y as f64).sqrt() as f32;
     if hull.len() > 2 {
         let out = rotating_calipers(&hull);
-        rect.center = [out[0][0] + (out[1][0] + out[2][0]) * 0.5, out[0][1] + (out[1][1] + out[2][1]) * 0.5];
-        let length = |v: [f32; 2]| ((v[0] as f64) * v[0] as f64 + (v[1] as f64) * v[1] as f64).sqrt() as f32;
-        rect.size = [length(out[1]), length(out[2])];
-        rect.angle = (out[1][1] as f64).atan2(out[1][0] as f64) as f32;
+        rect.center = [out[0] + (out[2] + out[4]) * 0.5, out[1] + (out[3] + out[5]) * 0.5];
+        rect.size = [length(out[4], out[5]), length(out[2], out[3])];
+        if out[2] == 0.0 && out[3] > 0.0 {
+            rect.size.swap(0, 1);
+        } else {
+            angle = -(out[2] as f64).atan2(out[3] as f64);
+        }
     } else if hull.len() == 2 {
         rect.center = [(hull[0][0] + hull[1][0]) * 0.5, (hull[0][1] + hull[1][1]) * 0.5];
-        let dx = (hull[1][0] - hull[0][0]) as f64;
-        let dy = (hull[1][1] - hull[0][1]) as f64;
-        rect.size = [(dx * dx + dy * dy).sqrt() as f32, 0.0];
-        rect.angle = dy.atan2(dx) as f32;
+        let dx = (hull[0][0] - hull[1][0]) as f64;
+        let dy = (hull[0][1] - hull[1][1]) as f64;
+        rect.size = [0.0, madd64(dx, dx, dy * dy).sqrt() as f32];
+        if dx == 0.0 {
+            rect.size.swap(0, 1);
+        } else if dy < 0.0 {
+            angle = dy.atan2(dx);
+            rect.size.swap(0, 1);
+        } else if dy > 0.0 {
+            angle = -dx.atan2(dy);
+        }
     } else if hull.len() == 1 {
         rect.center = hull[0];
     }
-    // `box.angle*180/CV_PI`: a float product, then a double division.
-    rect.angle = ((rect.angle * 180.0) as f64 / std::f64::consts::PI) as f32;
+    rect.angle = (angle * 180.0 / std::f64::consts::PI) as f32;
     rect
 }
 
@@ -464,9 +482,10 @@ pub fn box_points(rect: &RotatedRect) -> [[f32; 2]; 4] {
     let a = angle.sin() as f32 * 0.5;
     let [cx, cy] = rect.center;
     let [w, h] = rect.size;
-    let p0 = [cx - a * h - b * w, cy + b * h - a * w];
-    let p1 = [cx + a * h - b * w, cy - b * h - a * w];
-    [p0, p1, [2.0 * cx - p0[0], 2.0 * cy - p0[1]], [2.0 * cx - p1[0], 2.0 * cy - p1[1]]]
+    // `center.x - ah - bw` and the like, each product fused into its sum on aarch64.
+    let point =
+        |x: f32, y: f32, ah: f32, bw: f32, bh: f32, aw: f32| [madd(bw, w, madd(ah, h, x)), madd(aw, w, madd(bh, h, y))];
+    [point(cx, cy, -a, -b, b, -a), point(cx, cy, a, -b, -b, -a), point(cx, cy, a, b, -b, a), point(cx, cy, -a, b, b, a)]
 }
 
 /// `clipLine(Size2l, Point2l&, Point2l&)`, false when the line misses the image.
@@ -737,4 +756,47 @@ pub fn mean_masked(values: &[f32], mask: &[u8]) -> f64 {
         }
     }
     sum * if count > 0 { 1.0 / count as f64 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    /// python's `float.hex` of the widened value.
+    fn hex(value: f32) -> String {
+        let bits = f64::from(value).to_bits();
+        let sign = if bits >> 63 == 1 { "-" } else { "" };
+        let (exponent, mantissa) = (((bits >> 52) & 0x7ff) as i64, bits & ((1 << 52) - 1));
+        if exponent == 0 && mantissa == 0 {
+            return format!("{sign}0x0.0p+0");
+        }
+        format!("{sign}0x1.{mantissa:013x}p{:+}", exponent - 1023)
+    }
+
+    /// every contour of an immich e2e photo's text map, with what opencv 4.14's `minAreaRect` and
+    /// `boxPoints` give on x86-64 and on aarch64, bit for bit.
+    #[test]
+    fn matches_opencv_on_this_architecture() {
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&include_bytes!("min-area-rect-cases.json.gz")[..])
+            .read_to_string(&mut text)
+            .unwrap();
+        let cases: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+        let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+        for (index, case) in cases.iter().enumerate() {
+            let points: Vec<[i32; 2]> = case["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| [p[0].as_i64().unwrap() as i32, p[1].as_i64().unwrap() as i32])
+                .collect();
+            let rect = min_area_rect(&points);
+            let got = [rect.center[0], rect.center[1], rect.size[0], rect.size[1], rect.angle].map(hex);
+            assert_eq!(got.as_slice(), case[arch]["rect"].as_array().unwrap().as_slice(), "rect {index}");
+            let corners = box_points(&rect).as_flattened().iter().map(|v| hex(*v)).collect::<Vec<_>>();
+            assert_eq!(corners.as_slice(), case[arch]["box"].as_array().unwrap().as_slice(), "box {index}");
+        }
+    }
 }
