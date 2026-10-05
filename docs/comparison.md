@@ -154,6 +154,10 @@ them it answers like Immich 3.3 rather than like Gallery:
   and no `Vary`, as in Gallery where the parser answers before either middleware runs.
 - [x] `/favicon.ico` and `/favicon.svg` are served from Imora's own web app, with the Imora mark, in place of
   Gallery's static web files.
+- [x] Imora only: `GET /api/server/imora`, public, names the server (`product: "imora"`), its version and the
+  optional api areas it serves (`features`). Gallery and Immich answer it with their 404 page, so clients such as
+  Imora for iOS tell the three apart without reading version numbers, and gate on `features` for what Imora leaves
+  out. It is served in maintenance mode too.
 
 ### Realtime socket
 

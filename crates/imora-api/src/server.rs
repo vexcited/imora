@@ -24,6 +24,45 @@ pub fn router() -> Router<AppState> {
         .route("/media-types", get(media_types))
         .route("/statistics", get(statistics))
         .route("/storage", get(storage))
+        .route("/imora", get(imora))
+}
+
+/// the optional api areas imora serves. gallery and immich have more, and an area missing here is one imora does
+/// not implement yet, so clients gate on this list rather than on a version. names join as areas land:
+/// `partners`, `tags`, `sharedSpaces`, `userGroups`, `folders`, `libraries`, `workflows`.
+pub(super) const FEATURES: &[&str] = &[
+    "albums",
+    "sharedLinks",
+    "activities",
+    "memories",
+    "stacks",
+    "duplicates",
+    "people",
+    "pets",
+    "faceSuggestions",
+    "edits",
+    "lockedFolder",
+    "trash",
+    "map",
+    "search",
+    "sync",
+    "hls",
+];
+
+/// imora's own identification, outside gallery's api. gallery and immich answer it with their 404 page, so a client
+/// tells the three apart from this route alone, signed in or not.
+pub(super) async fn imora() -> Json<Value> {
+    Json(imora_info())
+}
+
+fn imora_info() -> Value {
+    let (major, minor, patch) = VERSION;
+    json!({
+        "product": "imora",
+        "version": format!("{major}.{minor}.{patch}"),
+        "repositoryUrl": REPOSITORY_URL,
+        "features": FEATURES,
+    })
 }
 
 async fn statistics(State(state): State<AppState>, _: Auth<perm::ServerStatistics>) -> ApiResult<Json<Value>> {
@@ -225,4 +264,20 @@ async fn media_types() -> Json<Value> {
         "video": imora_media::VIDEO_EXTENSIONS,
         "image": imora_media::IMAGE_EXTENSIONS,
         "sidecar": imora_media::SIDECAR_EXTENSIONS}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_itself_with_its_features() {
+        let info = imora_info();
+        assert_eq!(info["product"], "imora");
+        let (major, minor, patch) = VERSION;
+        assert_eq!(info["version"], format!("{major}.{minor}.{patch}"));
+        let features = info["features"].as_array().expect("features is a list");
+        assert!(features.iter().any(|feature| feature == "albums"));
+        assert!(!features.iter().any(|feature| feature == "sharedSpaces"));
+    }
 }

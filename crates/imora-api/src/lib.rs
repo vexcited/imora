@@ -161,6 +161,7 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         }
         ("GET", "/server/ping") => "pingServer",
         ("GET", "/server/version") => "getServerVersion",
+        ("GET", "/server/imora") => "getImoraInfo",
         ("GET", "/server/version-history") => "getVersionHistory",
         ("GET", "/server/version-check") => "getVersionCheck",
         ("GET", "/server/features") => "getServerFeatures",

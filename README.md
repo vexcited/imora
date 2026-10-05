@@ -363,6 +363,9 @@ done, partial or missing in Imora. Features Imora will not implement (external l
 workflows, Takeout and iCloud imports, licensing, folders, tags, partners, user groups and the Android APK links) are
 kept apart under "Not planned" at its end.
 
+Clients detect Imora with `GET /api/server/imora`, which only Imora serves: it names the product and its version and
+lists the optional api areas it implements, so a client gates on that list rather than on a version.
+
 Imora answers like Noodle Gallery 5.7.0 on the routes it implements, except that it reports its own
 version (0.0.0), checks for releases at https://code.vexcited.com/imora/imora, and uses its own names where
 Gallery uses Immich's: the `x-imora-*` headers, the `imora_*` cookies, `/.well-known/imora` and the
