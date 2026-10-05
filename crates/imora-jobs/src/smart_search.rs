@@ -211,8 +211,14 @@ pub async fn queue_all(state: AppState, data: Value) -> anyhow::Result<JobStatus
 
 /// queues every asset for smart search without deleting the embeddings first, for a model whose
 /// embeddings keep their size but change, like a switch of model revision.
-pub async fn refresh(state: AppState) -> anyhow::Result<JobStatus> {
-    queue_all(state, json!({ "refresh": true })).await
+/// with ids, those assets only.
+pub async fn refresh(state: AppState, ids: &[String]) -> anyhow::Result<JobStatus> {
+    if ids.is_empty() {
+        return queue_all(state, json!({ "refresh": true })).await;
+    }
+    let jobs = ids.iter().map(|id| JobItem::new("SmartSearch", json!({ "id": id }))).collect();
+    state.jobs.queue_all(jobs).await?;
+    Ok(JobStatus::Success)
 }
 
 /// `SmartSearch`.
