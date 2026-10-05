@@ -6,10 +6,17 @@
 #   <version>-openvino for amd64.
 # Versions without a hyphen also move the latest, latest-cuda and latest-openvino tags.
 #
+# Once the amd64 build is attached, a release without a hyphen is deployed: the production container
+# runs its community-scripts `update`, which installs the latest release.
+#
 # Secrets:
 # - REGISTRY_USERNAME and REGISTRY_TOKEN, a Forgejo user and one of its access tokens with the
 #   write:package scope, push the images. Without them the workflow logs in as the user who pushed
 #   the tag with the automatic token, which Forgejo may not allow to write packages.
+# - DEPLOY_SSH_KEY, a private key the production container only lets run `update`
+#   (`command="/usr/bin/update",restrict` in its authorized_keys). Without it nothing is deployed.
+# - DEPLOY_HOST, the user and address of the production container, root@192.168.1.112.
+# - DEPLOY_KNOWN_HOSTS, its line of `ssh-keyscan`, so the job checks it talks to that container.
 # The automatic token creates the release and attaches the files, it needs write access to the
 # repository's releases, which it has by default.
 
@@ -139,6 +146,32 @@ jobs:
           ml-variants: cpu
           registry-username: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
           registry-token: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
+
+  # the amd64 tarball is the one production installs, so the deploy waits on that build only.
+  deploy:
+    needs: [release, amd64]
+    if: needs.release.outputs.prerelease == 'false'
+    runs-on: ubuntu-amd64
+    steps:
+      - name: Update the production container
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_KNOWN_HOSTS" ]; then
+            echo "::warning::DEPLOY_SSH_KEY, DEPLOY_HOST and DEPLOY_KNOWN_HOSTS are not all set, nothing is deployed."
+            exit 0
+          fi
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" >"$dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >"$dir/known_hosts"
+          chmod 600 "$dir/key"
+          # the key runs `update` whatever is asked, it installs the release this workflow attached.
+          ssh -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o StrictHostKeyChecking=yes -o ConnectTimeout=20 "$DEPLOY_HOST" update
 
   images:
     needs: [release, amd64, arm64]

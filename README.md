@@ -40,8 +40,8 @@ Imora on any Debian 13 machine.
 
 ### Binaries
 
-Every release carries `imora-<version>-linux-<amd64|arm64>.tar.gz` with both binaries, see `deploy/` for systemd
-units.
+Every release carries `imora-<version>-linux-<amd64|arm64>.tar.gz` with both binaries. The systemd units are
+the ones `proxmox/install/imora-install.sh` writes.
 
 ## Migrating from Immich or Noodle Gallery
 
@@ -96,7 +96,7 @@ For the community-scripts Immich LXC, a Gallery install, or any install with sys
 
 1. Stop and disable the old services, `systemctl disable --now immich-web immich-ml`.
 2. Run `proxmox/install/imora-install.sh` with `IMORA_EXISTING=1`, it installs Imora next to the old install
-   and leaves the database and media alone. Or install the binaries and units of `deploy/` by hand.
+   and leaves the database and media alone.
 3. Write `/opt/imora/.env` from the old `.env`, renamed as above, with `DB_*` pointing at the existing database
    and `IMORA_MEDIA_LOCATION` at the existing media folder. Moving the media is fine: point
    `IMORA_MEDIA_LOCATION` at the new folder and Imora rewrites the stored paths on its first start.
@@ -109,7 +109,7 @@ For the community-scripts Immich LXC, a Gallery install, or any install with sys
 | --------- | -------------------------------------------------------------------------- |
 | `crates/` | the server, a Cargo workspace of the crates below: Tokio, axum, and tokio-postgres on the Immich schema |
 | `web/`    | the web app: Solid 2, `@solidjs/router`, `@solidjs/meta`, UnoCSS, unplugin-icons, Vite, Bun |
-| `deploy/` | systemd units and the deploy script of the production container            |
+| `deploy/` | the security headers, and a script putting a build of this checkout on production |
 | `docker/` | Dockerfiles of the server and machine learning images, compose file       |
 | `proxmox/`| Proxmox VE container script and the Debian installer it runs               |
 | `.forgejo/`| release workflow                                                          |
@@ -408,9 +408,12 @@ per connection. The auth and settings rows are plain structs with their own sql
 
 ## Deployment
 
-`deploy/deploy.sh` builds the web app and cross compiles both binaries with `cargo zigbuild`, then swaps
-`/opt/imora/bin` in the production container (`pct 106`) and restarts the `imora` and `imora-ml` services. The
-container is laid out like the Proxmox installer does it: the `imora` user, `/opt/imora/.env`, the media in
+Production is the Proxmox container `pct 106` (named `immich`), installed like `proxmox/` does it, so its
+`update` command installs the latest release like any community-scripts container. Releases deploy by themselves:
+once a stable release's amd64 build is attached, the release workflow runs `update` in the container over ssh,
+with a key that may only run that command. `deploy/deploy.sh` puts a build of this checkout there in between
+releases: it cross compiles both binaries with `cargo zigbuild` and swaps `/opt/imora/bin`, until the next
+`update`. The container is laid out like the Proxmox installer does it: the `imora` user, `/opt/imora/.env`, the media in
 `/opt/imora/upload`, the model cache in `/opt/imora/cache`, onnx runtime with OpenVINO in
 `/opt/imora/lib/onnxruntime` and exiftool 13.59 in `/opt/imora/lib/exiftool`. libvips and its codecs are in
 `/usr/local/lib` and jellyfin's ffmpeg in `/usr/lib/jellyfin-ffmpeg`. Caddy (`pct 101`) serves it at
@@ -438,12 +441,20 @@ stay listed after it.
 ## Releases
 
 ```sh
-npx @mentor/release
+npx --@mentor:registry=https://code.vexcited.com/api/packages/mentor/npm/ @mentor/release
 ```
 
-bumps the version of the workspace in `Cargo.toml`, commits `chore: release vX.Y.Z` and tags it `X.Y.Z`. Pushing
+(`@mentor/release` lives on code.vexcited.com's npm registry, not npmjs.org) bumps the version of the workspace in
+`Cargo.toml` and `Cargo.lock`, commits `chore: release vX.Y.Z`, tags it `X.Y.Z` and pushes both. Pushing
 the tag runs `.forgejo/workflows/release.yml` on the `ubuntu-amd64` and `ubuntu-arm64` runners: it creates the
 release, attaches `imora-X.Y.Z-linux-<amd64|arm64>.tar.gz` with its `.sha256`, and pushes the images to
 `code.vexcited.com/imora`. The images are built from `docker/` around the binaries of the same run. Pushing
 packages needs the `REGISTRY_USERNAME` and `REGISTRY_TOKEN` secrets, a Forgejo user and one of its tokens with
 the `write:package` scope.
+
+A stable release then deploys itself: once its amd64 tarball is attached, the `deploy` job runs `update` in the
+production container over ssh. It needs three secrets: `DEPLOY_SSH_KEY`, a private key the container lists in
+`/root/.ssh/authorized_keys` as `command="/usr/bin/update",restrict <public key>` so it can run nothing else,
+`DEPLOY_HOST` (`root@192.168.1.112`), and `DEPLOY_KNOWN_HOSTS`, the container's line of `ssh-keyscan -t ed25519
+192.168.1.112`. Without them the job warns and deploys nothing. Prereleases are never deployed, `update` installs
+the latest stable release.
