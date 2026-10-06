@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Imora LXC for Proxmox VE, in the style of community-scripts/ProxmoxVE.
-# On the Proxmox host it creates a Debian 13 container and installs Imora in it,
-# inside an Imora container it updates Imora, which is what the update command runs.
-#   bash -c "$(curl -fsSL https://code.vexcited.com/imora/imora/raw/branch/main/proxmox/ct/imora.sh)"
-# Source: https://code.vexcited.com/imora/imora
-#
-# Every var_* below can be set in the environment, mode=default or mode=advanced skips the menu.
-# IMORA_TARBALL=path on the host installs that release tarball instead of the latest release.
-
 set -Eeuo pipefail
 
 APP="Imora"
@@ -17,8 +8,8 @@ var_cpu="${var_cpu:-4}"
 var_ram="${var_ram:-4096}"
 var_swap="${var_swap:-2048}"
 var_disk="${var_disk:-20}"
-var_os="${var_os:-debian}"
-var_version="${var_version:-13}"
+var_os="${var_os:-ubuntu}"
+var_version="${var_version:-26.04}"
 var_unprivileged="${var_unprivileged:-1}"
 var_gpu="${var_gpu:-yes}"
 
@@ -227,7 +218,7 @@ arch_check() {
   ARCH="$(dpkg --print-architecture)"
   case "${ARCH}" in
   amd64) ;;
-  arm64) msg_warn "Proxmox VE on arm64 is unofficial, the host needs a Debian 13 arm64 template" ;;
+  arm64) msg_warn "Proxmox VE on arm64 is unofficial, the host needs an Ubuntu 26.04 arm64 template" ;;
   *)
     msg_error "Unsupported architecture ${ARCH}"
     exit 1
@@ -579,8 +570,8 @@ build_container() {
   fix_gpu_gids
 
   msg_info "Customizing LXC Container"
-  if ! pct exec "${CT_ID}" -- ping -c 1 -W 3 deb.debian.org >/dev/null 2>&1; then
-    msg_warn "The container cannot reach deb.debian.org yet, the install may fail"
+  if ! pct exec "${CT_ID}" -- ping -c 1 -W 3 archive.ubuntu.com >/dev/null 2>&1; then
+    msg_warn "The container cannot reach archive.ubuntu.com yet, the install may fail"
   fi
   if [[ -z "${PW}" ]]; then
     # shellcheck disable=SC2016
@@ -623,7 +614,7 @@ description() {
     cat <<EOF
 <div align='center'>
   <h2 style='font-size: 24px; margin: 20px 0;'>${APP} LXC</h2>
-  <p>A self-hosted photo and video server.</p>
+  <p>High performance self-hosted photo and video management solution.</p>
   <p><a href='${REPO_URL}' target='_blank' rel='noopener noreferrer'>Source</a>
    | <a href='http://${IP}:2283' target='_blank' rel='noopener noreferrer'>Open ${APP}</a></p>
 </div>

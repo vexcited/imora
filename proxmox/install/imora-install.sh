@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Imora installer for Debian 13, run inside the LXC made by ct/imora.sh or on any Debian 13 machine.
 # Usage: imora-install.sh [install|update]
-# Source: https://code.vexcited.com/imora/imora
 #
 # Environment:
 #   VERBOSE=yes          show every command's output.
@@ -40,7 +38,6 @@ EXIFTOOL_VERSION="13.59"
 EXIFTOOL_URL="https://registry.npmjs.org/exiftool-vendored.pl/-/exiftool-vendored.pl-13.59.0.tgz"
 EXIFTOOL_SHA256="1b7e30838d5d6feed926d102b69caf7af7beec062d1fececa3f91abd99180dcc"
 
-# the wheels only carry the native libraries we need, any python tag works.
 ORT_CPU_VERSION="1.24.4"
 ORT_CPU_SHA256_X86_64="e30c972bc02e072911aabb6891453ec73795386c0af2b761b65444b8a4c4745f"
 ORT_CPU_SHA256_AARCH64="dc4aaed1e5e1aaacf2343c838a30a7c3ade78f13eeb16817411f929d04040a13"
@@ -52,7 +49,6 @@ GEONAMES_URL="https://download.geonames.org/export/dump"
 NATURAL_EARTH_URL="https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_10m_admin_0_countries.geojson"
 NATURAL_EARTH_SHA256="239eec57ac17f100a11e2536cffc56752c318b50ae765b0918ff7aab4ce8f255"
 
-# the intel opencl runtime immich's openvino image installs, the legacy1 packages cover gen 9 to 11 gpus.
 INTEL_OPENCL_VERSION="26.22.38646.4-0"
 INTEL_DEBS=(
   "https://github.com/intel/intel-graphics-compiler/releases/download/v2.36.3/intel-igc-core-2_2.36.3+21719_amd64.deb 9e0975ac75015b431ebb2da81a802b9fd1e28a3c270313a97569cd1e6a6c6048"
@@ -63,10 +59,6 @@ INTEL_DEBS=(
   "https://github.com/intel/compute-runtime/releases/download/24.35.30872.36/intel-opencl-icd-legacy1_24.35.30872.36_amd64.deb bbe71e4f414259e06a10cde72c29a2bd78d41b2bb2f6f8463b1806797fe66e85"
   "https://github.com/intel/compute-runtime/releases/download/26.22.38646.4/libigdgmm12_22.10.0_amd64.deb 6031a63d6e8a12ce61c14efc15f2c8e727061286e3820b8594e6d00615e04d54"
 )
-
-# ---------------------------------------------------------------------------
-# Output helpers, the same look as community-scripts without the emoji icons.
-# ---------------------------------------------------------------------------
 
 YW=$'\033[33m'
 YWB=$'\033[93m'
@@ -130,7 +122,6 @@ msg_error() {
   echo -e "${CROSS}${RD}$1${CL}" >&2
 }
 
-# runs a command with its output in the log, or on the terminal in verbose mode.
 silent() {
   if [[ "${VERBOSE}" == "yes" ]]; then
     "$@" 2>&1 | tee -a "${LOG_FILE}"
@@ -142,7 +133,6 @@ silent() {
 on_error() {
   local code=$? line=$1 command=$2
   stop_spinner
-  # a failure inside silent is reported at the line that called it.
   if [[ "${FUNCNAME[1]:-}" == "silent" ]]; then
     line="${BASH_LINENO[1]}"
     command="$(sed -n "${line}p" "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^[[:space:]]*//')"
@@ -166,15 +156,10 @@ on_exit() {
 
 trap on_exit EXIT
 
-# ---------------------------------------------------------------------------
-# System helpers.
-# ---------------------------------------------------------------------------
-
 has_systemd() {
   [[ -d /run/systemd/system ]]
 }
 
-# starts, restarts or stops a service with systemd, or its init script when systemd is not running.
 service_do() {
   local action=$1 name=$2
   if has_systemd; then
@@ -219,19 +204,14 @@ ip_address() {
   hostname -I 2>/dev/null | awk '{print $1}'
 }
 
-# ---------------------------------------------------------------------------
-# Checks.
-# ---------------------------------------------------------------------------
-
 preflight() {
   if [[ "$(id -u)" -ne 0 ]]; then
     msg_error "Run this script as root"
     exit 1
   fi
-  # shellcheck source=/dev/null
   . /etc/os-release
-  if [[ "${ID:-}" != "debian" || "${VERSION_CODENAME:-}" != "trixie" ]]; then
-    msg_error "Imora needs Debian 13 trixie, this is ${PRETTY_NAME:-an unknown system}"
+  if [[ "${ID:-}" != "ubuntu" || "${VERSION_CODENAME:-}" != "resolute" ]]; then
+    msg_error "Imora needs Ubuntu 26.04 resolute, this is ${PRETTY_NAME:-an unknown system}"
     exit 1
   fi
   ARCH="$(dpkg --print-architecture)"
@@ -248,7 +228,6 @@ preflight() {
   SCRATCH="$(mktemp -d -t imora-install.XXXXXX)"
 }
 
-# an intel gpu passed through to this machine, render node present and intel vendor.
 has_intel_gpu() {
   local node vendor
   for node in /dev/dri/renderD*; do
@@ -279,10 +258,6 @@ ml_runtime() {
   esac
 }
 
-# ---------------------------------------------------------------------------
-# Packages.
-# ---------------------------------------------------------------------------
-
 install_base() {
   msg_info "Installing dependencies"
   export DEBIAN_FRONTEND=noninteractive
@@ -308,8 +283,8 @@ install_media() {
   rm -f "${SCRATCH}/jellyfin.key"
   cat <<EOF >/etc/apt/sources.list.d/jellyfin.sources
 Types: deb
-URIs: https://repo.jellyfin.org/debian
-Suites: trixie
+URIs: https://repo.jellyfin.org/ubuntu
+Suites: resolute
 Components: main
 Architectures: ${ARCH}
 Signed-By: /etc/apt/keyrings/jellyfin.gpg
@@ -371,7 +346,7 @@ install_postgresql() {
   cat <<EOF >/etc/apt/sources.list.d/pgdg.sources
 Types: deb
 URIs: https://apt.postgresql.org/pub/repos/apt
-Suites: trixie-pgdg
+Suites: resolute-pgdg
 Components: main
 Architectures: ${ARCH}
 Signed-By: /etc/apt/keyrings/pgdg.gpg
@@ -393,7 +368,6 @@ EOF
   fi
   install -d -o postgres -g postgres "/etc/postgresql/${PG_VERSION}/main/conf.d"
   cat <<EOF >"/etc/postgresql/${PG_VERSION}/main/conf.d/imora.conf"
-# VectorChord, the vector index Immich recommends.
 shared_preload_libraries = 'vchord'
 EOF
   if has_systemd; then
@@ -409,8 +383,6 @@ psql_admin() {
   runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"
 }
 
-# the role is a superuser like in the community immich script: imora creates and comments the
-# extensions of an empty database, which only their owner may do.
 create_database() {
   local password=$1
   msg_info "Creating the imora database"
@@ -433,10 +405,6 @@ create_database() {
   fi
   msg_ok "Created the imora database"
 }
-
-# ---------------------------------------------------------------------------
-# Imora's own files.
-# ---------------------------------------------------------------------------
 
 create_user() {
   if ! id imora >/dev/null 2>&1; then
@@ -473,7 +441,6 @@ install_exiftool() {
   msg_ok "Installed ExifTool ${version}"
 }
 
-# swaps a staged folder into place in one rename when coreutils can, the old one goes away after.
 swap_dir() {
   local staged=$1 target=$2
   chown -R root:root "${staged}"
@@ -560,7 +527,6 @@ latest_version() {
   echo "${tag#v}"
 }
 
-# sets RELEASE_VERSION, and RELEASE_TARBALL with RELEASE_SHA256 when it comes from IMORA_TARBALL.
 resolve_release() {
   RELEASE_TARBALL=""
   RELEASE_SHA256=""
@@ -587,7 +553,6 @@ resolve_release() {
   fi
 }
 
-# downloads, verifies and unpacks the release into STAGED_RELEASE, nothing running is touched.
 stage_release() {
   local dir name url
   dir="$(mktemp -d -p "${SCRATCH}")"
@@ -623,7 +588,6 @@ stage_release() {
   msg_ok "Verified Imora ${RELEASE_VERSION}"
 }
 
-# swaps the staged binaries into the bin folder.
 activate_release() {
   local license
   license="$(find "${STAGED_RELEASE}/extract" -maxdepth 2 -type f -name LICENSE -print -quit)"
@@ -636,7 +600,6 @@ activate_release() {
 
 paths_env() {
   cat <<EOF
-# Paths of what this script installed.
 IMORA_EXIFTOOL=${EXIFTOOL_DIR}/exiftool
 IMORA_GEODATA=${GEODATA_DIR}
 FFMPEG_PATH=/usr/lib/jellyfin-ffmpeg/ffmpeg
@@ -651,17 +614,12 @@ write_env() {
   [[ -z "${timezone}" ]] && timezone="$(readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||')"
   umask 0077
   cat <<EOF >"${ENV_FILE}"
-# Imora settings, read by imora.service and imora-ml.service.
-# Imora takes Immich's variables with IMORA_ in place of IMMICH_, it ignores IMMICH_* ones.
-# Restart both services after a change.
 TZ=${timezone:-UTC}
 
 IMORA_PORT=2283
 # IMORA_HOST=0.0.0.0
 IMORA_MEDIA_LOCATION=${UPLOAD_DIR}
 IMORA_MACHINE_LEARNING_URL=http://127.0.0.1:3003
-# true for Immich's security headers, a json file for your own.
-# IMORA_HELMET_FILE=false
 
 DB_HOSTNAME=127.0.0.1
 DB_PORT=5432
@@ -674,7 +632,6 @@ DB_DATABASE_NAME=imora
 REDIS_HOSTNAME=127.0.0.1
 REDIS_PORT=6379
 
-# Machine learning service.
 IMORA_ML_HOST=127.0.0.1
 IMORA_ML_PORT=3003
 # For OpenVINO, faster and a bit less accurate than the default FP32.
@@ -687,7 +644,6 @@ EOF
   chmod 0600 "${ENV_FILE}"
 }
 
-# the .env.example of a migration: the old install's settings renamed for imora, then imora's paths.
 write_env_example() {
   local example="${INSTALL_DIR}/.env.example" old="${IMORA_EXISTING_ENV:-}"
   if [[ -z "${old}" ]]; then
@@ -700,10 +656,6 @@ write_env_example() {
     done
   fi
   {
-    echo "# Imora settings for an existing Immich or Gallery database and media folder."
-    echo "# Fill in the DB_* of the existing database and IMORA_MEDIA_LOCATION, the existing media folder,"
-    echo "# then copy this file to ${ENV_FILE}, owned by imora with mode 600."
-    echo
     if [[ -n "${old}" && -f "${old}" ]]; then
       echo "# From ${old}, IMMICH_* renamed to IMORA_*."
       sed -E \
@@ -716,7 +668,6 @@ write_env_example() {
       if grep -Eq '^(export[[:space:]]+)?IMMICH_(HOST|PORT)=' "${old}"; then
         echo
         echo "# IMMICH_HOST and IMMICH_PORT became IMORA_HOST and IMORA_PORT, the server's address."
-        echo "# Immich's machine learning read them too, Imora's reads IMORA_ML_HOST and IMORA_ML_PORT below."
       fi
     else
       cat <<EOF
@@ -753,12 +704,11 @@ write_if_changed() {
   fi
 }
 
-# the units, and a sandbox exception when the media lives outside /opt/imora/upload.
 write_units() {
   UNITS_CHANGED=0
   write_if_changed /etc/systemd/system/imora.service <<EOF
 [Unit]
-Description=Imora, a photo and video server
+Description=Imora, high performance self-hosted photo and video management
 Documentation=${REPO_URL}
 After=network-online.target postgresql.service valkey-server.service redis-server.service imora-ml.service
 Wants=network-online.target imora-ml.service
@@ -779,7 +729,6 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 UMask=0077
-# originals, thumbnails, encoded videos, sidecars and profile pictures.
 ReadWritePaths=${UPLOAD_DIR}
 
 [Install]
@@ -809,7 +758,6 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 UMask=0077
-# downloaded models and openvino's compiled model cache.
 ReadWritePaths=${CACHE_DIR}
 
 [Install]
@@ -845,7 +793,6 @@ EOF
   fi
 }
 
-# community-scripts style update command, it runs the latest ct script which updates in place.
 write_update_command() {
   cat <<EOF >/usr/bin/update
 #!/usr/bin/env bash
@@ -889,10 +836,6 @@ existing_notes() {
        systemctl enable --now imora-ml imora
 EOF
 }
-
-# ---------------------------------------------------------------------------
-# Flows.
-# ---------------------------------------------------------------------------
 
 install_flow() {
   preflight
