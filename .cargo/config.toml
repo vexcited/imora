@@ -1,3 +1,0 @@
-[alias]
-server = "run --bin imora"
-ml = "run --release --bin imora-ml"
