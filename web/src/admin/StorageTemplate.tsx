@@ -1,7 +1,7 @@
 // gallery's storage template settings: presets, the template and a preview of where a photo lands.
 // `minified` is the onboarding version, without hash verification, the variables and the notes.
 
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 
 import { api } from "../api";
 import Toggle from "../components/Toggle";
@@ -100,17 +100,78 @@ function localIso(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}${zone}`;
 }
 
-type Handlebars = typeof import("handlebars");
-const [handlebars, setHandlebars] = createSignal<Handlebars>();
-let loading = false;
-const loadHandlebars = () => {
-  if (loading) return;
-  loading = true;
-  void import("handlebars").then((module) => setHandlebars(() => (module.default ?? module) as Handlebars));
+const ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#x27;",
+  "`": "&#x60;",
+  "=": "&#x3D;",
 };
 
+/**
+ * the handlebars storage templates use, without the `new Function` the content security policy
+ * forbids: `{{name}}`, `{{{name}}}`, comments, and `#if` and `#unless` blocks with `else`. the server
+ * renders the full syntax, anything else here throws.
+ */
+export function renderTemplate(template: string, values: Record<string, string>): string {
+  const parts = template.split(/(\{\{\{[^{}]*\}\}\}|\{\{[^{}]*\}\})/);
+  let at = 0;
+  const name = (text: string) => {
+    if (!/^[\w.-]+$/.test(text)) throw new Error(`unsupported {{${text}}}`);
+    return values[text] ?? "";
+  };
+  // renders up to `{{else}}` or the end of `block`, or only skips when `render` is false.
+  const run = (block: string | undefined, render: boolean): { out: string; stop?: "else" | "end" } => {
+    let out = "";
+    while (at < parts.length) {
+      const text = at % 2 === 0;
+      const part = parts[at++];
+      if (text) {
+        if (render) out += part;
+        continue;
+      }
+      if (part.startsWith("{{{")) {
+        if (render) out += name(part.slice(3, -3).trim());
+        continue;
+      }
+      const tag = part.slice(2, -2).trim();
+      if (tag.startsWith("!")) continue;
+      const open = /^#(if|unless)\s+([\w.-]+)$/.exec(tag);
+      if (open) {
+        const [, kind, key] = open;
+        const truthy = (values[key] ?? "") !== "";
+        const pass = kind === "if" ? truthy : !truthy;
+        const first = run(kind, render && pass);
+        let second = "";
+        if (first.stop === "else") {
+          const rest = run(kind, render && !pass);
+          if (rest.stop !== "end") throw new Error(`a second {{else}} in {{#${kind}}}`);
+          second = rest.out;
+        }
+        if (render) out += pass ? first.out : second;
+        continue;
+      }
+      if (tag === "else") {
+        if (!block) throw new Error("{{else}} outside a block");
+        return { out, stop: "else" };
+      }
+      if (tag.startsWith("/")) {
+        if (tag.slice(1).trim() !== block) throw new Error(`unexpected {{${tag}}}`);
+        return { out, stop: "end" };
+      }
+      const value = name(tag);
+      if (render) out += value.replace(/[&<>"'`=]/g, (c) => ESCAPES[c]);
+    }
+    if (block) throw new Error(`unclosed {{#${block}}}`);
+    return { out };
+  };
+  return run(undefined, true).out;
+}
+
 /** the sample photo gallery previews every template with. */
-function render(template: string, options: TemplateOptions, engine: Handlebars): string {
+function render(template: string, options: TemplateOptions): string {
   const substitutions: Record<string, string> = {
     filename: "IMAGE_56437",
     ext: "jpg",
@@ -140,7 +201,7 @@ function render(template: string, options: TemplateOptions, engine: Handlebars):
     substitutions[`album-startDate-${token}`] = formatToken(start, token);
     substitutions[`album-endDate-${token}`] = formatToken(end, token);
   }
-  return engine.compile(template, { knownHelpers: undefined })(substitutions);
+  return renderTemplate(template, substitutions);
 }
 
 export type StorageTemplateValue = { enabled: boolean; hashVerificationEnabled: boolean; template: string };
@@ -154,12 +215,9 @@ export default function StorageTemplate(props: {
   userId: string;
   minified?: boolean;
 }) {
-  loadHandlebars();
   const preview = (template: string) => {
-    const engine = handlebars();
-    if (!engine) return "";
     try {
-      return render(template, props.options, engine);
+      return render(template, props.options);
     } catch {
       return "error";
     }

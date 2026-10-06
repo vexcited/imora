@@ -13,7 +13,6 @@ pub struct Config {
     /// `IMORA_GEODATA`, the geonames and natural earth files gallery imports for reverse geocoding.
     pub geodata: PathBuf,
     pub allow_setup: bool,
-    pub helmet: Option<serde_json::Value>,
     /// gallery's redis: its bullmq queues and its socket.io cluster.
     pub redis: redis::ConnectionInfo,
     /// `IMORA_WORKERS_INCLUDE` and `IMORA_WORKERS_EXCLUDE`.
@@ -85,7 +84,6 @@ impl Config {
             web_root: var("IMORA_WEB_ROOT").map(PathBuf::from),
             geodata: var("IMORA_GEODATA").map_or_else(|| PathBuf::from("/build/geodata"), PathBuf::from),
             allow_setup: var("IMORA_ALLOW_SETUP").is_none_or(|v| v != "false"),
-            helmet: helmet()?,
             redis: redis_info()?,
             workers: Workers::from_env(
                 var("IMORA_WORKERS_INCLUDE").as_deref(),
@@ -155,15 +153,6 @@ fn database_url() -> anyhow::Result<String> {
     url.query_pairs_mut().append_pair("application_name", "imora").append_pair("sslmode", "disable");
 
     Ok(url.into())
-}
-
-/// `IMORA_HELMET_FILE` is `true` for gallery's bundled options or a path to a json file.
-fn helmet() -> anyhow::Result<Option<serde_json::Value>> {
-    match var("IMORA_HELMET_FILE").as_deref() {
-        None | Some("false") => Ok(None),
-        Some("true") => Ok(Some(serde_json::from_str(include_str!("../../../deploy/helmet.json"))?)),
-        Some(path) => Ok(Some(serde_json::from_str(&std::fs::read_to_string(path)?)?)),
-    }
 }
 
 /// imora's own version, from its manifest, reported to clients as `major.minor.patch`.

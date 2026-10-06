@@ -28,7 +28,7 @@ impl AppState {
         config: Config,
         maintenance: Option<Arc<crate::maintenance::Worker>>,
     ) -> anyhow::Result<Self> {
-        let helmet = helmet_headers(config.helmet.as_ref());
+        let helmet = helmet_headers();
         let socket = Socket::new(config.redis.clone());
         let jobs = Jobs::new(config.workers.microservices, config.redis.clone())?;
         Ok(Self(Arc::new(Inner {

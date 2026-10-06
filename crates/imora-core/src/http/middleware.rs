@@ -95,6 +95,15 @@ pub async fn conventions(State(state): State<AppState>, request: Request, next: 
         };
     }
 
+    // the web app's files get the map's origins, its worker fetches the tiles under its own policy.
+    if !api && !response.headers().contains_key(header::CONTENT_SECURITY_POLICY) {
+        let config = crate::system_config::load_value_cached(&mut state.db()).await.ok();
+        let policy = content_security_policy(&config.map(|c| map_origins(&c)).unwrap_or_default());
+        if let Ok(value) = HeaderValue::from_str(&policy) {
+            response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
+        }
+    }
+
     let headers = response.headers_mut();
     for (name, value) in state.helmet.iter() {
         if !headers.contains_key(name) {
@@ -151,48 +160,9 @@ pub async fn not_found(method: Method, OriginalUri(uri): OriginalUri) -> Respons
     (StatusCode::NOT_FOUND, headers, body).into_response()
 }
 
-/// helmet with gallery's options: its defaults, with the content security policy
-/// directives of a `helmet.json` file layered on top.
-pub fn helmet_headers(config: Option<&serde_json::Value>) -> Vec<(HeaderName, HeaderValue)> {
-    let Some(config) = config else {
-        return Vec::new();
-    };
-
-    let mut directives: Vec<(String, Option<Vec<String>>)> = [
-        ("default-src", "'self'"),
-        ("base-uri", "'self'"),
-        ("font-src", "'self' https: data:"),
-        ("form-action", "'self'"),
-        ("frame-ancestors", "'self'"),
-        ("img-src", "'self' data:"),
-        ("object-src", "'none'"),
-        ("script-src", "'self'"),
-        ("script-src-attr", "'none'"),
-        ("style-src", "'self' https: 'unsafe-inline'"),
-        ("upgrade-insecure-requests", ""),
-    ]
-    .into_iter()
-    .map(|(name, value)| (name.to_string(), Some(value.split_whitespace().map(String::from).collect())))
-    .collect();
-
-    let overrides = config.pointer("/contentSecurityPolicy/directives").and_then(|d| d.as_object());
-    for (name, value) in overrides.into_iter().flatten() {
-        let value = value.as_array().map(|v| v.iter().filter_map(|s| s.as_str().map(String::from)).collect());
-        match directives.iter_mut().find(|(existing, _)| existing == name) {
-            Some((_, existing)) => *existing = value,
-            None => directives.push((name.clone(), value)),
-        }
-    }
-
-    let policy = directives
-        .into_iter()
-        .filter_map(|(name, values)| {
-            let values = values?;
-            Some(if values.is_empty() { name } else { format!("{name} {}", values.join(" ")) })
-        })
-        .collect::<Vec<_>>()
-        .join(";");
-
+/// helmet's headers, with the content security policy of the api: the web app's without the map.
+pub fn helmet_headers() -> Vec<(HeaderName, HeaderValue)> {
+    let policy = content_security_policy(&[]);
     [
         ("content-security-policy", policy.as_str()),
         ("cross-origin-opener-policy", "same-origin"),
@@ -212,6 +182,51 @@ pub fn helmet_headers(config: Option<&serde_json::Value>) -> Vec<(HeaderName, He
     .collect()
 }
 
+/// the web app's content security policy. the email previews show the logo from imora.vexcited.com,
+/// solid's `style` attributes and maplibre need inline styles, hls.js plays from blobs, and the map's
+/// tiles come from `map_origins`. without `upgrade-insecure-requests`, imora is often reached over
+/// plain http on a lan.
+pub fn content_security_policy(map_origins: &[String]) -> String {
+    let connect = std::iter::once("'self'").chain(map_origins.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    [
+        ("default-src", "'self'"),
+        ("base-uri", "'self'"),
+        ("connect-src", connect.as_str()),
+        ("font-src", "'self'"),
+        ("form-action", "'self'"),
+        ("frame-ancestors", "'self'"),
+        ("frame-src", "'self'"),
+        ("img-src", "'self' data: https://imora.vexcited.com"),
+        ("media-src", "'self' blob:"),
+        ("object-src", "'none'"),
+        ("script-src", "'self'"),
+        ("script-src-attr", "'none'"),
+        ("style-src", "'self' 'unsafe-inline'"),
+        ("worker-src", "'self'"),
+    ]
+    .iter()
+    .map(|(name, value)| format!("{name} {value}"))
+    .collect::<Vec<_>>()
+    .join(";")
+}
+
+/// the origins of the map styles when the map is on, where maplibre fetches them and their tiles.
+fn map_origins(config: &serde_json::Value) -> Vec<String> {
+    let map = &config["map"];
+    if map["enabled"].as_bool() != Some(true) {
+        return Vec::new();
+    }
+    let mut origins: Vec<String> = ["lightStyle", "darkStyle"]
+        .iter()
+        .filter_map(|key| url::Url::parse(map[key].as_str()?).ok())
+        .map(|url| url.origin())
+        .filter(url::Origin::is_tuple)
+        .map(|origin| origin.ascii_serialization())
+        .collect();
+    origins.dedup();
+    origins
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,12 +244,19 @@ mod tests {
     }
 
     #[test]
-    fn builds_gallery_content_security_policy() {
-        let config: serde_json::Value = serde_json::from_str(include_str!("../../../../deploy/helmet.json")).unwrap();
-        let headers = helmet_headers(Some(&config));
+    fn builds_the_content_security_policy() {
+        let config = serde_json::json!({ "map": {
+            "enabled": true,
+            "lightStyle": "https://tiles.openfreemap.org/styles/positron",
+            "darkStyle": "https://tiles.openfreemap.org/styles/dark",
+        }});
         assert_eq!(
-            headers[0].1,
-            "default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';img-src 'self' data: blob: https://imora.vexcited.com;object-src 'none';script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline' https://www.gstatic.com;script-src-attr 'none';style-src 'self' 'unsafe-inline';media-src 'self' data: blob:;connect-src 'self' blob: https://tiles.openfreemap.org;worker-src 'self' blob:;frame-src 'none'"
+            content_security_policy(&map_origins(&config)),
+            "default-src 'self';base-uri 'self';connect-src 'self' https://tiles.openfreemap.org;font-src 'self';form-action 'self';frame-ancestors 'self';frame-src 'self';img-src 'self' data: https://imora.vexcited.com;media-src 'self' blob:;object-src 'none';script-src 'self';script-src-attr 'none';style-src 'self' 'unsafe-inline';worker-src 'self'"
+        );
+        assert!(
+            map_origins(&serde_json::json!({ "map": { "enabled": false, "lightStyle": "https://a.example" } }))
+                .is_empty()
         );
     }
 }
