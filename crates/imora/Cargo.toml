@@ -1,5 +1,6 @@
 [package]
 name = "imora"
+description = "High performance self-hosted photo and video management solution."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
