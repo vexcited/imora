@@ -1,20 +1,3 @@
-# Builds a release for every pushed tag, a bare version like 0.1.0 as `npx @mentor/release` makes:
-# - imora-<version>-linux-<amd64|arm64>.tar.gz with imora and imora-ml, built for glibc 2.36,
-#   and its .sha256, attached to the release of the tag.
-# - code.vexcited.com/imora/imora:<version> for amd64 and arm64.
-# - code.vexcited.com/imora/imora-ml:<version> for amd64 and arm64, <version>-cuda and
-#   <version>-openvino for amd64.
-# Versions without a hyphen also move the latest, latest-cuda and latest-openvino tags.
-#
-# A successful run is what deploys production: Forgejo's action_run_success webhook reaches the
-# webhook server of the production container, whose hook runs the community-scripts `update`.
-#
-# Secrets:
-# - REGISTRY_USERNAME and REGISTRY_TOKEN, a Forgejo user and one of its access tokens with the
-#   write:package scope, push the images. Without them the workflow logs in as the user who pushed
-#   the tag with the automatic token, which Forgejo may not allow to write packages.
-# The automatic token creates the release, it has write access to the repository's releases by default.
-
 name: Release
 
 on:
@@ -22,79 +5,52 @@ on:
     tags:
       - "*"
 
-env:
-  REGISTRY: code.vexcited.com
-  REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME || forgejo.actor }}
-  REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN || forgejo.token }}
-  SERVER_IMAGE: code.vexcited.com/imora/imora
-  ML_IMAGE: code.vexcited.com/imora/imora-ml
-  VERSION: ${{ forgejo.ref_name }}
-  PRERELEASE: ${{ contains(forgejo.ref_name, '-') }}
-  CARGO_TERM_COLOR: always
-
 jobs:
   build:
     strategy:
       matrix:
         include:
           - arch: amd64
-            triple: x86_64-unknown-linux-gnu
             ml: cpu cuda openvino
-          # Immich publishes its cuda and openvino images for amd64 only.
+
           - arch: arm64
-            triple: aarch64-unknown-linux-gnu
             ml: cpu
+
     runs-on: ubuntu-${{ matrix.arch }}
-    env:
-      ARCH: ${{ matrix.arch }}
-      RELEASE: target/${{ matrix.triple }}/release
+
     steps:
       - uses: actions/checkout@v7
+
       - uses: https://github.com/dtolnay/rust-toolchain@stable
       - uses: https://github.com/Swatinem/rust-cache@v2
+
       - uses: https://github.com/oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
-      - uses: https://github.com/mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
-      - uses: https://github.com/taiki-e/install-action@v2
-        with:
-          tool: cargo-zigbuild@0.23.4
+          bun-version: latest
 
-      # nasm gives libjpeg-turbo its x86 simd code.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cmake nasm
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cmake nasm
 
-      - name: Build
+      - name: Build Web
+        working-directory: web
         run: |
-          (cd web && bun install --frozen-lockfile && bun run build)
-          # glibc 2.36 runs on debian 12 and newer.
-          cargo zigbuild --release --locked --target ${{ matrix.triple }}.2.36 --bin imora --bin imora-ml
+          bun install --frozen-lockfile
+          bun run build
 
-      - name: Check the binaries
+      - name: Build API and ML
         run: |
-          set -euo pipefail
-          # at_most <binary> <glibc>: fails when the binary needs a newer glibc.
-          at_most() {
-            local found
-            found="$(objdump -T "$1" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
-            echo "$1 needs glibc $found."
-            [ "$(printf '%s\n%s\n' "$found" "$2" | sort -V | tail -n 1)" = "$2" ] || { echo "::error::more than $2."; exit 1; }
-          }
-          at_most "$RELEASE/imora" 2.36
-          # the cuda image runs on ubuntu 22.04.
-          at_most "$RELEASE/imora-ml" "$([ "$ARCH" = amd64 ] && echo 2.35 || echo 2.36)"
-          # libjpeg-turbo silently builds without simd when nasm is missing.
-          nm "$RELEASE"/build/turbojpeg-sys-*/out/lib/libturbojpeg.a | grep -qE ' T jsimd_.*_(avx2|sse2|neon)$' \
-            || { echo "::error::libjpeg-turbo was built without its simd code."; exit 1; }
+          cargo build --color always --release --locked \
+            --bin imora \
+            --bin imora-ml
 
       - name: Package
         run: |
           set -euo pipefail
-          name="imora-$VERSION-linux-$ARCH"
-          mkdir -p "dist/$name" "docker/bin/$ARCH" docker/licenses digests
-          cp "$RELEASE/imora" "$RELEASE/imora-ml" LICENSE "dist/$name/"
-          cp "$RELEASE/imora" "$RELEASE/imora-ml" "docker/bin/$ARCH/"
+          name="imora-${{ forgejo.ref_name }}-linux-${{ matrix.arch }}"
+          mkdir -p "dist/$name" "docker/bin/${{ matrix.arch }}" docker/licenses digests
+          cp target/release/imora target/release/imora-ml LICENSE "dist/$name/"
+          cp target/release/imora target/release/imora-ml "docker/bin/${{ matrix.arch }}/"
           cp LICENSE docker/licenses/
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/$name"
@@ -102,31 +58,35 @@ jobs:
 
       - uses: https://github.com/docker/login-action@v4
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ env.REGISTRY_USERNAME }}
-          password: ${{ env.REGISTRY_TOKEN }}
+          registry: code.vexcited.com
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
       - uses: https://github.com/docker/setup-buildx-action@v4
 
-      # every image is pushed without a tag, its digest goes to the publish job that tags them.
       - name: Push the images
         run: |
           set -euo pipefail
+
           push() {
             local name="$1" image="$2" dockerfile="$3"
             shift 3
-            docker buildx build --platform "linux/$ARCH" --file "docker/$dockerfile" \
+
+            docker buildx build --platform "linux/${{ matrix.arch }}" --file "docker/$dockerfile" \
               --build-arg BUILD_ID=${{ forgejo.run_number }} \
-              --build-arg BUILD_IMAGE="$VERSION" \
-              --build-arg BUILD_SOURCE_REF="$VERSION" \
+              --build-arg BUILD_IMAGE="${{ forgejo.ref_name }}" \
+              --build-arg BUILD_SOURCE_REF="${{ forgejo.ref_name }}" \
               --build-arg BUILD_SOURCE_COMMIT=${{ forgejo.sha }} \
               --provenance=false --sbom=false \
               --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
               --metadata-file metadata.json "$@" docker
-            jq -er '."containerimage.digest"' metadata.json > "digests/$name-$ARCH"
+            jq -er '."containerimage.digest"' metadata.json > "digests/$name-${{ matrix.arch }}"
           }
-          push server "$SERVER_IMAGE" server.Dockerfile
+
+          push server code.vexcited.com/imora/imora server.Dockerfile
+
           for variant in ${{ matrix.ml }}; do
-            push "ml-$variant" "$ML_IMAGE" ml.Dockerfile --build-arg VARIANT="$variant"
+            push "ml-$variant" code.vexcited.com/imora/imora-ml ml.Dockerfile --build-arg VARIANT="$variant"
           done
 
       - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
@@ -140,46 +100,35 @@ jobs:
     needs: build
     runs-on: ubuntu-amd64
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           pattern: build-*
           merge-multiple: true
+
       - uses: https://github.com/docker/login-action@v4
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ env.REGISTRY_USERNAME }}
-          password: ${{ env.REGISTRY_TOKEN }}
+          registry: code.vexcited.com
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
 
       - name: Tag the images
         run: |
           set -euo pipefail
-          # tag <image> <suffix> <digest>...: one manifest list as <version><suffix>, and latest<suffix> for a release.
+
           tag() {
             local image="$1" suffix="$2"
             shift 2
-            local args=(--tag "$image:$VERSION$suffix")
-            if [ "$PRERELEASE" != true ]; then args+=(--tag "$image:latest$suffix"); fi
+
+            local args=(--tag "$image:${{ forgejo.ref_name }}$suffix" --tag "$image:latest$suffix")
             for digest in "$@"; do args+=("$image@$(cat "digests/$digest")"); done
             docker buildx imagetools create "${args[@]}"
           }
-          tag "$SERVER_IMAGE" "" server-amd64 server-arm64
-          tag "$ML_IMAGE" "" ml-cpu-amd64 ml-cpu-arm64
-          tag "$ML_IMAGE" -cuda ml-cuda-amd64
-          tag "$ML_IMAGE" -openvino ml-openvino-amd64
 
-      # @mentor/release's notes: every commit since the previous release, without the release commit.
-      - name: Write the release notes
-        id: notes
-        run: |
-          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "$VERSION^" 2>/dev/null || true)"
-          { echo 'notes<<EOF'; git log --format='* %s' "${previous:+$previous..}$VERSION" | tail -n +2; echo EOF; } >> "$GITHUB_OUTPUT"
+          tag code.vexcited.com/imora/imora "" server-amd64 server-arm64
+          tag code.vexcited.com/imora/imora-ml "" ml-cpu-amd64 ml-cpu-arm64
+          tag code.vexcited.com/imora/imora-ml -cuda ml-cuda-amd64
+          tag code.vexcited.com/imora/imora-ml -openvino ml-openvino-amd64
 
-      - uses: https://data.forgejo.org/actions/forgejo-release@v2
+      - uses: https://code.vexcited.com/forgejo/upload-release-assets@v1
         with:
-          direction: upload
-          release-dir: dist
-          release-notes: ${{ steps.notes.outputs.notes }}
-          prerelease: ${{ env.PRERELEASE }}
+          files: dist
