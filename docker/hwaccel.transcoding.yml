@@ -1,9 +1,3 @@
-# Configurations for hardware-accelerated transcoding
-
-# If using Unraid or another platform that doesn't allow multiple Compose files,
-# you can inline the config for a backend by copying its contents
-# into the imora-server service in the compose.yml file.
-
 services:
   cpu: {}
 
