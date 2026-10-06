@@ -1,0 +1,89 @@
+name: Base images
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            ml: cpu cuda openvino
+
+          - arch: arm64
+            ml: cpu
+
+    runs-on: ubuntu-${{ matrix.arch }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: https://github.com/docker/login-action@v4
+        with:
+          registry: code.vexcited.com
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - uses: https://github.com/docker/setup-buildx-action@v4
+
+      - name: Push the images
+        run: |
+          set -euo pipefail
+          mkdir -p digests
+
+          push() {
+            local name="$1" image="$2" dockerfile="$3"
+            shift 3
+
+            docker buildx build --platform "linux/${{ matrix.arch }}" --file "docker/base/$dockerfile" \
+              --provenance=false --sbom=false \
+              --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
+              --metadata-file metadata.json "$@" docker/base
+            jq -er '."containerimage.digest"' metadata.json > "digests/$name-${{ matrix.arch }}"
+          }
+
+          push server code.vexcited.com/imora/base-server server.Dockerfile
+
+          for variant in ${{ matrix.ml }}; do
+            push "ml-$variant" code.vexcited.com/imora/base-ml ml.Dockerfile --build-arg VARIANT="$variant"
+          done
+
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: base-${{ matrix.arch }}
+          path: digests
+
+  publish:
+    needs: build
+    runs-on: ubuntu-amd64
+    steps:
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
+        with:
+          pattern: base-*
+          path: digests
+          merge-multiple: true
+
+      - uses: https://github.com/docker/login-action@v4
+        with:
+          registry: code.vexcited.com
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Tag the images
+        run: |
+          set -euo pipefail
+
+          tag() {
+            local image="$1" tag="$2"
+            shift 2
+
+            local args=(--tag "$image:$tag")
+            for digest in "$@"; do args+=("$image@$(cat "digests/$digest")"); done
+            docker buildx imagetools create "${args[@]}"
+          }
+
+          tag code.vexcited.com/imora/base-server latest server-amd64 server-arm64
+          tag code.vexcited.com/imora/base-ml cpu ml-cpu-amd64 ml-cpu-arm64
+          tag code.vexcited.com/imora/base-ml cuda ml-cuda-amd64
+          tag code.vexcited.com/imora/base-ml openvino ml-openvino-amd64

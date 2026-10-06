@@ -1,20 +1,12 @@
-# syntax=docker/dockerfile:1
+FROM code.vexcited.com/imora/base-server:latest AS exiftool
 
-# The imora server on Immich's server base image, the one Gallery 5.7.0 ships on: libvips with its
-# heif, jxl and magick modules, jellyfin-ffmpeg, perl, tini and the geodata files.
-# The build context is this folder, with the prebuilt binary in bin/<arch>/imora and the licenses
-# to ship in licenses/, the release workflow puts them there.
-
-FROM ghcr.io/immich-app/base-server-prod:202609281550@sha256:a97e8c52bb10c25b0bf2d7eb4c26da7e70088471886820f160e3f5f6f3c6c556 AS exiftool
-
-# exiftool 13.59, the version exiftool-vendored.pl@13.59.0 vendors for Immich and Gallery.
 ADD --checksum=sha256:1b7e30838d5d6feed926d102b69caf7af7beec062d1fececa3f91abd99180dcc \
   https://registry.npmjs.org/exiftool-vendored.pl/-/exiftool-vendored.pl-13.59.0.tgz /tmp/exiftool.tgz
 RUN mkdir -p /opt/exiftool && \
   tar -xzf /tmp/exiftool.tgz -C /opt/exiftool --strip-components=2 package/bin/exiftool package/bin/lib package/bin/LICENSE && \
   /opt/exiftool/exiftool -ver | grep -qx 13.59
 
-FROM ghcr.io/immich-app/base-server-prod:202609281550@sha256:a97e8c52bb10c25b0bf2d7eb4c26da7e70088471886820f160e3f5f6f3c6c556
+FROM code.vexcited.com/imora/base-server:latest
 
 ARG TARGETARCH
 
@@ -49,7 +41,7 @@ ENV IMORA_BUILD=${BUILD_ID} \
   IMORA_SOURCE_URL=${SERVER_URL}/${REPOSITORY}/commit/${BUILD_SOURCE_COMMIT}
 
 LABEL org.opencontainers.image.title="imora" \
-  org.opencontainers.image.description="Imora, a photo and video server written in Rust." \
+  org.opencontainers.image.description="High performance self-hosted photo and video management solution." \
   org.opencontainers.image.source="https://code.vexcited.com/imora/imora" \
   org.opencontainers.image.url="https://code.vexcited.com/imora/imora" \
   org.opencontainers.image.licenses="AGPL-3.0-only" \
