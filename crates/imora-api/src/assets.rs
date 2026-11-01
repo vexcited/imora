@@ -35,6 +35,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", post(upload).put(update_all).patch(update_all).delete(delete_all))
         .route("/bulk-upload-check", post(bulk_upload_check))
+        .route("/uploads", post(create_upload).get(get_one).put(update).patch(update))
+        .route("/uploads/{id}", axum::routing::patch(append_upload).delete(cancel_upload))
         .route("/statistics", get(statistics))
         // gallery's `:id` routes answer the other methods of these paths, with a uuid error.
         .route("/jobs", post(run_jobs).get(get_one).put(update).patch(update))
@@ -375,6 +377,39 @@ async fn upload(State(state): State<AppState>, request: Request) -> ApiResult<Re
     Ok((status, Json(response)).into_response())
 }
 
+/// imora's resumable upload: a session, then the raw file in chunks, for clients that cannot hold a second copy of
+/// a large file to wrap it in multipart.
+async fn create_upload(State(state): State<AppState>, request: Request) -> ApiResult<Response> {
+    use axum::extract::FromRequestParts;
+
+    let (mut parts, body) = request.into_parts();
+    let parsed = imora_core::http::body::read(&parts.headers, body).await?;
+    let auth = Auth::<Shared<perm::AssetUpload>>::from_request_parts(&mut parts, &state).await?;
+    let (status, response) = imora_upload::sessions::create(&state, &auth, parsed).await?;
+    Ok((status, Json(response)).into_response())
+}
+
+async fn append_upload(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetUpload>>,
+    Id(id): Id,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> ApiResult<Response> {
+    let offset = headers.get("upload-offset").and_then(|value| value.to_str().ok()?.parse().ok());
+    let (status, response) = imora_upload::sessions::append(&state, &auth, id, offset, body).await?;
+    Ok((status, Json(response)).into_response())
+}
+
+async fn cancel_upload(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetUpload>>,
+    Id(id): Id,
+) -> ApiResult<StatusCode> {
+    imora_upload::sessions::cancel(&state, &auth, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `checkBulkUpload`.
 async fn bulk_upload_check(
     State(state): State<AppState>,
@@ -650,5 +685,9 @@ mod tests {
                 > quality("text/html,*/*;q=0.8", "text/plain")
         );
         assert_eq!(quality("image/*", "text/plain"), 0.0);
+    }
+    #[test]
+    fn upload_sessions_route_beside_the_id_routes() {
+        let _ = router();
     }
 }

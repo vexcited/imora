@@ -46,6 +46,8 @@ pub(super) const FEATURES: &[&str] = &[
     "search",
     "sync",
     "hls",
+    // imora's own: `POST /assets/uploads` then `PATCH /assets/uploads/{id}` per chunk.
+    "chunkedUploads",
 ];
 
 async fn statistics(State(state): State<AppState>, _: Auth<perm::ServerStatistics>) -> ApiResult<Json<Value>> {

@@ -158,6 +158,12 @@ them it answers like Immich 3.3 rather than like Gallery:
   and no `Vary`, as in Gallery where the parser answers before either middleware runs.
 - [x] `/favicon.ico` and `/favicon.svg` are served from Imora's own web app, with the Imora mark, in place of
   Gallery's static web files.
+- [x] Resumable uploads, listed as `chunkedUploads` in `/server/version`: `POST /assets/uploads` takes the fields of
+  `POST /assets` as json with the file's `filename`, `size` and `checksum`, and answers `{ uploadId, offset }`, or
+  Gallery's duplicate answer. Asking again for the same checksum resumes the open session. Each
+  `PATCH /assets/uploads/{id}` sends raw bytes at its `Upload-Offset` header and lands whole or not at all, a wrong
+  offset gets 409 with the server's. The chunk that completes the file answers like `POST /assets`. Sessions live in
+  `upload-sessions/` and go after 7 days without writes.
 
 ### Realtime socket
 

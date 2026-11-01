@@ -14,6 +14,7 @@ use imora_js as js;
 use imora_media as media;
 
 pub mod multer;
+pub mod sessions;
 
 use std::path::{Path, PathBuf};
 
