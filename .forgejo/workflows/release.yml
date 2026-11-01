@@ -20,47 +20,30 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Install NASM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nasm
+
       - name: Build Web
         working-directory: web
         run: |
           bun install --frozen-lockfile
           bun run build
 
-      # on debian 13, so the binaries need its glibc 2.41 and run on it and anything newer.
       - name: Build API and ML
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src rust:1-trixie bash -c "
-            set -euo pipefail
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends cmake nasm
-            cargo build --color always --release --locked --bin imora --bin imora-ml
-            chown -R $(id -u):$(id -g) target
-          "
+        run: cargo build --color always --release --locked --bin imora --bin imora-ml
 
       - name: Package
         run: |
           set -euo pipefail
-          name="imora-${{ forgejo.ref_name }}-linux-${{ matrix.arch }}"
-          mkdir -p "dist/$name"
-          cp target/release/imora target/release/imora-ml LICENSE "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          rm -r "dist/$name"
-          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          mkdir -p dist
 
-      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
-        with:
-          name: build-${{ matrix.arch }}
-          path: dist
-
-  publish:
-    needs: build
-    runs-on: ubuntu-amd64
-    steps:
-      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
-        with:
-          pattern: build-*
-          path: dist
-          merge-multiple: true
+          for binary in imora imora-ml; do
+            name="$binary-linux-${{ matrix.arch }}"
+            cp "target/release/$binary" "dist/$name"
+            (cd dist && sha256sum "$name" > "$name.sha256")
+          done
 
       - uses: https://code.vexcited.com/forgejo/upload-release-assets@v1
         with:
