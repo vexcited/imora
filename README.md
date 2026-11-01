@@ -3,8 +3,7 @@
 Imora is two programs: `imora`, the server with the web app built in,
 and `imora-ml`, the machine learning service.
 
-Every release carries `imora-<version>-linux-<amd64|arm64>.tar.gz` with both binaries, built on Debian 13 so
-they run on glibc 2.41 and newer.
+Every release carries both binaries for `amd64` and `arm64`, as `imora-linux-<arch>` and `imora-ml-linux-<arch>`, each with its `.sha256`.
 
 To build both from source, the requirements are in [CONTRIBUTING.md](CONTRIBUTING.md):
 
