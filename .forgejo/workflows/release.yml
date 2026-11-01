@@ -9,28 +9,16 @@ jobs:
   build:
     strategy:
       matrix:
-        include:
-          - arch: amd64
-            ml: cpu cuda openvino
-
-          - arch: arm64
-            ml: cpu
+        arch: [amd64, arm64]
 
     runs-on: ubuntu-${{ matrix.arch }}
 
     steps:
       - uses: actions/checkout@v7
 
-      - uses: https://github.com/dtolnay/rust-toolchain@stable
-      - uses: https://github.com/Swatinem/rust-cache@v2
-
       - uses: https://github.com/oven-sh/setup-bun@v2
         with:
           bun-version: latest
-
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends cmake nasm
 
       - name: Build Web
         working-directory: web
@@ -38,63 +26,31 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
+      # on debian 13, so the binaries need its glibc 2.41 and run on it and anything newer.
       - name: Build API and ML
         run: |
-          cargo build --color always --release --locked \
-            --bin imora \
-            --bin imora-ml
+          docker run --rm -v "$PWD:/src" -w /src rust:1-trixie bash -c "
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends cmake nasm
+            cargo build --color always --release --locked --bin imora --bin imora-ml
+            chown -R $(id -u):$(id -g) target
+          "
 
       - name: Package
         run: |
           set -euo pipefail
           name="imora-${{ forgejo.ref_name }}-linux-${{ matrix.arch }}"
-          mkdir -p "dist/$name" "docker/bin/${{ matrix.arch }}" docker/licenses digests
+          mkdir -p "dist/$name"
           cp target/release/imora target/release/imora-ml LICENSE "dist/$name/"
-          cp target/release/imora target/release/imora-ml "docker/bin/${{ matrix.arch }}/"
-          cp LICENSE docker/licenses/
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 
-      - uses: https://github.com/docker/login-action@v4
-        with:
-          registry: code.vexcited.com
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_TOKEN }}
-
-      - uses: https://github.com/docker/setup-buildx-action@v4
-
-      - name: Push the images
-        run: |
-          set -euo pipefail
-
-          push() {
-            local name="$1" image="$2" dockerfile="$3"
-            shift 3
-
-            docker buildx build --platform "linux/${{ matrix.arch }}" --file "docker/$dockerfile" \
-              --build-arg BUILD_ID=${{ forgejo.run_number }} \
-              --build-arg BUILD_IMAGE="${{ forgejo.ref_name }}" \
-              --build-arg BUILD_SOURCE_REF="${{ forgejo.ref_name }}" \
-              --build-arg BUILD_SOURCE_COMMIT=${{ forgejo.sha }} \
-              --provenance=false --sbom=false \
-              --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
-              --metadata-file metadata.json "$@" docker
-            jq -er '."containerimage.digest"' metadata.json > "digests/$name-${{ matrix.arch }}"
-          }
-
-          push server code.vexcited.com/imora/imora server.Dockerfile
-
-          for variant in ${{ matrix.ml }}; do
-            push "ml-$variant" code.vexcited.com/imora/imora-ml ml.Dockerfile --build-arg VARIANT="$variant"
-          done
-
       - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: build-${{ matrix.arch }}
-          path: |
-            dist
-            digests
+          path: dist
 
   publish:
     needs: build
@@ -103,31 +59,8 @@ jobs:
       - uses: https://data.forgejo.org/forgejo/download-artifact@v4
         with:
           pattern: build-*
+          path: dist
           merge-multiple: true
-
-      - uses: https://github.com/docker/login-action@v4
-        with:
-          registry: code.vexcited.com
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_TOKEN }}
-
-      - name: Tag the images
-        run: |
-          set -euo pipefail
-
-          tag() {
-            local image="$1" suffix="$2"
-            shift 2
-
-            local args=(--tag "$image:${{ forgejo.ref_name }}$suffix" --tag "$image:latest$suffix")
-            for digest in "$@"; do args+=("$image@$(cat "digests/$digest")"); done
-            docker buildx imagetools create "${args[@]}"
-          }
-
-          tag code.vexcited.com/imora/imora "" server-amd64 server-arm64
-          tag code.vexcited.com/imora/imora-ml "" ml-cpu-amd64 ml-cpu-arm64
-          tag code.vexcited.com/imora/imora-ml -cuda ml-cuda-amd64
-          tag code.vexcited.com/imora/imora-ml -openvino ml-openvino-amd64
 
       - uses: https://code.vexcited.com/forgejo/upload-release-assets@v1
         with:
