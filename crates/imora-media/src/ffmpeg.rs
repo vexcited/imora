@@ -679,10 +679,14 @@ impl Config {
                 let mut options = Vec::new();
                 let tonemap = self.tone_mapping(video);
                 let scaling = self.scaling(video);
+                // expanding hdr frames to full range before the tone mapper stretches the levels a second time,
+                // and the tone mapper already outputs full range.
                 let (name, extra) = if self.kind.qsv() {
                     ("scale_qsv", ":async_depth=4:mode=hq")
-                } else {
+                } else if tonemap.is_empty() {
                     ("scale_vaapi", ":mode=hq:out_range=pc")
+                } else {
+                    ("scale_vaapi", ":mode=hq")
                 };
                 if tonemap.is_empty() && !is_420 {
                     options.push(format!("{name}={scaling}{extra}:format=nv12"));
