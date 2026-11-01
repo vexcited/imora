@@ -120,6 +120,12 @@ const TRANSFER_ARIB_STD_B67: i64 = 18;
 const PRESETS: [&str; 9] =
     ["veryslow", "slower", "slow", "medium", "fast", "faster", "veryfast", "superfast", "ultrafast"];
 
+/// tonemap_opencl applies the dolby vision 8.4 rpu iphones attach to hlg clips and blows the picture out,
+/// while the hlg base layer alone maps like tonemapx does. tonemap_cuda gets it right and goes dark without it.
+fn opencl_dovi_option(video: &VideoStream) -> &'static str {
+    if video.color_transfer == TRANSFER_ARIB_STD_B67 { ":apply_dovi=0" } else { "" }
+}
+
 pub fn is_video_rotated(video: &VideoStream) -> bool {
     video.rotation.abs() == 90
 }
@@ -691,11 +697,12 @@ impl Config {
                 if self.should_tone_map(video) {
                     let tonemap = &self.config.tonemap;
                     if self.mali {
+                        let dovi = opencl_dovi_option(video);
                         return vec![
                             format!("scale_rkrga={scaling}:format=p010:afbc=1:async_depth=4"),
                             "hwmap=derive_device=opencl:mode=read".into(),
                             format!(
-                                "tonemap_opencl=format=nv12:r=pc:p=bt709:t=bt709:m=bt709:tonemap={tonemap}:desat=0:tonemap_mode=lum:peak=100"
+                                "tonemap_opencl=format=nv12:r=pc:p=bt709:t=bt709:m=bt709:tonemap={tonemap}:desat=0:tonemap_mode=lum:peak=100{dovi}"
                             ),
                             "hwmap=derive_device=rkmpp:mode=write:reverse=1".into(),
                             "format=drm_prime".into(),
@@ -1047,11 +1054,12 @@ impl Config {
                 )];
             }
             Kind::QsvHw | Kind::VaapiHw => {
+                let dovi = opencl_dovi_option(video);
                 let device = if self.kind.qsv() { "qsv" } else { "vaapi" };
                 return vec![
                     "hwmap=derive_device=opencl".into(),
                     format!(
-                        "tonemap_opencl=desat=0:format=nv12:matrix=bt709:primaries=bt709:transfer=bt709:range=pc:tonemap={tonemap}:tonemap_mode=lum:peak=100"
+                        "tonemap_opencl=desat=0:format=nv12:matrix=bt709:primaries=bt709:transfer=bt709:range=pc:tonemap={tonemap}:tonemap_mode=lum:peak=100{dovi}"
                     ),
                     format!("hwmap=derive_device={device}:reverse=1,format={device}"),
                 ];
@@ -1220,7 +1228,7 @@ mod tests {
     }
 
     /// every case gallery's own command builder gave, run over mixed configs with immich
-    /// v3.3's scaling of rotated videos.
+    /// v3.3's scaling of rotated videos and imora's opencl hdr fixes.
     #[test]
     fn matches_gallery_commands() {
         use std::io::Read;
@@ -1262,7 +1270,7 @@ mod tests {
     }
 
     /// every case gallery's own builder gave for hls: tuned hls commands, output sizes and codec strings, with immich
-    /// v3.3's scaling of rotated videos.
+    /// v3.3's scaling of rotated videos and imora's opencl hdr fixes.
     #[test]
     fn matches_gallery_hls() {
         use std::io::Read;
