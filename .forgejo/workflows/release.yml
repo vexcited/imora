@@ -31,6 +31,10 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
+      - uses: https://github.com/Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
+
       - name: Build API and ML
         run: cargo build --color always --release --locked --bin imora --bin imora-ml
 
