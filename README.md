@@ -3,36 +3,15 @@
 Imora is two programs: `imora`, the server with the web app built in,
 and `imora-ml`, the machine learning service.
 
-### Docker
+Every release carries `imora-<version>-linux-<amd64|arm64>.tar.gz` with both binaries, built on Debian 13 so
+they run on glibc 2.41 and newer.
 
-`docker/compose.yml` has the shape of Immich's compose file, with Imora's images:
-
-```sh
-mkdir imora && cd imora
-curl -fsSLO https://code.vexcited.com/imora/imora/raw/branch/main/docker/compose.yml
-curl -fsSL -o .env https://code.vexcited.com/imora/imora/raw/branch/main/docker/example.env
-
-# Make sure you go through `.env` to put your real variables.
-docker compose up -d
-```
-
-On `amd64` the machine learning image also comes as `-cuda` and `-openvino`, `docker/hwaccel.ml.yml` and `docker/hwaccel.transcoding.yml` pass the devices through.
-
-### Proxmox VE
-
-Run on the Proxmox host, it creates an Ubuntu 26.04 container with everything in it:
+To build both from source, the requirements are in [CONTRIBUTING.md](CONTRIBUTING.md):
 
 ```sh
-bash -c "$(curl -fsSL https://code.vexcited.com/imora/imora/raw/branch/main/proxmox/ct/imora.sh)"
+cd web && bun install --frozen-lockfile && bun run build && cd ..
+cargo build --release --locked --bin imora --bin imora-ml
 ```
-
-Inside the container, `update` installs the latest release. `proxmox/install/imora-install.sh` also installs
-Imora on any Ubuntu 26.04 machine.
-
-### Binaries
-
-Every release carries `imora-<version>-linux-<amd64|arm64>.tar.gz` with both binaries. The systemd units are
-the ones `proxmox/install/imora-install.sh` writes.
 
 ## Migrating from Immich or Noodle Gallery
 
@@ -46,7 +25,7 @@ runs, going back is a matter of starting Gallery again on the same database and 
 Make a database dump before anything, Imora has no backup feature:
 
 ```sh
-docker exec -t immich_postgres pg_dumpall --clean --if-exists --username=postgres | gzip > dump.sql.gz
+pg_dumpall --clean --if-exists --username=postgres | gzip > dump.sql.gz
 ```
 
 On its first start Imora renames what Immich named after itself: the database function `immich_uuid_v7`
@@ -64,34 +43,15 @@ left at startup. `DB_*`, `REDIS_*` and `MACHINE_LEARNING_*` keep their names. Th
 sed -i 's/^IMMICH_/IMORA_/' .env
 ```
 
-### Docker
+### Switching
 
-1. From Immich up to 3.2: replace the server image with `ghcr.io/open-noodle/gallery-server:v5.7.0`, run
-   `docker compose up -d`, wait for `Immich Server is listening` in `docker compose logs immich-server`, then
-   `docker compose down`.
-2. In `docker-compose.yml`, replace the server image with `code.vexcited.com/imora/imora:<version>` and the
-   machine learning one with `code.vexcited.com/imora/imora-ml:<version>`, adding `-cuda` or `-openvino` when the
-   old one had it. Keep the volumes, the database and redis services as they are: the media stays mounted at
-   `/data`, where the database's paths point. Rename the `immich-machine-learning` service to
-   `imora-machine-learning`, the url Imora's settings default to, or set that url in the admin settings.
-3. Rename the variables in `.env` as above. In the machine learning service, `IMMICH_PORT` becomes
-   `IMORA_ML_PORT`.
-4. `docker compose up -d`.
-
-Installs from before Immich 1.137 mount the media at `/usr/src/app/upload`. Keep that mount, or mount it at
-`/data`: Imora rewrites the stored paths on its first start, like Immich does when its media folder moves.
-
-### Proxmox
-
-For the community-scripts Immich LXC, a Gallery install, or any install with systemd units:
-
-1. Stop and disable the old services, `systemctl disable --now immich-web immich-ml`.
-2. Run `proxmox/install/imora-install.sh` with `IMORA_EXISTING=1`, it installs Imora next to the old install
-   and leaves the database and media alone.
-3. Write `/opt/imora/.env` from the old `.env`, renamed as above, with `DB_*` pointing at the existing database
-   and `IMORA_MEDIA_LOCATION` at the existing media folder. Moving the media is fine: point
-   `IMORA_MEDIA_LOCATION` at the new folder and Imora rewrites the stored paths on its first start.
-4. `systemctl enable --now imora imora-ml`.
+1. From Immich up to 3.2: start Noodle Gallery 5.7.0 once on the database, wait for `Immich Server is listening`,
+   then stop it.
+2. Stop the old server and machine learning service.
+3. Rename the variables in `.env` as above, with `DB_*` pointing at the existing database and
+   `IMORA_MEDIA_LOCATION` at the existing media folder. Moving the media is fine: Imora rewrites the stored paths on
+   its first start, like Immich does when its media folder moves.
+4. Start `imora` and `imora-ml`. Point the machine learning url in the admin settings at `imora-ml` if it moved.
 5. Once it works, remove the old install. Keep the database dump until you are sure.
 
 ## Inspiration
