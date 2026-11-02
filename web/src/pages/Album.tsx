@@ -126,11 +126,12 @@ export default function Album() {
     setVersion((v) => v + 1);
   };
 
-  // uploads dropped on this page, or picked from its menu, land in the album.
+  // uploads dropped on this page, or picked from its menu, land in the album. the grid refetches in
+  // place, rebuilding it would also rebuild the header and drop a description being typed.
   createEffect(
     () => [albumUploaded(), params.id] as const,
     ([batch, id]) => {
-      if (batch?.albumId === id) void untrack(refresh);
+      if (batch?.albumId === id) untrack(() => void load().then(viewer.refresh));
     },
   );
   const upload = async () => {
@@ -160,6 +161,21 @@ export default function Album() {
       picked.clear();
       await refresh();
     });
+
+  // gallery's shift+l removes the selection, for the owner or from photos all their own.
+  onSettled(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "l" || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable], dialog[open]") || params.assetId) return;
+      const owned = picked.assets().every((asset) => !asset.ownerId || asset.ownerId === me()?.id);
+      if (!picked.count() || !(isOwner() || owned)) return;
+      event.preventDefault();
+      void removeSelected();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const setCover = () =>
     run(async () => {
@@ -343,7 +359,7 @@ export default function Album() {
                 </button>
               </Show>
               <Show when={canEdit()}>
-                <button class="btn-danger py-1.5" onClick={removeSelected}>
+                <button class="btn-danger py-1.5" onClick={removeSelected} title="Remove from album (shift+l)">
                   <IconTrash class="size-4.5" />
                   Remove
                 </button>

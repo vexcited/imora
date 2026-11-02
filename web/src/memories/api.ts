@@ -4,6 +4,7 @@ import { createSignal } from "solid-js";
 
 import { api } from "../api";
 import type { Asset } from "../viewer/api";
+import { isBirthday, isUpcoming } from "./format";
 
 export type Memory = {
   id: string;
@@ -89,7 +90,10 @@ let loading: Promise<Memory[]> | undefined;
 export function loadMemories(force = false) {
   if (loading && !force) return loading;
   const params = filters();
-  loading = Promise.all([memories.search(params), memories.statistics(params)]).then(([items, stats]) => {
+  loading = Promise.all([memories.search(params), memories.statistics(params)]).then(([found, stats]) => {
+    // birthdays lead the memories shown now, upcoming ones keep their place on top.
+    const rank = (memory: Memory) => (isUpcoming(memory) ? 0 : isBirthday(memory) ? 1 : 2);
+    const items = found.toSorted((a, b) => rank(a) - rank(b));
     setList(items);
     setTotal(stats.total);
     return items;
@@ -133,3 +137,12 @@ export function hideAssets(ids: string[]) {
       .filter((memory) => memory.assets.length > 0),
   );
 }
+
+// gallery's `scrollMemory`: where /memories was scrolled when a memory opened, so closing it returns there.
+let listScroll: number | undefined;
+export const rememberListScroll = (y: number | undefined) => (listScroll = y);
+export const takeListScroll = () => {
+  const y = listScroll;
+  listScroll = void 0;
+  return y;
+};

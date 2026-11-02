@@ -18,6 +18,44 @@ export type FaceOverlay = { id: string; label: string; x: number; y: number; wid
 /** a box drawn by hand, in fractions of the photo. */
 export type DrawnBox = { x: number; y: number; width: number; height: number };
 
+const LABEL_GAP = 4;
+
+/** a face's name under its box, above it when it would leave the photo, slid sideways to stay inside. */
+function FaceLabel(props: { face: FaceOverlay; photo: { width: number; height: number } }) {
+  let label!: HTMLSpanElement;
+  const [size, setSize] = createSignal({ width: 0, height: 0 });
+  onSettled(() => {
+    const observer = new ResizeObserver(() => setSize({ width: label.offsetWidth, height: label.offsetHeight }));
+    observer.observe(label);
+    return () => observer.disconnect();
+  });
+  const above = () => {
+    const { y, height } = props.face;
+    const room = size().height + LABEL_GAP;
+    return (y + height) * props.photo.height + room > props.photo.height && y * props.photo.height >= room;
+  };
+  const left = () => {
+    const boxLeft = props.face.x * props.photo.width;
+    const centered = boxLeft + (props.face.width * props.photo.width - size().width) / 2;
+    const inside = Math.max(0, Math.min(centered, props.photo.width - size().width));
+    // offsets start inside the box's 2px border.
+    return inside - boxLeft - 2;
+  };
+  return (
+    <span
+      ref={label}
+      class="absolute whitespace-nowrap rounded-full bg-black/70 px-2 py-0.5 text-xs font-medium text-white backdrop-blur"
+      style={{
+        left: `${left()}px`,
+        top: above() ? "auto" : `calc(100% + ${LABEL_GAP}px)`,
+        bottom: above() ? `calc(100% + ${LABEL_GAP}px)` : "auto",
+      }}
+    >
+      {props.face.label}
+    </span>
+  );
+}
+
 export default function PhotoView(props: {
   asset: Asset;
   share?: ShareAuth;
@@ -268,6 +306,7 @@ export default function PhotoView(props: {
       style={{ cursor: props.onDraw ? "crosshair" : scale() > 1 ? "grab" : "default" }}
     >
       <div
+        data-viewer-photo
         class={["absolute will-change-transform", { "transition-transform duration-200 ease-out": animate() }]}
         style={{
           left: `${fitted().left}px`,
@@ -337,9 +376,7 @@ export default function PhotoView(props: {
               onPointerDown={(event) => event.stopPropagation()}
               onClick={() => props.onFace?.(face().id)}
             >
-              <span class="absolute left-1/2 top-full mt-1 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-2 py-0.5 text-xs font-medium text-white backdrop-blur">
-                {face().label}
-              </span>
+              <FaceLabel face={face()} photo={fitted()} />
             </button>
           )}
         </For>

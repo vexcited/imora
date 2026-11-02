@@ -12,6 +12,7 @@ import IconStack from "~icons/tabler/stack-2";
 import Spinner from "../components/Spinner";
 import { batched, on } from "../realtime";
 import { assets as assetApi, type Asset } from "../viewer/api";
+import { zoomFrom } from "../viewer/zoom";
 import {
   getBucket,
   getBuckets,
@@ -100,21 +101,26 @@ export function Thumbnail(props: {
   return (
     <div
       class={[
-        "group absolute overflow-hidden bg-well dark:bg-panel-raised",
+        "timeline-tile group absolute overflow-hidden bg-well dark:bg-panel-raised",
         { "cursor-pointer": !!props.selection || !!props.onOpen },
       ]}
       style={{
-        transform: `translate(${props.tile.left}px, ${props.tile.top}px)`,
+        // the translate property, so a hover scale grows the tile around its own center.
+        translate: `${props.tile.left}px ${props.tile.top}px`,
         width: `${props.tile.width}px`,
         height: `${props.tile.height}px`,
         "background-image": asset().thumbhash && !selected() ? `url(${placeholder(asset().thumbhash!)})` : undefined,
         "background-size": "cover",
       }}
       data-asset={asset().id}
+      data-selected={selected() ? "" : void 0}
       onClick={() => {
         if (props.onClick) props.onClick(asset());
         else if (props.selection?.active()) props.selection.toggle(asset());
-        else props.onOpen?.(asset());
+        else if (props.onOpen) {
+          if (asset().isImage) zoomFrom(asset().id);
+          props.onOpen(asset());
+        }
       }}
     >
       <img

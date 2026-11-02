@@ -96,7 +96,10 @@ function Card(props: {
       <div class={["grid gap-y-2 px-3 py-2.5 text-[13px] transition-colors", props.keep ? "bg-green-500/10" : ""]}>
         <For each={rows()}>
           {(field) => (
-            <div class="min-w-0 border-b border-hairline pb-1.5 dark:border-hairline-dark">
+            <div
+              class="min-w-0 border-b border-hairline pb-1.5 dark:border-hairline-dark"
+              title={field.tooltip?.(props.asset) ?? field.title}
+            >
               <p class="text-[11px] uppercase tracking-wide muted">{field.title}</p>
               <p class="truncate">{field.render(props.asset)}</p>
             </div>
@@ -197,7 +200,8 @@ export default function Duplicates() {
   const stack = async () => {
     const current = group();
     if (!current || keep().size !== 1) return;
-    const ids = current.assets.map((a) => a.id);
+    // the kept photo goes first, the server makes the first id the primary.
+    const ids = current.assets.map((a) => a.id).sort((a, b) => Number(keep().has(b)) - Number(keep().has(a)));
     try {
       await stacks.create(ids);
       await api.clear(ids);

@@ -4,6 +4,7 @@ import { revalidate, useNavigate, useParams } from "@solidjs/router";
 import { adminSettingsFor } from "../legacy";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, createStore, For, Loading, onSettled, Show, snapshot } from "solid-js";
+import IconSearch from "~icons/tabler/search";
 
 import { ApiError } from "../api";
 import { type SystemConfig, systemConfig } from "../admin/api";
@@ -550,6 +551,45 @@ const SECTIONS: Section[] = [
   },
 ];
 
+const ALL_SECTIONS = [...SECTIONS, ...MORE_SECTIONS];
+
+// what the search reads as one setting: a field or switch, a group of checkboxes, or a group's title.
+const SETTING = "label:not(fieldset label), fieldset, h2";
+const FLASH = ["rounded-lg", "outline-solid", "outline-2", "outline-offset-4", "outline-amethyst/60"];
+const SHOWN = 4;
+
+type Hit = { key: string; title: string; settings: { label: string; group: string; index: number }[] };
+
+const words = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+
+/** the setting's own name, the first bit of text that is not wrapping other elements. */
+const settingName = (element: Element) => {
+  if (element.tagName === "H2") return words(element.textContent);
+  const leaf = [...element.querySelectorAll("span, legend")].find((e) => !e.children.length && words(e.textContent));
+  return words(leaf?.textContent ?? element.textContent);
+};
+
+/**
+ * gallery's settings search also matches the settings inside each section. every section renders once into a
+ * hidden copy when the search starts, so whatever a section shows is searchable without a keyword list.
+ */
+const searchSections = (root: HTMLElement, query: string): Hit[] => {
+  const needle = query.trim().toLowerCase();
+  const hits: Hit[] = [];
+  for (const item of ADMIN_SETTINGS) {
+    const key = item.href.split("/").pop()!;
+    const container = root.querySelector(`[data-section="${key}"]`);
+    const settings: Hit["settings"] = [];
+    container?.querySelectorAll(SETTING).forEach((element, index) => {
+      if (!words(element.textContent).toLowerCase().includes(needle)) return;
+      const group = element.tagName === "H2" ? "" : words(element.closest("section")?.querySelector("h2")?.textContent);
+      settings.push({ label: settingName(element), group, index });
+    });
+    if (settings.length || item.label.toLowerCase().includes(needle)) hits.push({ key, title: item.label, settings });
+  }
+  return hits;
+};
+
 export default function AdminSettings() {
   const params = useParams<{ section?: string }>();
   const navigate = useNavigate();
@@ -560,6 +600,12 @@ export default function AdminSettings() {
   const [loaded, setLoaded] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const [query, setQuery] = createSignal("");
+  const [indexing, setIndexing] = createSignal(false);
+  const [hits, setHits] = createSignal<Hit[]>([]);
+  const [jump, setJump] = createSignal<{ key: string; index: number }>();
+  let hidden: HTMLDivElement | undefined;
+  let live: HTMLDivElement | undefined;
 
   onSettled(() => {
     Promise.all([systemConfig.get(), systemConfig.defaults()]).then(
@@ -581,7 +627,7 @@ export default function AdminSettings() {
     },
   );
 
-  const section = createMemo(() => [...SECTIONS, ...MORE_SECTIONS].find((s) => s.key === params.section));
+  const section = createMemo(() => ALL_SECTIONS.find((s) => s.key === params.section));
   const label = () => ADMIN_SETTINGS.find((item) => item.href.endsWith(`/${params.section}`))?.label ?? "Settings";
   const dirty = createMemo(() => {
     const s = section();
@@ -621,6 +667,45 @@ export default function AdminSettings() {
     }
   };
 
+  // the hidden copy renders on the first search, a frame later its text can be read.
+  createEffect(
+    () => query().trim(),
+    (text) => {
+      if (!text) return void setHits([]);
+      setIndexing(true);
+      const run = () => {
+        if (hidden && query().trim() === text) setHits(searchSections(hidden, text));
+      };
+      requestAnimationFrame(run);
+      // again once the sections that wait on a request have rendered.
+      setTimeout(run, 500);
+    },
+  );
+
+  const open = (key: string, index?: number) => {
+    setQuery("");
+    if (index !== void 0) setJump({ key, index });
+    navigate(`/admin/settings/${key}`);
+  };
+
+  // scrolls to the picked setting once its section is on screen, and outlines it for a moment.
+  createEffect(
+    () => [jump(), params.section, loaded()] as const,
+    ([target, current, ready]) => {
+      if (!target || target.key !== current || !ready) return;
+      setJump(void 0);
+      // the section may take a few frames to render, its storage template waits on a request.
+      const find = (tries: number) => {
+        const element = live?.isConnected ? live.querySelectorAll(SETTING)[target.index] : void 0;
+        if (!element) return void (tries > 0 && requestAnimationFrame(() => find(tries - 1)));
+        element.scrollIntoView({ block: "center", behavior: "smooth" });
+        element.classList.add(...FLASH);
+        setTimeout(() => element.classList.remove(...FLASH), 1600);
+      };
+      requestAnimationFrame(() => find(30));
+    },
+  );
+
   // the section's values back to the defaults.
   const reset = () => {
     const s = section();
@@ -639,11 +724,33 @@ export default function AdminSettings() {
             Changes apply to Imora right away. A Gallery server sharing this database picks them up when it restarts.
           </p>
         </div>
+        <label class="relative block">
+          <IconSearch class="pointer-events-none absolute left-3.5 top-1/2 size-4.5 -translate-y-1/2 muted" />
+          <input
+            class="field rounded-full py-2 pl-10 text-sm"
+            type="search"
+            placeholder="Search settings"
+            aria-label="Search settings"
+            value={query()}
+            onInput={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              const first = hits()[0];
+              if (event.key !== "Enter" || !first) return;
+              open(first.key, first.settings[0]?.index);
+            }}
+          />
+        </label>
         <nav
           class="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 [scrollbar-width:none] lg:hidden"
           aria-label="Settings sections"
         >
-          <For each={ADMIN_SETTINGS}>
+          <For
+            each={
+              query().trim()
+                ? ADMIN_SETTINGS.filter((item) => hits().some((hit) => item.href.endsWith(`/${hit.key}`)))
+                : ADMIN_SETTINGS
+            }
+          >
             {(item) => (
               <a
                 class="nav-link shrink-0"
@@ -666,11 +773,73 @@ export default function AdminSettings() {
           </Show>
         }
       >
+        <Show when={indexing()}>
+          <div ref={hidden} hidden inert>
+            <For each={ALL_SECTIONS}>
+              {(s) => (
+                <div data-section={s.key}>
+                  <Loading fallback={null}>
+                    {s.render(
+                      draft,
+                      () => void 0,
+                      async () => void 0,
+                    )}
+                  </Loading>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={query().trim()}>
+          <Show
+            when={hits().length}
+            fallback={<p class="px-1 py-8 text-center text-[15px] muted">No settings match this search.</p>}
+          >
+            <div class="list-card">
+              <For each={hits()}>
+                {(hit) => (
+                  <div class="flex flex-col gap-1 px-5 py-3.5">
+                    <button
+                      class="w-fit cursor-pointer text-left font-medium hover:underline"
+                      onClick={() => open(hit.key)}
+                    >
+                      {hit.title}
+                    </button>
+                    <For each={hit.settings.slice(0, SHOWN)}>
+                      {(setting) => (
+                        <button
+                          class="w-fit cursor-pointer text-left text-[14px] text-grape hover:underline dark:text-wisteria"
+                          onClick={() => open(hit.key, setting.index)}
+                        >
+                          {setting.group && setting.group !== setting.label ? `${setting.group} · ` : ""}
+                          {setting.label}
+                        </button>
+                      )}
+                    </For>
+                    <Show when={hit.settings.length > SHOWN}>
+                      <span class="text-[13px] muted">and {hit.settings.length - SHOWN} more</span>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </Show>
         {/* keyed: a section's fields are built once when it opens, then follow the draft field by field. */}
-        <Show when={section()} keyed fallback={<Alert message="This settings page does not exist." />}>
+        <Show
+          when={!query().trim() && section()}
+          keyed
+          fallback={
+            <Show when={!query().trim()}>
+              <Alert message="This settings page does not exist." />
+            </Show>
+          }
+        >
           {(s) => (
             <>
-              {s.render(draft, set, save)}
+              <div ref={live} class="contents">
+                {s.render(draft, set, save)}
+              </div>
               <div class="sticky bottom-4 flex justify-end gap-2">
                 <div class="surface flex gap-2 p-2 shadow-lg shadow-black/10 dark:shadow-black/50">
                   <button class="btn-quiet" onClick={reset} disabled={busy()}>

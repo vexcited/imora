@@ -72,7 +72,11 @@ export type AuthStatus = { pinCode: boolean; password: boolean; isElevated: bool
 
 export type AssetStatistics = { images: number; videos: number; total: number };
 
+/** what gallery's `/config` shows any user of the server settings. */
+export type UserConfig = { oauth?: { accountManagementUrl?: string } };
+
 export const account = {
+  config: () => api<UserConfig>("GET", "/config"),
   update: (changes: { name?: string; email?: string; avatarColor?: AvatarColor | null }) =>
     api<User>("PUT", "/users/me", changes),
   preferences: () => api<Preferences>("GET", "/users/me/preferences"),

@@ -116,14 +116,31 @@ function build(memory: Memory, builders: Record<string, Builder>) {
   return rule === undefined ? undefined : builders[rule]?.(context);
 }
 
-/** `getMemoryTitle`, "3 years ago" for on this day memories. */
+/** `memoryLaneTitle`: an on this day memory reads "3 years ago" on its day, its date on the others. */
 export function memoryTitle(memory: Memory, now = new Date()) {
   if (memory.title) return memory.title;
   if (memory.type === "on_this_day" && typeof memory.data.year === "number") {
-    const years = now.getFullYear() - memory.data.year;
-    return `${plural(years, "year", "years")} ago`;
+    const at = new Date(memory.memoryAt);
+    if (at.getUTCDate() === now.getDate() && at.getUTCMonth() === now.getMonth()) {
+      return `${plural(now.getFullYear() - memory.data.year, "year", "years")} ago`;
+    }
+    return at.toLocaleDateString(void 0, { dateStyle: "medium", timeZone: "UTC" });
   }
   return build(memory, TITLES) ?? "Unknown";
+}
+
+export const isBirthday = (memory: Memory) => memory.type === "rule" && memory.data.ruleId === "birthday";
+
+const ORDINALS: Record<string, string> = { one: "st", two: "nd", few: "rd", other: "th" };
+const ordinal = new Intl.PluralRules("en", { type: "ordinal" });
+
+/** "5th birthday" for a photo of a birthday memory, from the birth year the rule stores. */
+export function birthdayAge(memory: Memory, localDateTime: string) {
+  if (!isBirthday(memory)) return void 0;
+  const born = number((memory.data.context ?? {}) as Context, "year");
+  if (born === void 0) return void 0;
+  const age = new Date(localDateTime).getUTCFullYear() - born;
+  return age >= 0 ? `${age}${ORDINALS[ordinal.select(age)]} birthday` : void 0;
 }
 
 export function memorySubtitle(memory: Memory) {

@@ -3,14 +3,16 @@
 import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 
-import { ApiError, api, auth } from "../api";
+import { ApiError, auth } from "../api";
 import Alert from "../components/Alert";
 import AuthPage from "../components/AuthPage";
 import { getMe } from "../queries";
+import { account } from "../settings/api";
 
 export default function ChangePassword() {
   const navigate = useNavigate();
   const me = createMemo(() => getMe());
+  const [current, setCurrent] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [confirm, setConfirm] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -24,7 +26,7 @@ export default function ChangePassword() {
     },
   );
 
-  const valid = () => confirm().length > 0 && password() === confirm();
+  const valid = () => current().length > 0 && confirm().length > 0 && password() === confirm();
   const error = () => failed() ?? (confirm().length === 0 || valid() ? undefined : "Password does not match");
 
   // like gallery, the new password takes effect by signing in again.
@@ -34,7 +36,7 @@ export default function ChangePassword() {
     setBusy(true);
     setFailed(undefined);
     try {
-      await api("PUT", "/users/me", { password: password() });
+      await account.changePassword(current(), password(), false);
       const { redirectUri } = await auth.logout();
       window.location.href = redirectUri;
     } catch (error) {
@@ -57,6 +59,17 @@ export default function ChangePassword() {
                 password. Please enter the new password below.
               </p>
             </div>
+            <label class="flex flex-col gap-1.5">
+              <span class="text-[13px] font-medium muted">Password</span>
+              <input
+                class="field"
+                type="password"
+                required
+                autocomplete="current-password"
+                value={current()}
+                onInput={(e) => setCurrent(e.currentTarget.value)}
+              />
+            </label>
             <label class="flex flex-col gap-1.5">
               <span class="text-[13px] font-medium muted">New password</span>
               <input

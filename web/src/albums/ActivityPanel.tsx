@@ -22,10 +22,21 @@ export default function ActivityPanel(props: { album: Album; userId: string; isO
       .then(setList)
       .catch(() => setList([]));
   const reload = () => load(props.album.id);
+  // the panel opens on the latest message, and follows the ones sent from it.
+  let scroller!: HTMLDivElement;
+  let follow = true;
   createEffect(
     () => props.album.id,
-    (albumId) => void load(albumId),
+    (albumId) => {
+      follow = true;
+      void load(albumId);
+    },
   );
+  createEffect(list, (items) => {
+    if (!items.length || !follow) return;
+    follow = false;
+    scroller.scrollTop = scroller.scrollHeight;
+  });
 
   // likes on the album itself, not on one of its assets.
   const myLike = createMemo(() => list().find((a) => a.type === "like" && !a.assetId && a.user.id === props.userId));
@@ -48,6 +59,7 @@ export default function ActivityPanel(props: { album: Album; userId: string; isO
     run(async () => {
       await activities.comment(props.album.id, text);
       setComment("");
+      follow = true;
     });
   };
 
@@ -61,7 +73,7 @@ export default function ActivityPanel(props: { album: Album; userId: string; isO
           </button>
         </header>
 
-        <div class="min-h-0 flex-1 overflow-y-auto px-5">
+        <div ref={scroller} class="min-h-0 flex-1 overflow-y-auto px-5">
           <Show
             when={list().length > 0}
             fallback={<p class="py-10 text-center text-sm muted">No comments yet, start the conversation.</p>}

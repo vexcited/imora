@@ -2,6 +2,7 @@
 
 import { api } from "../api";
 import type { UserSummary } from "../albums/api";
+import { personThumbnail } from "../people/api";
 import type { ShareAuth } from "../sharing/api";
 
 export type Exif = {
@@ -35,6 +36,7 @@ export type Person = {
   birthDate: string | null;
   thumbnailPath: string;
   isHidden: boolean;
+  updatedAt?: string;
 };
 
 export type Tag = { id: string; name: string; value: string; color?: string };
@@ -155,4 +157,4 @@ export const hlsSessionUrl = (id: string, session: string, share?: ShareAuth) =>
 /** the share key or slug hls.js adds to every playlist and segment request. */
 export const shareParams = (share?: ShareAuth) => new URLSearchParams({ ...share });
 
-export const personThumbnailUrl = (id: string) => `/api/people/${id}/thumbnail`;
+export const personThumbnailUrl = (id: string, updatedAt?: string) => personThumbnail({ id, updatedAt });

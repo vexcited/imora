@@ -1,12 +1,21 @@
 import { Title } from "@solidjs/meta";
+import { useBeforeLeave } from "@solidjs/router";
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import IconAdjustments from "~icons/tabler/adjustments-horizontal";
 import IconSparkles from "~icons/tabler/sparkles";
 
 import Dialog from "../components/Dialog";
-import Spinner from "../components/Spinner";
 import Toggle from "../components/Toggle";
-import { hasPreferences, loadMemories, memoryList, memoryTotal, preferences, setPreferences } from "../memories/api";
+import {
+  hasPreferences,
+  loadMemories,
+  memoryList,
+  memoryTotal,
+  preferences,
+  rememberListScroll,
+  setPreferences,
+  takeListScroll,
+} from "../memories/api";
 import { isUpcoming } from "../memories/format";
 import MemoryCard from "../memories/MemoryCard";
 
@@ -16,7 +25,17 @@ export default function Memories() {
   const [draft, setDraft] = createSignal(untrack(preferences));
 
   onSettled(() => {
-    loadMemories().catch((e) => setError((e as Error).message));
+    const y = takeListScroll();
+    loadMemories()
+      .then(() => {
+        // after the router's own scroll to the top of the new page.
+        if (y) requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
+      })
+      .catch((e) => setError((e as Error).message));
+  });
+
+  useBeforeLeave((event) => {
+    if (typeof event.to === "string" && event.to.startsWith("/memories/")) rememberListScroll(window.scrollY);
   });
 
   // generated ahead of time and sorted by when they show, the upcoming ones come first.
@@ -56,8 +75,10 @@ export default function Memories() {
           when={memoryList()}
           fallback={
             <Show when={!error()}>
-              <div class="grid h-40 place-items-center">
-                <Spinner />
+              <div class="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-3 2xl:grid-cols-4" aria-busy="true">
+                <For each={Array.from({ length: 6 }, (_, index) => index)}>
+                  {() => <span class="skeleton block aspect-[3/4] rounded-2xl md:aspect-[4/3] xl:aspect-video" />}
+                </For>
               </div>
             </Show>
           }

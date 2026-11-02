@@ -21,6 +21,8 @@ type Props = {
   selection?: Selection;
   onOpen?: (asset: TimelineAsset) => void;
   controller?: (controller: ResultsController) => void;
+  /** the key or slug of a shared link, its thumbnails need it. */
+  share?: Record<string, string>;
 };
 
 export default function ResultsGrid(props: Props) {
@@ -97,7 +99,9 @@ export default function ResultsGrid(props: Props) {
           style={{ height: `${rows().height}px`, "margin-left": `${padding()}px`, width: `${inner()}px` }}
         >
           <For each={tiles()} keyed={(tile) => tile.asset.id}>
-            {(tile) => <Thumbnail tile={tile()} selection={props.selection} onOpen={props.onOpen} />}
+            {(tile) => (
+              <Thumbnail tile={tile()} selection={props.selection} share={props.share} onOpen={props.onOpen} />
+            )}
           </For>
         </div>
         <Show when={props.loading}>

@@ -22,7 +22,17 @@ import { getFeatures } from "../queries";
 import Avatar from "../components/Avatar";
 import type { Asset } from "./api";
 import { personThumbnailUrl } from "./api";
-import { ageAt, formatBytes, formatDay, formatExposure, formatOffset, OFFSETS, formatTime, takenAt } from "./format";
+import {
+  ageAt,
+  cameraName,
+  formatBytes,
+  formatDay,
+  formatExposure,
+  formatOffset,
+  OFFSETS,
+  formatTime,
+  takenAt,
+} from "./format";
 import { isDark } from "../theme";
 
 // maplibre is large, it loads with the first details panel that shows a place.
@@ -104,7 +114,7 @@ export default function DetailPanel(props: {
     return `${((width * height) / 1e6).toFixed(1)} MP · ${width} × ${height}`;
   };
 
-  const camera = () => [exif()?.make, exif()?.model].filter(Boolean).join(" ");
+  const camera = () => cameraName(exif()?.make, exif()?.model);
   const settings = () => {
     const e = exif();
     if (!e) return null;
@@ -190,7 +200,7 @@ export default function DetailPanel(props: {
                     >
                       <img
                         class="size-16 rounded-full bg-well object-cover dark:bg-panel-raised"
-                        src={personThumbnailUrl(person().id)}
+                        src={personThumbnailUrl(person().id, person().updatedAt)}
                         alt=""
                         loading="lazy"
                       />

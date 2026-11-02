@@ -130,7 +130,7 @@ function Flow() {
         />
       </div>
       <div class="m-auto flex w-[min(100%,800px)] place-content-center py-8">
-        <section class="surface flex w-full flex-col gap-4 rounded-3xl p-6 sm:p-8">
+        <section class="surface flex w-full min-w-0 flex-col gap-4 rounded-3xl p-5 sm:p-8">
           <Show when={step().title}>
             <div class="flex items-center gap-2 text-grape dark:text-wisteria">
               <Show when={step().icon} keyed>
@@ -166,7 +166,7 @@ function Flow() {
             <MobileApp />
           </Show>
 
-          <div class="flex pt-4">
+          <div class="flex flex-wrap gap-2 pt-4">
             <Show when={previous()}>
               {(target) => (
                 <button class="btn-secondary" disabled={busy()} onClick={() => go(target())}>
@@ -175,8 +175,7 @@ function Flow() {
                 </button>
               )}
             </Show>
-            <div class="flex-1" />
-            <button class="btn-primary" disabled={busy()} onClick={() => go(next())}>
+            <button class="btn-primary ml-auto" disabled={busy()} onClick={() => go(next())}>
               {next()?.title ?? "Done"}
               <IconArrowRight class="size-4.5" />
             </button>
@@ -191,8 +190,10 @@ function Hello(props: { user: User; server: boolean }) {
   return (
     <div>
       <Logo size={96} />
-      <p class="mt-4 mb-6 text-5xl font-medium text-grape dark:text-wisteria">Welcome, {props.user.name}</p>
-      <p class="pb-6 text-2xl font-light">
+      <p class="mt-4 mb-6 text-4xl font-medium break-words text-grape sm:text-5xl dark:text-wisteria">
+        Welcome, {props.user.name}
+      </p>
+      <p class="pb-6 text-xl font-light sm:text-2xl">
         {props.server ? "Let's get your instance set up with some common settings." : "Let's get you started!"}
       </p>
     </div>
@@ -210,8 +211,8 @@ function Theme() {
       ]}
       onClick={() => setThemePreference(dark ? "dark" : "light")}
     >
-      {dark ? <IconMoon class="size-24" /> : <IconSun class="size-24" />}
-      <p class="text-4xl font-semibold">{dark ? "Dark" : "Light"}</p>
+      {dark ? <IconMoon class="size-16 sm:size-24" /> : <IconSun class="size-16 sm:size-24" />}
+      <p class="text-2xl font-semibold sm:text-4xl">{dark ? "Dark" : "Light"}</p>
     </button>
   );
   return (
@@ -274,6 +275,9 @@ function ServerPrivacy(props: {
   );
 }
 
+// the date template is offered only the first time the step shows, going back keeps what was picked.
+let templateVisited = false;
+
 function Template(props: {
   user: User;
   load: () => Promise<SystemConfig>;
@@ -281,6 +285,8 @@ function Template(props: {
   onPending: (save: () => Promise<void>) => void;
 }) {
   const options = createMemo(() => templateOptions());
+  const preselectDate = !templateVisited;
+  templateVisited = true;
   const [value, setValue] = createSignal<StorageTemplateValue>();
   onSettled(() => {
     void props.load().then((config) => setValue({ ...config.storageTemplate }));
@@ -293,11 +299,12 @@ function Template(props: {
   };
   return (
     <div class="flex flex-col gap-2">
-      <p>When enabled, this feature will auto-organize files based on a user-defined template.</p>
+      <p>A storage template sets the folder structure your uploads are saved in on disk. You can change it later.</p>
       <Show when={value()} fallback={<Spinner />}>
         {(current) => (
           <StorageTemplate
             minified
+            preselectDate={preselectDate}
             value={current()}
             onChange={change}
             options={options()}

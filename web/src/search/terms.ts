@@ -1,5 +1,6 @@
 // search terms live in the url like on gallery's search page, `/search?query=<json>`.
 
+import { cameraName } from "../viewer/format";
 import type { SearchTerms } from "./api";
 
 export type SearchMode = "smart" | "originalFileName" | "description" | "ocr";
@@ -20,14 +21,16 @@ export function searchUrl(terms: SearchTerms) {
   return `/search?${new URLSearchParams({ query: JSON.stringify(clean) })}`;
 }
 
+/** a plain `/search?query=beach`, or json that is no object, is a text search. */
 export function readTerms(query: string | undefined): SearchTerms {
   if (!query) return {};
   try {
     const parsed = JSON.parse(query);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
   } catch {
-    return {};
+    // not json, the text itself is the query.
   }
+  return { query };
 }
 
 /** the terms for text typed in `mode`, keeping the filters already set. */
@@ -88,7 +91,7 @@ export function describe(terms: SearchTerms, names: Record<string, string> = {})
   for (const id of terms.personIds ?? []) parts.push(names[id] ?? "Person");
   const place = [terms.city, terms.state, terms.country].filter(Boolean).join(", ");
   if (place) parts.push(place);
-  const camera = [terms.make, terms.model].filter(Boolean).join(" ");
+  const camera = cameraName(terms.make, terms.model);
   if (camera) parts.push(camera);
   if (terms.takenAfter || terms.takenBefore) parts.push("Date range");
   return parts.join(" · ") || "Everything";

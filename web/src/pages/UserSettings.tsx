@@ -96,9 +96,14 @@ function AccountSection(props: { user: User }) {
   const [email, setEmail] = createSignal(untrack(() => props.user.email));
   const [stats, setStats] = createSignal<AssetStatistics>();
   const [busy, setBusy] = createSignal(false);
+  const [manageUrl, setManageUrl] = createSignal<string>();
 
   onSettled(() => {
     account.statistics().then(setStats, () => {});
+    account.config().then(
+      (config) => setManageUrl(config.oauth?.accountManagementUrl || void 0),
+      () => {},
+    );
   });
 
   const save = async (event: SubmitEvent) => {
@@ -283,6 +288,13 @@ function AccountSection(props: { user: User }) {
                   </button>
                 }
               >
+                <Show when={manageUrl()}>
+                  {(url) => (
+                    <a class="btn-quiet" href={url()} target="_blank" rel="noreferrer">
+                      Manage account
+                    </a>
+                  )}
+                </Show>
                 <button class="btn-danger" onClick={unlinkOAuth}>
                   Unlink
                 </button>

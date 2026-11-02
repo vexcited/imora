@@ -1,9 +1,8 @@
 import { Title } from "@solidjs/meta";
 import { useParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import IconArrowLeft from "~icons/tabler/arrow-left";
 import IconCake from "~icons/tabler/cake";
-import IconCheck from "~icons/tabler/check";
 import IconDots from "~icons/tabler/dots";
 import IconEye from "~icons/tabler/eye";
 import IconEyeOff from "~icons/tabler/eye-off";
@@ -14,7 +13,6 @@ import IconPhoto from "~icons/tabler/photo";
 import IconSparkles from "~icons/tabler/sparkles";
 import IconUserMinus from "~icons/tabler/user-minus";
 import IconUserCircle from "~icons/tabler/user-circle";
-import IconX from "~icons/tabler/x";
 
 import { continueUrl } from "../api";
 import Alert from "../components/Alert";
@@ -22,16 +20,9 @@ import Dialog from "../components/Dialog";
 import SelectionBar from "../components/SelectionBar";
 import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
-import {
-  age,
-  displayName,
-  faceThumbnail,
-  people,
-  type Person as PersonData,
-  type PersonFace,
-  type Suggestion,
-} from "../people/api";
+import { age, displayName, faceThumbnail, people, type Person as PersonData, type PersonFace } from "../people/api";
 import PersonPicker, { PersonAvatar } from "../people/PersonPicker";
+import SuggestionReview from "../people/SuggestionReview";
 import { getMe } from "../queries";
 import { createSelection } from "../timeline/selection";
 import Timeline from "../timeline/Timeline";
@@ -117,121 +108,121 @@ function FeaturePicker(props: {
   );
 }
 
-/** the photo as a background zoomed onto the face, with a little room around it. */
-function faceCrop(face: Suggestion) {
-  const { imageWidth: width, imageHeight: height } = face;
-  const side = Math.max(face.boundingBoxX2 - face.boundingBoxX1, face.boundingBoxY2 - face.boundingBoxY1) * 1.5;
-  const [w, h] = [Math.min(1, side / width), Math.min(1, side / height)];
-  const cx = (face.boundingBoxX1 + face.boundingBoxX2) / 2 / width;
-  const cy = (face.boundingBoxY1 + face.boundingBoxY2) / 2 / height;
-  const position = (centre: number, size: number) => (size >= 1 ? 50 : ((centre - size / 2) / (1 - size)) * 100);
-  return {
-    "background-image": `url(/api/assets/${face.assetId}/thumbnail?size=preview)`,
-    "background-size": `${100 / w}% ${100 / h}%`,
-    "background-position": `${Math.min(100, Math.max(0, position(cx, w)))}% ${Math.min(100, Math.max(0, position(cy, h)))}%`,
-  };
-}
+const SUGGESTIONS = 5;
 
-/** "is this Carol?", one suggested face at a time. */
-function SuggestionReview(props: {
+/** the name, suggesting existing people while typing. picking one means the same person, so it offers a merge. */
+function NameField(props: {
   person: PersonData;
-  open: boolean;
-  onClose: () => void;
-  onResolved: (confirmed: boolean) => void;
+  onRename: (name: string) => void;
+  onPick: (person: PersonData) => void;
 }) {
-  const [items, setItems] = createSignal<Suggestion[]>();
-  const [total, setTotal] = createSignal(0);
-  const [busy, setBusy] = createSignal(false);
+  const [suggestions, setSuggestions] = createSignal<PersonData[]>([]);
+  const [active, setActive] = createSignal(-1);
+  let input!: HTMLInputElement;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let sequence = 0;
+  // blurring commits the typed name, which picking a suggestion replaces.
+  let picking = false;
 
-  const load = async () => {
-    const response = await people.suggestions(
-      untrack(() => props.person.id),
-      1,
-      30,
-    );
-    setItems(response.items);
-    setTotal(response.total);
+  const clear = () => {
+    clearTimeout(timer);
+    sequence++;
+    setSuggestions([]);
+    setActive(-1);
+  };
+  onCleanup(() => clearTimeout(timer));
+
+  const search = (text: string) => {
+    clear();
+    const name = text.trim();
+    if (!name) return;
+    const current = ++sequence;
+    timer = setTimeout(() => {
+      people
+        .search(name, true)
+        .then((found) => {
+          if (current !== sequence) return;
+          setSuggestions(found.filter((p) => p.id !== props.person.id && p.name.trim()).slice(0, SUGGESTIONS));
+        })
+        .catch(() => void 0);
+    }, 150);
   };
 
-  const current = () => items()?.[0];
-  const act = async (action: "confirm" | "reject" | "ignore") => {
-    const face = current();
-    if (!face) return;
-    setBusy(true);
-    try {
-      await people.resolve(props.person.id, face.assetFaceId, action);
-      props.onResolved(action === "confirm");
-    } catch {
-      // gallery also suggests faces on photos the viewer cannot change, those are skipped.
-      toast("This one can't be changed from your account, skipped");
+  const pick = (person: PersonData) => {
+    picking = true;
+    input.value = props.person.name;
+    input.blur();
+    props.onPick(person);
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const list = suggestions();
+    if (event.key === "Enter") {
+      const chosen = list[active()];
+      if (chosen) pick(chosen);
+      else input.blur();
+    } else if (list.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActive((active() + step + list.length) % list.length);
+    } else if (list.length && event.key === "Escape") {
+      event.preventDefault();
+      clear();
     }
-    setItems((list) => list?.slice(1));
-    setTotal((n) => Math.max(0, n - 1));
-    setBusy(false);
-    if (!items()?.length) await load().catch(() => undefined);
   };
-
-  createEffect(
-    () => props.open,
-    (open) => {
-      if (!open) return;
-      setItems(undefined);
-      void load();
-    },
-  );
 
   return (
-    <Dialog open={props.open} title={`Is this ${displayName(props.person)}?`} onClose={props.onClose}>
-      <Show
-        when={items()}
-        fallback={
-          <div class="grid h-56 place-items-center">
-            <Spinner />
-          </div>
-        }
-      >
-        <Show
-          when={current()}
-          fallback={
-            <div class="flex flex-col items-center gap-3 py-10 text-center">
-              <IconCheck class="size-10 text-grape dark:text-wisteria" />
-              <p class="text-[15px] muted">Nothing left to review.</p>
-            </div>
-          }
+    <div class="relative">
+      <input
+        ref={input}
+        class="display w-full bg-transparent text-4xl outline-none placeholder:text-graphite sm:text-5xl"
+        value={props.person.name}
+        placeholder="Add a name"
+        aria-label="Name"
+        autocomplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={suggestions().length ? "true" : "false"}
+        aria-controls="name-suggestions"
+        aria-activedescendant={active() >= 0 ? `name-suggestion-${active()}` : void 0}
+        onInput={(event) => search(event.currentTarget.value)}
+        onKeyDown={onKeyDown}
+        onBlur={(event) => {
+          clear();
+          if (picking) return void (picking = false);
+          const name = event.currentTarget.value.trim();
+          if (name !== props.person.name) props.onRename(name);
+        }}
+      />
+      <Show when={suggestions().length}>
+        <ul
+          id="name-suggestions"
+          role="listbox"
+          aria-label="Existing people"
+          class="surface absolute inset-x-0 top-full z-20 mt-1 max-w-sm border border-hairline p-1.5 shadow-xl shadow-black/10 dark:(border-hairline-dark shadow-black/60)"
         >
-          {(face) => (
-            <div class="flex flex-col items-center gap-5 pb-2">
-              <div class="flex items-center gap-4">
-                <PersonAvatar person={props.person} size={72} />
-                <span class="text-2xl muted">≈</span>
-                <span
-                  class="size-40 rounded-full bg-well bg-no-repeat dark:bg-panel-raised"
-                  role="img"
-                  aria-label="Suggested face"
-                  style={faceCrop(face())}
-                />
-              </div>
-              <p class="text-[13px] muted">
-                {total()} {total() === 1 ? "suggestion" : "suggestions"} left
-              </p>
-              <div class="flex gap-2">
-                <button class="btn-secondary py-2" disabled={busy()} onClick={() => act("reject")}>
-                  <IconX class="size-4.5" />
-                  No
-                </button>
-                <button class="btn-quiet" disabled={busy()} onClick={() => act("ignore")}>
-                  Skip
-                </button>
-                <button class="btn-primary py-2" disabled={busy()} onClick={() => act("confirm")}>
-                  <IconCheck class="size-4.5" />
-                  Yes
-                </button>
-              </div>
-            </div>
-          )}
-        </Show>
+          <For each={suggestions()} keyed={(person) => person.id}>
+            {(person, index) => (
+              <li
+                id={`name-suggestion-${index()}`}
+                role="option"
+                aria-selected={active() === index() ? "true" : "false"}
+                class={[
+                  "flex cursor-pointer items-center gap-3 rounded-xl px-2 py-1.5 text-[15px] transition hover:bg-well dark:hover:bg-panel-raised",
+                  { "bg-well dark:bg-panel-raised": active() === index() },
+                ]}
+                // keeps the focus in the input, so the click does not commit the typed name first.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => pick(person())}
+              >
+                <PersonAvatar person={person()} size={32} />
+                <span class="truncate">{displayName(person())}</span>
+              </li>
+            )}
+          </For>
+        </ul>
       </Show>
-    </Dialog>
+    </div>
   );
 }
 
@@ -244,6 +235,7 @@ function PersonHeader(props: {
   photos: number | undefined;
   suggestions: number;
   onRename: (name: string) => void;
+  onPick: (person: PersonData) => void;
   onBirthday: (date: string | null) => void;
   onPortrait: () => void;
   onReview: () => void;
@@ -274,16 +266,7 @@ function PersonHeader(props: {
           </span>
         </button>
         <div class="min-w-0 flex-1">
-          <input
-            class="display w-full bg-transparent text-4xl outline-none placeholder:text-graphite sm:text-5xl"
-            value={props.person.name}
-            placeholder="Add a name"
-            aria-label="Name"
-            onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-            onBlur={(event) =>
-              event.currentTarget.value.trim() !== props.person.name && props.onRename(event.currentTarget.value.trim())
-            }
-          />
+          <NameField person={props.person} onRename={props.onRename} onPick={props.onPick} />
           <div class="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[15px] muted">
             <Show when={props.photos !== undefined}>
               <span>
@@ -372,14 +355,15 @@ export default function Person() {
     setVersion((v) => v + 1);
   };
 
-  // naming someone like an existing person offers to merge them, as gallery does.
-  const [sameName, setSameName] = createSignal<PersonData>();
+  // naming someone like an existing person offers to merge them, as gallery does. `rename` is false
+  // for a picked suggestion: declining then keeps the name rather than taking the other person's.
+  const [sameName, setSameName] = createSignal<{ person: PersonData; rename: boolean }>();
   const rename = async (name: string) => {
     const normalized = name.trim().toLowerCase();
     if (normalized) {
       const matches = await people.search(name, true).catch(() => []);
       const twin = matches.find((p) => p.id !== params.id && p.name.trim().toLowerCase() === normalized);
-      if (twin) return setSameName(twin);
+      if (twin) return setSameName({ person: twin, rename: true });
     }
     await update({ name });
   };
@@ -485,6 +469,7 @@ export default function Person() {
                     photos={photos()}
                     suggestions={suggestions()}
                     onRename={(name) => void rename(name)}
+                    onPick={(twin) => setSameName({ person: twin, rename: false })}
                     onBirthday={(birthDate) => update({ birthDate })}
                     onPortrait={() => setPortrait(true)}
                     onReview={() => setReviewing(true)}
@@ -509,26 +494,29 @@ export default function Person() {
 
           <Dialog
             open={!!sameName()}
-            title={`Merge with ${sameName() ? displayName(sameName()!) : ""}?`}
-            onClose={() => setSameName(undefined)}
+            title={`Merge with ${sameName() ? displayName(sameName()!.person) : ""}?`}
+            onClose={() => setSameName(void 0)}
             footer={
               <>
                 <button
                   class="btn-quiet"
                   onClick={async () => {
                     const twin = sameName();
-                    setSameName(undefined);
-                    if (twin) await update({ name: twin.name });
+                    setSameName(void 0);
+                    if (twin?.rename) await update({ name: twin.person.name });
                   }}
                 >
                   Keep separate
                 </button>
                 <button
                   class="btn-primary py-2"
-                  onClick={() => {
+                  onClick={async () => {
                     const twin = sameName();
-                    setSameName(undefined);
-                    if (twin) void merge([twin]);
+                    setSameName(void 0);
+                    if (!twin) return;
+                    const named = person()?.name === twin.person.name;
+                    await merge([twin.person]);
+                    if (!named) await update({ name: twin.person.name });
                   }}
                 >
                   Merge
@@ -538,9 +526,9 @@ export default function Person() {
           >
             <div class="flex items-center gap-4 pb-2">
               <PersonAvatar person={person()!} size={56} />
-              <PersonAvatar person={sameName() ?? person()!} size={56} />
+              <PersonAvatar person={sameName()?.person ?? person()!} size={56} />
               <p class="text-[15px] muted">
-                Someone is already called {sameName() ? displayName(sameName()!) : ""}. Are they the same person?
+                Someone is already called {sameName() ? displayName(sameName()!.person) : ""}. Are they the same person?
               </p>
             </div>
           </Dialog>

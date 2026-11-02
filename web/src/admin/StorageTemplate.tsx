@@ -1,7 +1,7 @@
 // gallery's storage template settings: presets, the template and a preview of where a photo lands.
-// `minified` is the onboarding version, without hash verification, the variables and the notes.
+// `minified` is the onboarding version, a choice between no template, the date one and a custom one.
 
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import { api } from "../api";
 import Toggle from "../components/Toggle";
@@ -206,6 +206,10 @@ function render(template: string, options: TemplateOptions): string {
 
 export type StorageTemplateValue = { enabled: boolean; hashVerificationEnabled: boolean; template: string };
 
+const DATE_TEMPLATE = "{{y}}/{{MM}}/{{dd}}/{{filename}}";
+
+type Choice = "none" | "date" | "custom";
+
 export default function StorageTemplate(props: {
   value: StorageTemplateValue;
   onChange: (value: StorageTemplateValue) => void;
@@ -214,6 +218,8 @@ export default function StorageTemplate(props: {
   label: string;
   userId: string;
   minified?: boolean;
+  /** turns a disabled template into the date one, for the first visit of the onboarding step. */
+  preselectDate?: boolean;
 }) {
   const preview = (template: string) => {
     try {
@@ -224,6 +230,22 @@ export default function StorageTemplate(props: {
   };
   const parsed = createMemo(() => preview(props.value.template));
   const set = (patch: Partial<StorageTemplateValue>) => props.onChange({ ...props.value, ...patch });
+
+  // the onboarding offers no template, the date one or a custom one, as gallery's does.
+  const initial = untrack(() => props.value);
+  let custom = initial.template;
+  const [choice, setChoice] = createSignal<Choice>(
+    !initial.enabled ? "none" : initial.template === DATE_TEMPLATE ? "date" : "custom",
+  );
+  const choose = (next: Choice) => {
+    if (choice() === "custom") custom = props.value.template;
+    setChoice(next);
+    const template = next === "date" ? DATE_TEMPLATE : next === "custom" ? custom : props.value.template;
+    set({ enabled: next !== "none", template });
+  };
+  onSettled(() => {
+    if (props.minified && props.preselectDate && !props.value.enabled) choose("date");
+  });
   const sample = new Date("2022-02-15T20:03:05.250Z");
 
   const examples: [string, keyof TemplateOptions][] = [
@@ -236,6 +258,103 @@ export default function StorageTemplate(props: {
     ["Second", "secondOptions"],
   ];
 
+  const location = (template: () => string, extra?: string) => (
+    <p class={["rounded-lg bg-black/5 px-4 py-2 text-[12px] break-all dark:bg-white/8", extra]}>
+      <span class="faint">UPLOAD_LOCATION/library/{props.label}</span>/{template()}.jpg
+    </p>
+  );
+
+  const editor = () => (
+    <>
+      <label class="mt-2 flex flex-col gap-1.5">
+        <span class="text-[13px] font-medium">Preset</span>
+        <select
+          class="field"
+          value={props.options.presetOptions.includes(props.value.template) ? props.value.template : ""}
+          onChange={(e) => e.currentTarget.value && set({ template: e.currentTarget.value })}
+        >
+          <Show when={!props.options.presetOptions.includes(props.value.template)}>
+            <option value="">Custom</option>
+          </Show>
+          <For each={props.options.presetOptions}>{(preset) => <option value={preset}>{preview(preset)}</option>}</For>
+        </select>
+      </label>
+      <div class="flex gap-2">
+        <label class="flex flex-1 flex-col gap-1.5">
+          <span class="text-[13px] font-medium">Template</span>
+          <input
+            class="field"
+            required
+            value={props.value.template}
+            onInput={(e) => set({ template: e.currentTarget.value })}
+          />
+        </label>
+        <label class="flex w-20 flex-col gap-1.5">
+          <span class="text-[13px] font-medium">Extension</span>
+          <input class="field" value=".jpg" disabled />
+        </label>
+      </div>
+    </>
+  );
+
+  const pathLength = () => (
+    <>
+      <p class="text-[13px]">
+        Approximate path length limit:{" "}
+        <b class="text-grape dark:text-wisteria">
+          {(parsed().length + props.userId.length + "UPLOAD_LOCATION".length).toLocaleString()}
+        </b>
+        /260
+      </p>
+      <p class="text-[13px]">
+        <code class="text-grape dark:text-wisteria">{props.label}</code> is the user's Storage Label
+      </p>
+    </>
+  );
+
+  if (props.minified) {
+    const option = (value: Choice, title: string, hint: string, sample?: () => string) => (
+      <div
+        class={[
+          "rounded-2xl border-2 p-4 transition-colors",
+          choice() === value
+            ? "border-grape bg-amethyst/6 dark:(border-wisteria bg-wisteria/8)"
+            : "border-hairline hover:border-amethyst/40 dark:(border-hairline-dark hover:border-wisteria/40)",
+        ]}
+      >
+        <label class="flex cursor-pointer items-center gap-3">
+          <input
+            type="radio"
+            name="storage-template-choice"
+            class="size-4 shrink-0 accent-amethyst"
+            checked={choice() === value}
+            onChange={() => choose(value)}
+          />
+          <span class="min-w-0">
+            <span class="block text-[15px] font-medium">{title}</span>
+            <span class="block text-[13px] muted">{hint}</span>
+          </span>
+        </label>
+        <Show when={value === "custom" && choice() === "custom"}>
+          <div class="mt-4 flex flex-col gap-2">
+            {editor()}
+            {pathLength()}
+          </div>
+        </Show>
+        {sample && location(sample, "mt-3")}
+      </div>
+    );
+    return (
+      <div class="flex flex-col gap-2">
+        {option("none", "No template", "Keep the folder structure Imora uses by default")}
+        {option("date", "YYYY/MM/DD", "Sort files into year, month and day folders", () => preview(DATE_TEMPLATE))}
+        {option("custom", "Custom", "Build your own folder structure with template variables", () =>
+          choice() === "custom" ? parsed() : preview(custom),
+        )}
+      </div>
+    );
+  }
+
   return (
     <div class="flex flex-col gap-2">
       <Toggle
@@ -244,136 +363,89 @@ export default function StorageTemplate(props: {
         checked={props.value.enabled}
         onChange={(v) => set({ enabled: v })}
       />
-      <Show when={!props.minified}>
-        <Toggle
-          label="Hash verification enabled"
-          hint="Enables hash verification, don't disable this unless you're certain of the implications"
-          checked={props.value.hashVerificationEnabled}
-          onChange={(v) => set({ hashVerificationEnabled: v })}
-        />
-      </Show>
+      <Toggle
+        label="Hash verification enabled"
+        hint="Enables hash verification, don't disable this unless you're certain of the implications"
+        checked={props.value.hashVerificationEnabled}
+        onChange={(v) => set({ hashVerificationEnabled: v })}
+      />
 
       <Show when={props.value.enabled}>
-        <Show when={!props.minified}>
-          <h3 class="section-label mt-3">Variables</h3>
-          <div class="rounded-xl bg-black/4 p-4 text-[13px] dark:bg-white/6">
-            <p>Date and time</p>
-            <p class="muted">Use these date formats with any variable. Sample date and time: {localIso(sample)}</p>
-            <div class="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <For each={examples}>
-                {([title, key]) => (
-                  <div>
-                    <p class="font-medium text-grape dark:text-wisteria">{title}</p>
-                    <For each={props.options[key]}>
-                      {(token) => (
-                        <p>
-                          {`{{${token}}}`} - {formatToken(sample, token)}
-                        </p>
-                      )}
-                    </For>
-                  </div>
-                )}
-              </For>
+        <h3 class="section-label mt-3">Variables</h3>
+        <div class="rounded-xl bg-black/4 p-4 text-[13px] dark:bg-white/6">
+          <p>Date and time</p>
+          <p class="muted">Use these date formats with any variable. Sample date and time: {localIso(sample)}</p>
+          <div class="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <For each={examples}>
+              {([title, key]) => (
+                <div>
+                  <p class="font-medium text-grape dark:text-wisteria">{title}</p>
+                  <For each={props.options[key]}>
+                    {(token) => (
+                      <p>
+                        {`{{${token}}}`} - {formatToken(sample, token)}
+                      </p>
+                    )}
+                  </For>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
+        <div class="rounded-xl bg-black/4 p-4 text-[13px] dark:bg-white/6">
+          <p>Other variables</p>
+          <div class="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <p class="font-medium text-grape dark:text-wisteria">Filename</p>
+              <p>{"{{filename}}"} - IMG_123</p>
+              <p>{"{{ext}}"} - jpg</p>
+            </div>
+            <div>
+              <p class="font-medium text-grape dark:text-wisteria">Filetype</p>
+              <p>{"{{filetype}}"} - VID or IMG</p>
+              <p>{"{{filetypefull}}"} - VIDEO or IMAGE</p>
+            </div>
+            <div>
+              <p class="font-medium text-grape dark:text-wisteria">Camera</p>
+              <p>{"{{make}}"} - FUJIFILM</p>
+              <p>{"{{model}}"} - X-T50</p>
+              <p>{"{{lensModel}}"} - XF27mm F2.8 R WR</p>
+            </div>
+            <div>
+              <p class="font-medium text-grape dark:text-wisteria">Album</p>
+              <p>{"{{album}}"} - Album Name</p>
+              <p>
+                {"{{album-startDate-x}}"} - Album Start Date and Time (e.g. album-startDate-yy). Sample date and time:
+                2021-12-31T05:32:41.750
+              </p>
+              <p>
+                {"{{album-endDate-x}}"} - Album End Date and Time (e.g. album-endDate-MM). Sample date and time:
+                2023-05-06T09:15:17.100
+              </p>
+            </div>
+            <div>
+              <p class="font-medium text-grape dark:text-wisteria">Other</p>
+              <p>{"{{assetId}}"} - Asset ID</p>
+              <p>{"{{assetIdShort}}"} - Asset ID (last 12 characters)</p>
             </div>
           </div>
-          <div class="rounded-xl bg-black/4 p-4 text-[13px] dark:bg-white/6">
-            <p>Other variables</p>
-            <div class="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <p class="font-medium text-grape dark:text-wisteria">Filename</p>
-                <p>{"{{filename}}"} - IMG_123</p>
-                <p>{"{{ext}}"} - jpg</p>
-              </div>
-              <div>
-                <p class="font-medium text-grape dark:text-wisteria">Filetype</p>
-                <p>{"{{filetype}}"} - VID or IMG</p>
-                <p>{"{{filetypefull}}"} - VIDEO or IMAGE</p>
-              </div>
-              <div>
-                <p class="font-medium text-grape dark:text-wisteria">Camera</p>
-                <p>{"{{make}}"} - FUJIFILM</p>
-                <p>{"{{model}}"} - X-T50</p>
-                <p>{"{{lensModel}}"} - XF27mm F2.8 R WR</p>
-              </div>
-              <div>
-                <p class="font-medium text-grape dark:text-wisteria">Album</p>
-                <p>{"{{album}}"} - Album Name</p>
-                <p>
-                  {"{{album-startDate-x}}"} - Album Start Date and Time (e.g. album-startDate-yy). Sample date and time:
-                  2021-12-31T05:32:41.750
-                </p>
-                <p>
-                  {"{{album-endDate-x}}"} - Album End Date and Time (e.g. album-endDate-MM). Sample date and time:
-                  2023-05-06T09:15:17.100
-                </p>
-              </div>
-              <div>
-                <p class="font-medium text-grape dark:text-wisteria">Other</p>
-                <p>{"{{assetId}}"} - Asset ID</p>
-                <p>{"{{assetIdShort}}"} - Asset ID (last 12 characters)</p>
-              </div>
-            </div>
-          </div>
-        </Show>
+        </div>
 
         <h3 class="section-label mt-3">Template</h3>
         <p class="text-[13px] muted">Preview</p>
-        <p class="text-[13px]">
-          Approximate path length limit:{" "}
-          <b class="text-grape dark:text-wisteria">
-            {(parsed().length + props.userId.length + "UPLOAD_LOCATION".length).toLocaleString()}
-          </b>
-          /260
-        </p>
-        <p class="text-[13px]">
-          <code class="text-grape dark:text-wisteria">{props.label}</code> is the user's Storage Label
-        </p>
-        <p class="rounded-lg bg-black/5 px-4 py-2 text-[12px] break-all dark:bg-white/8">
-          <span class="faint">UPLOAD_LOCATION/library/{props.label}</span>/{parsed()}.jpg
-        </p>
+        {pathLength()}
+        {location(parsed)}
+        {editor()}
 
-        <label class="mt-2 flex flex-col gap-1.5">
-          <span class="text-[13px] font-medium">Preset</span>
-          <select
-            class="field"
-            value={props.options.presetOptions.includes(props.value.template) ? props.value.template : ""}
-            onChange={(e) => e.currentTarget.value && set({ template: e.currentTarget.value })}
-          >
-            <Show when={!props.options.presetOptions.includes(props.value.template)}>
-              <option value="">Custom</option>
-            </Show>
-            <For each={props.options.presetOptions}>
-              {(preset) => <option value={preset}>{preview(preset)}</option>}
-            </For>
-          </select>
-        </label>
-        <div class="flex gap-2">
-          <label class="flex flex-1 flex-col gap-1.5">
-            <span class="text-[13px] font-medium">Template</span>
-            <input
-              class="field"
-              required
-              value={props.value.template}
-              onInput={(e) => set({ template: e.currentTarget.value })}
-            />
-          </label>
-          <label class="flex w-20 flex-col gap-1.5">
-            <span class="text-[13px] font-medium">Extension</span>
-            <input class="field" value=".jpg" disabled />
-          </label>
-        </div>
-
-        <Show when={!props.minified}>
-          <h3 class="section-label mt-3">Notes</h3>
-          <p class="text-[13px] muted">
-            The storage template will convert all extensions to lowercase. Template changes will only apply to new
-            assets. To retroactively apply the template to previously uploaded assets, run the{" "}
-            <a class="text-grape underline dark:text-wisteria" href="/admin/queues">
-              Storage Template Migration Job
-            </a>
-            .
-          </p>
-        </Show>
+        <h3 class="section-label mt-3">Notes</h3>
+        <p class="text-[13px] muted">
+          The storage template will convert all extensions to lowercase. Template changes will only apply to new assets.
+          To retroactively apply the template to previously uploaded assets, run the{" "}
+          <a class="text-grape underline dark:text-wisteria" href="/admin/queues">
+            Storage Template Migration Job
+          </a>
+          .
+        </p>
       </Show>
     </div>
   );

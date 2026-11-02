@@ -176,15 +176,32 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
   };
 
-  // `s` stacks the selection, like gallery's timeline shortcut.
+  // `toggleFavoriteSelected`: the owned photos all become favorites unless they already all are.
+  const favorite = async () => {
+    const me = user()?.id;
+    const owned = picked.assets().filter((asset) => !asset.ownerId || asset.ownerId === me);
+    const isFavorite = owned.some((asset) => !asset.isFavorite);
+    const ids = owned.filter((asset) => asset.isFavorite !== isFavorite).map((asset) => asset.id);
+    try {
+      if (ids.length) await api<void>("PUT", "/assets", { ids, isFavorite });
+      flash(`${isFavorite ? "Added" : "Removed"} ${plural(ids.length)} ${isFavorite ? "to" : "from"} favorites`);
+      picked.clear();
+      viewer.refresh();
+    } catch (error) {
+      flash(`Unable to ${isFavorite ? "add to" : "remove from"} favorites: ${(error as Error).message}`);
+    }
+  };
+
+  // gallery's timeline shortcuts: `s` stacks the selection, `f` favorites it.
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "s" || event.ctrlKey || event.metaKey || event.altKey || !props.stacking) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, [contenteditable], dialog[open]") || params.assetId) return;
-      if (picked.count() < 2) return;
+      if (event.key === "s" && props.stacking && picked.count() >= 2) void stack();
+      else if (event.key === "f" && props.mode !== "trash" && picked.count()) void favorite();
+      else return;
       event.preventDefault();
-      void stack();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

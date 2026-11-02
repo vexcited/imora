@@ -18,6 +18,9 @@ const pair = <T extends string>(values: T[]) => values.map((v) => [v, v] as [T, 
 
 const FACE_MODELS = pair(["antelopev2", "buffalo_l", "buffalo_m", "buffalo_s"]);
 const OCR_MODELS: [string, string][] = [
+  ["PP-OCRv6_medium", "PP-OCRv6_medium (Chinese, Japanese, English and other Latin script languages)"],
+  ["PP-OCRv6_small", "PP-OCRv6_small (Chinese, Japanese, English and other Latin script languages)"],
+  ["PP-OCRv6_tiny", "PP-OCRv6_tiny (Chinese, English and other Latin script languages)"],
   ["PP-OCRv5_server", "PP-OCRv5_server (Chinese, Japanese and English)"],
   ["PP-OCRv5_mobile", "PP-OCRv5_mobile (Chinese, Japanese and English)"],
   ["EN__PP-OCRv5_mobile", "PP-OCRv5_mobile (English-only)"],
@@ -406,6 +409,7 @@ const PREVIEW_SIZES: [string, string][] = [
 ];
 const FORMATS: [string, string][] = [
   ["jpeg", "JPEG"],
+  ["jxl", "JPEG XL"],
   ["webp", "WebP"],
 ];
 

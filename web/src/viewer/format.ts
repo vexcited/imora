@@ -9,6 +9,19 @@ export function formatExposure(value: string | null) {
   return seconds < 1 ? `1/${Math.round(1 / seconds)} s` : `${seconds} s`;
 }
 
+/** `getCameraName`: the make is left out when the model starts with one of its words, like `Canon EOS R5`. */
+export const cameraName = (make?: string | null, model?: string | null) => {
+  const brand = make?.trim() ?? "";
+  const name = model?.trim() ?? "";
+  if (!brand || !name) return brand || name;
+  const lower = name.toLowerCase();
+  const repeated = brand
+    .toLowerCase()
+    .split(/\s+/)
+    .some((word) => lower.startsWith(word) && !/\w/.test(lower[word.length] ?? ""));
+  return repeated ? name : `${brand} ${name}`;
+};
+
 export function formatBytes(bytes: number | null) {
   if (!bytes) return null;
   const units = ["B", "KB", "MB", "GB"];

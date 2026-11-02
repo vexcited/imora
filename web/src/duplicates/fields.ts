@@ -4,7 +4,7 @@
 import { formatBytes } from "../sharing/api";
 import type { Asset } from "../viewer/api";
 
-type Field = { title: string; keys: string[]; render: (asset: Asset) => string };
+type Field = { title: string; keys: string[]; render: (asset: Asset) => string; tooltip?: (asset: Asset) => string };
 
 const unknown = "Unknown";
 const day = (iso?: string | null) =>
@@ -33,7 +33,12 @@ const resolution = (asset: Asset) =>
 
 export const FIELDS: Field[] = [
   { title: "File name", keys: ["originalFileName"], render: (a) => a.originalFileName || unknown },
-  { title: "Path", keys: ["originalPath"], render: (a) => truncateMiddle(a.originalPath ?? "") || unknown },
+  {
+    title: "Path",
+    keys: ["originalPath"],
+    render: (a) => truncateMiddle(a.originalPath ?? "") || unknown,
+    tooltip: (a) => `Full path: ${a.originalPath ?? unknown}`,
+  },
   { title: "File size", keys: ["fileSize"], render: size },
   { title: "Resolution", keys: ["resolution"], render: resolution },
   { title: "Created at", keys: ["fileCreatedAt"], render: (a) => day(a.fileCreatedAt) },
@@ -108,6 +113,7 @@ function value(asset: Asset, key: string): unknown {
 
 /** `normalizeForComparison`: dates by instant, numbers at the precision they show. */
 function normalize(key: string, raw: unknown): unknown {
+  if (raw == null) return null;
   if (["fileCreatedAt", "fileModifiedAt", "dateTimeOriginal", "modifyDate"].includes(key)) {
     const time = Date.parse(String(raw));
     return Number.isNaN(time) ? String(raw) : time;
@@ -120,17 +126,12 @@ function normalize(key: string, raw: unknown): unknown {
   return raw;
 }
 
-/** `computeDifferingMetadataFields`: the keys whose known values differ within the group. */
+/** `computeDifferingMetadataFields`: the keys whose values differ within the group, a value missing on one photo included. */
 export function differing(assets: Asset[]): Set<string> {
   const keys = new Set<string>();
   for (const field of FIELDS) {
     for (const key of field.keys) {
-      const values = new Set(
-        assets
-          .map((asset) => value(asset, key))
-          .filter((v) => v != null)
-          .map((v) => normalize(key, v)),
-      );
+      const values = new Set(assets.map((asset) => normalize(key, value(asset, key))));
       if (values.size > 1) keys.add(key);
     }
   }

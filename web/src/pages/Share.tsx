@@ -4,7 +4,6 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import IconDownload from "~icons/tabler/download";
 import IconLinkOff from "~icons/tabler/link-off";
 import IconLock from "~icons/tabler/lock";
-import IconPlay from "~icons/tabler/player-play-filled";
 import IconUpload from "~icons/tabler/upload";
 
 import { albumDates } from "../albums/api";
@@ -21,8 +20,9 @@ import {
   type SharedAsset,
   type SharedLink,
 } from "../sharing/api";
-import { thumbnailUrl } from "../timeline/api";
-import Timeline, { placeholder } from "../timeline/Timeline";
+import ResultsGrid from "../search/ResultsGrid";
+import type { TimelineAsset } from "../timeline/api";
+import Timeline from "../timeline/Timeline";
 import DropZone from "../upload/DropZone";
 import UploadPanel from "../upload/UploadPanel";
 import { pickFiles, uploadFiles } from "../upload/uploads";
@@ -87,54 +87,20 @@ function duration(value: SharedAsset["duration"]) {
   return ((parts[0] * 60 + parts[1]) * 60 + parts[2]) * 1000;
 }
 
-function formatDuration(ms: number) {
-  const seconds = Math.round(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-/** the assets of an individual link, in rows that keep each photo's shape. */
-function AssetGrid(props: { assets: SharedAsset[]; auth: ShareAuth; onOpen: (asset: SharedAsset) => void }) {
-  return (
-    <div class="flex flex-wrap gap-1 px-1 pb-16 sm:px-6">
-      <For each={props.assets} keyed={(asset) => asset.id}>
-        {(asset) => {
-          const ratio = () => (asset().width && asset().height ? asset().width! / asset().height! : 1);
-          const length = () => (asset().type === "VIDEO" ? duration(asset().duration) : null);
-          return (
-            <button
-              class="relative h-44 grow cursor-pointer overflow-hidden bg-well dark:bg-panel-raised sm:h-60"
-              aria-label={asset().originalFileName ?? "Open"}
-              onClick={() => props.onOpen(asset())}
-              style={{
-                "flex-basis": `${ratio() * 176}px`,
-                "flex-grow": ratio(),
-                "background-image": asset().thumbhash ? `url(${placeholder(asset().thumbhash!)})` : undefined,
-                "background-size": "cover",
-              }}
-            >
-              <img
-                class="size-full object-cover"
-                src={thumbnailUrl(asset(), props.auth, "preview")}
-                alt=""
-                loading="lazy"
-                decoding="async"
-              />
-              <Show when={length()}>
-                {(ms) => (
-                  <span class="tile-badge right-1.5 top-1.5">
-                    {formatDuration(ms())}
-                    <IconPlay class="size-3" />
-                  </span>
-                )}
-              </Show>
-            </button>
-          );
-        }}
-      </For>
-      <div class="grow-[10]" />
-    </div>
-  );
-}
+/** an individual link's asset as a grid tile, the grid only mounts the rows near the screen. */
+const toTile = (asset: SharedAsset): TimelineAsset => ({
+  id: asset.id,
+  ratio: asset.width && asset.height ? asset.width / asset.height : 1,
+  isImage: asset.type === "IMAGE",
+  isFavorite: false,
+  thumbhash: asset.thumbhash,
+  local: new Date(asset.localDateTime),
+  duration: asset.type === "VIDEO" ? duration(asset.duration) : null,
+  stackCount: null,
+  stackId: null,
+  livePhotoVideoId: asset.livePhotoVideoId ?? null,
+  city: null,
+});
 
 export default function Share() {
   const params = useParams<{ key?: string; slug?: string; assetId?: string }>();
@@ -159,6 +125,8 @@ export default function Share() {
     const current = state();
     return current.kind === "ready" ? current.link : undefined;
   };
+
+  const tiles = createMemo(() => link()?.assets.map(toTile) ?? []);
 
   const uploaded = async (ids: string[]) => {
     if (!ids.length) return;
@@ -264,10 +232,17 @@ export default function Share() {
           <Show
             when={current().album}
             fallback={
-              <>
-                {header(current())}
-                <AssetGrid assets={current().assets} auth={auth()} onOpen={viewer.open} />
-              </>
+              <div class="fixed inset-x-0 bottom-0 top-14">
+                <ResultsGrid
+                  assets={tiles()}
+                  loading={false}
+                  hasMore={false}
+                  onMore={() => {}}
+                  header={header(current())}
+                  share={auth()}
+                  onOpen={viewer.open}
+                />
+              </div>
             }
           >
             {(album) => (

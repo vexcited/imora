@@ -1,3 +1,194 @@
+/* motion tokens, after gallery's motion language. springs are damped step responses sampled into css linear easings. */
+:root {
+  --motion-instant: 90ms;
+  --motion-quick: 160ms;
+  --motion-base: 240ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --spring-gentle: linear(
+    0,
+    0.07,
+    0.23,
+    0.424,
+    0.614,
+    0.776,
+    0.901,
+    0.989,
+    1.042,
+    1.069,
+    1.076,
+    1.07,
+    1.058,
+    1.043,
+    1.029,
+    1.017,
+    1.007,
+    1.001,
+    0.997,
+    0.995,
+    0.994,
+    0.995,
+    0.996,
+    0.997,
+    1
+  );
+  --spring-gentle-duration: 560ms;
+  --spring-bouncy: linear(
+    0,
+    0.124,
+    0.405,
+    0.723,
+    0.991,
+    1.165,
+    1.238,
+    1.23,
+    1.172,
+    1.095,
+    1.024,
+    0.973,
+    0.946,
+    0.941,
+    0.952,
+    0.97,
+    0.988,
+    1.003,
+    1.011,
+    1.014,
+    1.013,
+    1.009,
+    1.004,
+    1,
+    0.998,
+    0.997,
+    0.997,
+    0.997,
+    1
+  );
+  --spring-bouncy-duration: 780ms;
+}
+
+@keyframes motion-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes motion-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes motion-rise-in {
+  from {
+    scale: 0.9;
+    translate: 0 24px;
+  }
+}
+
+@keyframes motion-sink-out {
+  to {
+    scale: 0.95;
+    translate: 0 12px;
+  }
+}
+
+/* modals: the backdrop fades, the card springs up and sinks away on close. */
+.motion-dialog[open] {
+  animation: motion-fade-in var(--motion-quick) var(--ease-standard);
+}
+
+.motion-dialog[open]::backdrop {
+  animation: motion-fade-in var(--motion-base) var(--ease-standard);
+}
+
+.motion-dialog[data-closing],
+.motion-dialog[data-closing]::backdrop {
+  animation: motion-fade-out var(--motion-quick) var(--ease-exit) forwards;
+}
+
+/* menus grow out of the corner of the button that opened them, and fade on the way out. */
+[popover] {
+  opacity: 0;
+  transform-origin: top right;
+  transition:
+    opacity var(--motion-quick) var(--ease-standard),
+    overlay var(--motion-quick) allow-discrete,
+    display var(--motion-quick) allow-discrete;
+}
+
+[popover]:popover-open {
+  opacity: 1;
+}
+
+@starting-style {
+  [popover]:popover-open {
+    opacity: 0;
+  }
+}
+
+/* a page coming in fades over the one it replaces, content that was loading the same way. */
+:where(#main) > :not(dialog) {
+  animation: motion-fade-in var(--motion-base) var(--ease-standard);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .motion-dialog[open] {
+    animation:
+      motion-fade-in var(--motion-quick) var(--ease-standard),
+      motion-rise-in var(--spring-bouncy-duration) var(--spring-bouncy);
+  }
+
+  .motion-dialog[data-closing] {
+    animation:
+      motion-fade-out var(--motion-quick) var(--ease-exit) forwards,
+      motion-sink-out var(--motion-quick) var(--ease-exit) forwards;
+  }
+
+  [popover] {
+    scale: 0.94;
+    transition:
+      opacity var(--motion-quick) var(--ease-standard),
+      scale var(--spring-gentle-duration) var(--spring-gentle),
+      overlay var(--motion-quick) allow-discrete,
+      display var(--motion-quick) allow-discrete;
+  }
+
+  [popover]:popover-open {
+    scale: 1;
+  }
+
+  @starting-style {
+    [popover]:popover-open {
+      scale: 0.94;
+    }
+  }
+
+  /* buttons squish while held and spring back on release. */
+  :is(.btn, .btn-primary, .btn-secondary, .btn-quiet, .btn-danger, .menu-item) {
+    transition:
+      color var(--motion-quick) var(--ease-standard),
+      background-color var(--motion-quick) var(--ease-standard),
+      border-color var(--motion-quick) var(--ease-standard),
+      box-shadow var(--motion-quick) var(--ease-standard),
+      opacity var(--motion-quick) var(--ease-standard),
+      translate var(--motion-quick) var(--ease-standard),
+      transform var(--motion-quick) var(--ease-standard),
+      scale var(--spring-bouncy-duration) var(--spring-bouncy);
+  }
+
+  :is(.btn, .btn-primary, .btn-secondary, .btn-quiet, .btn-danger):not(:disabled):active {
+    scale: 0.94;
+    transition-duration: var(--motion-instant);
+  }
+
+  .menu-item:not(:disabled):active {
+    scale: 0.98;
+    transition-duration: var(--motion-instant);
+  }
+}
+
 /* the account menu is anchored to its button where anchor positioning exists. */
 .account-trigger {
   anchor-name: --account;
@@ -63,7 +254,8 @@
   position: static;
 }
 
-.timeline-skeleton {
+.timeline-skeleton,
+.skeleton {
   background: linear-gradient(90deg, rgb(134 134 139 / 0.1), rgb(134 134 139 / 0.18), rgb(134 134 139 / 0.1));
   background-size: 200% 100%;
   animation: timeline-shimmer 1.6s ease-in-out infinite;
@@ -87,7 +279,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .timeline-skeleton {
+  .timeline-skeleton,
+  .skeleton {
     animation: none;
   }
 }
@@ -123,4 +316,70 @@
   to {
     width: 90%;
   }
+}
+
+/* the viewer opening out of a thumbnail starts see-through, zoom.ts brings the photo and the black in. */
+[data-viewer][data-zooming] {
+  background-color: transparent;
+}
+
+[data-viewer][data-zooming] [data-viewer-photo] {
+  visibility: hidden;
+}
+
+[data-viewer][data-zooming] .viewer-bar {
+  opacity: 0;
+}
+
+/* a hovered timeline photo lifts over its neighbours, it keeps a lower raise while it settles back so
+ * the next hovered one stays on top. */
+.timeline-tile {
+  z-index: 0;
+  transition:
+    scale 400ms var(--ease-settle),
+    box-shadow 400ms var(--ease-settle),
+    z-index 400ms linear(0, 0.5 2%, 0.5 98%, 1);
+}
+
+.timeline-tile:not([data-selected]):hover {
+  z-index: 2;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.14),
+    0 2px 5px rgb(0 0 0 / 0.22),
+    0 10px 22px -4px rgb(0 0 0 / 0.3),
+    0 26px 52px -10px rgb(0 0 0 / 0.42);
+  transition:
+    scale 600ms var(--ease-settle),
+    box-shadow var(--motion-base) var(--ease-settle),
+    z-index 0s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .timeline-tile:not([data-selected]):hover {
+    scale: 1.05;
+  }
+
+  .group:hover .memory-cake {
+    animation: memory-cake 700ms var(--spring-bouncy);
+  }
+}
+
+@keyframes memory-cake {
+  30% {
+    rotate: -12deg;
+    scale: 1.15;
+  }
+  60% {
+    rotate: 8deg;
+  }
+}
+
+/* the albums page: one menu for every card, placed by the page at the button or the pointer. */
+#album-card-menu {
+  inset: auto;
+  margin: 0;
+}
+
+.album-chunk {
+  content-visibility: auto;
 }

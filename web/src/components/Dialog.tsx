@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import IconX from "~icons/tabler/x";
 
 /** a modal on top of the page, built on the native `dialog` element. */
@@ -12,12 +12,29 @@ export default function Dialog(props: {
   wide?: boolean;
 }) {
   let dialog!: HTMLDialogElement;
+  // the content stays while the dialog plays its way out.
+  const [shown, setShown] = createSignal(false);
+  let leaving = false;
 
   createEffect(
     () => props.open,
     (open) => {
-      if (open && !dialog.open) dialog.showModal();
-      if (!open && dialog.open) dialog.close();
+      if (open) {
+        leaving = false;
+        dialog.removeAttribute("data-closing");
+        setShown(true);
+        if (!dialog.open) dialog.showModal();
+        return;
+      }
+      if (!dialog.open) return void setShown(false);
+      leaving = true;
+      dialog.setAttribute("data-closing", "");
+      void Promise.allSettled(dialog.getAnimations().map((animation) => animation.finished)).then(() => {
+        if (!leaving) return;
+        dialog.removeAttribute("data-closing");
+        dialog.close();
+        setShown(false);
+      });
     },
   );
 
@@ -25,13 +42,18 @@ export default function Dialog(props: {
     <dialog
       ref={dialog}
       class={[
-        "surface m-auto w-[calc(100%-2rem)] max-h-[85vh] overflow-hidden p-0 text-ink shadow-2xl shadow-black/20 backdrop:(bg-black/40 backdrop-blur-sm) dark:(text-snow shadow-black/60)",
+        "motion-dialog surface m-auto w-[calc(100%-2rem)] max-h-[85vh] overflow-hidden p-0 text-ink shadow-2xl shadow-black/20 backdrop:(bg-black/40 backdrop-blur-sm) dark:(text-snow shadow-black/60)",
         props.wide ? "max-w-3xl" : "max-w-md",
       ]}
       onClose={() => props.open && props.onClose()}
+      onCancel={(event) => {
+        // escape closes through `open`, so the dialog can play its way out.
+        event.preventDefault();
+        props.onClose();
+      }}
       onClick={(event) => event.target === dialog && props.onClose()}
     >
-      <Show when={props.open}>
+      <Show when={shown()}>
         <div class="flex max-h-[85vh] flex-col">
           <header class="flex items-center justify-between gap-4 px-6 pb-2 pt-5">
             <h2 class="display text-xl">{props.title}</h2>

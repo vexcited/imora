@@ -54,6 +54,7 @@ import PersonPicker from "../people/PersonPicker";
 import DetailPanel from "./DetailPanel";
 import { formatShortDay, formatTime, takenAt } from "./format";
 import PhotoView, { type DrawnBox } from "./PhotoView";
+import { flyingIn, zoomIn, zoomOut } from "./zoom";
 
 /** an asset next to the open one, with what its preview url needs. */
 export type Neighbor = { id: string; thumbhash: string | null };
@@ -239,7 +240,15 @@ export default function Viewer(props: ViewerProps) {
     if (target) props.onNavigate(target.id);
   };
 
-  const close = () => props.onClose(props.id);
+  let root!: HTMLDivElement;
+  const opened = untrack(() => props.id);
+  const flying = flyingIn(opened);
+  onSettled(() => void zoomIn(root, opened));
+
+  const close = () => {
+    zoomOut(root, props.id);
+    props.onClose(props.id);
+  };
 
   const loadFaces = async () => {
     const current = asset();
@@ -674,6 +683,9 @@ export default function Viewer(props: ViewerProps) {
   return (
     <Portal>
       <div
+        ref={root}
+        data-viewer
+        data-zooming={flying ? "" : void 0}
         class="fixed inset-0 z-40 flex bg-black text-white"
         role="dialog"
         aria-modal="true"

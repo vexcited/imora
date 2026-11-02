@@ -1,6 +1,7 @@
 import { Title } from "@solidjs/meta";
-import { useNavigate, useParams, useSearchParams } from "@solidjs/router";
+import { useBeforeLeave, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import IconCake from "~icons/tabler/cake";
 import IconCardsOff from "~icons/tabler/cards";
 import IconChevronDown from "~icons/tabler/chevron-down";
 import IconChevronLeft from "~icons/tabler/chevron-left";
@@ -24,8 +25,17 @@ import { albums, type Album } from "../albums/api";
 import SelectionBar from "../components/SelectionBar";
 import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
-import { hideAssets, loadMemory, type Memory, memories, memoryList, updateMemory } from "../memories/api";
-import { memoryTitle } from "../memories/format";
+import {
+  hideAssets,
+  loadMemory,
+  type Memory,
+  memories,
+  memoryList,
+  rememberListScroll,
+  updateMemory,
+} from "../memories/api";
+import { confetti } from "../memories/confetti";
+import { birthdayAge, isBirthday, memoryTitle } from "../memories/format";
 import { memoriesHref, memoryHref } from "../memories/MemoryCard";
 import { getMe, getPreferences } from "../queries";
 import { toTile } from "../search/api";
@@ -103,6 +113,11 @@ export default function MemoryPage() {
 
   const assetId = () => (typeof search.assetId === "string" ? search.assetId : undefined);
 
+  // the memories list only keeps its scroll for a way back to it.
+  useBeforeLeave((event) => {
+    if (typeof event.to === "string" && !event.to.startsWith("/memories")) rememberListScroll(void 0);
+  });
+
   createEffect(
     () => params.id,
     (id) =>
@@ -131,6 +146,24 @@ export default function MemoryPage() {
       if (state && state.assetIndex < 0 && state.memory.assets[0]) {
         untrack(() => navigate(memoryHref(state.memory), { replace: true }));
       }
+    },
+  );
+
+  // a birthday memory opens with confetti falling over the whole story.
+  let party: HTMLDivElement | undefined;
+  createEffect(
+    () => current()?.memory,
+    (memory, previous) => {
+      if (!memory || memory.id === previous?.id || !isBirthday(memory) || !party) return;
+      confetti(party, {
+        amount: 200,
+        x: [-5, 5],
+        y: [0, 0.1],
+        delay: [0, 1500],
+        duration: 4000,
+        size: 8,
+        fall: "100vh",
+      });
     },
   );
 
@@ -366,6 +399,9 @@ export default function MemoryPage() {
 
   const Story = (
     <section ref={story} class="flex h-[calc(100dvh-3.5rem)] flex-col bg-[#101014] text-white" aria-label="Memory">
+      <div class="pointer-events-none fixed inset-x-0 -top-12 z-10 h-screen overflow-hidden" aria-hidden="true">
+        <div ref={party} class="absolute left-1/2 top-0" />
+      </div>
       <Show
         when={current()?.asset && current()}
         fallback={
@@ -385,7 +421,12 @@ export default function MemoryPage() {
                 >
                   <IconX class="size-5" />
                 </a>
-                <h1 class="truncate text-lg font-medium">{memoryTitle(state().memory)}</h1>
+                <h1 class="flex min-w-0 items-center gap-2 text-lg font-medium">
+                  <Show when={isBirthday(state().memory)}>
+                    <IconCake class="size-5 shrink-0" />
+                  </Show>
+                  <span class="truncate">{memoryTitle(state().memory)}</span>
+                </h1>
               </div>
               <div class="flex min-w-0 items-center gap-2">
                 <button
@@ -501,6 +542,13 @@ export default function MemoryPage() {
                     <p class="truncate text-white/80">
                       {[info()?.exifInfo?.city, info()?.exifInfo?.country].filter(Boolean).join(", ")}
                     </p>
+                    <Show when={birthdayAge(state().memory, state().asset.localDateTime)}>
+                      {(age) => (
+                        <p class="mt-1.5">
+                          <span class="whitespace-nowrap rounded-md bg-lavender px-1.5 py-0.5 text-ink">{age()}</span>
+                        </p>
+                      )}
+                    </Show>
                   </div>
                   <div class="pointer-events-auto relative flex shrink-0 items-center">
                     <button
