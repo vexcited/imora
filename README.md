@@ -1,8 +1,9 @@
-# Imora
-
-High performance self-hosted photo and video management solution.
+> Hi! Imora is still in pre-release stage (0.x) so expect bugs, breaking changes or features rehaul.
 
 ## Features
+
+All the features listed below are supported right now by Imora.
+Yes it's huge and it'll be rewritten later to be less verbose but it might help you get a first eye on what's currently in there.
 
 ### Library
 
@@ -22,7 +23,6 @@ High performance self-hosted photo and video management solution.
 - Upload from the file picker, drag and drop or paste, with a progress panel.
 - Resumable chunked uploads, so large files survive a dropped connection.
 - Checksum deduplication, sidecar files and live photo pairing.
-- A native iOS app with background backup, a share extension and the full library.
 
 ### Viewer and editing
 
@@ -94,8 +94,7 @@ High performance self-hosted photo and video management solution.
 
 ## Install
 
-Imora is two programs: `imora`, the server with the web app built in,
-and `imora-ml`, the machine learning service.
+Imora is two programs: `imora`, the server with the web app built in and `imora-ml`, the machine learning service.
 
 Every release carries both binaries for `amd64` and `arm64`, as `imora-linux-<arch>` and `imora-ml-linux-<arch>`, each with its `.sha256`.
 
