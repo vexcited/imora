@@ -317,7 +317,8 @@ impl Jobs {
         &self.0.client
     }
 
-    async fn connection(&self) -> anyhow::Result<redis::aio::MultiplexedConnection> {
+    /// the shared redis connection, also used outside the queues.
+    pub async fn connection(&self) -> anyhow::Result<redis::aio::MultiplexedConnection> {
         let client = &self.0.client;
         let conn = self.0.conn.get_or_try_init(|| client.get_multiplexed_async_connection()).await?;
         Ok(conn.clone())

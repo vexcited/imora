@@ -57,6 +57,8 @@ pub(super) const FEATURES: &[&str] = &[
     "spatialScene",
     // imora's own: `POST /assets/uploads` then `PATCH /assets/uploads/{id}` per chunk.
     "chunkedUploads",
+    // imora's own: apps sign in through the web page `/auth/app`, then `POST /auth/app/token`.
+    "appLogin",
 ];
 
 async fn statistics(State(state): State<AppState>, _: Auth<perm::ServerStatistics>) -> ApiResult<Json<Value>> {

@@ -17,6 +17,7 @@ pub const MAINTENANCE_TOKEN: &str = "imora_maintenance_token";
 pub const AUTH_TYPE_PASSWORD: &str = "password";
 pub const AUTH_TYPE_OAUTH: &str = "oauth";
 pub const AUTH_TYPE_PASSKEY: &str = "passkey";
+pub const AUTH_TYPE_APP: &str = "app";
 
 const MAX_AGE: SignedDuration = SignedDuration::from_hours(400 * 24);
 const SHARED_LINK_MAX_AGE: SignedDuration = SignedDuration::from_hours(24);

@@ -5,6 +5,7 @@ mod activities;
 mod admin_users;
 mod albums;
 mod api_keys;
+mod app_auth;
 mod asset_files;
 pub(crate) mod assets;
 mod auth;
@@ -56,6 +57,7 @@ use imora_core::{error::RouteError, http::middleware, state::AppState};
 pub fn api() -> Router<AppState> {
     Router::new()
         .nest("/auth", auth::router())
+        .nest("/auth/app", app_auth::router())
         .nest("/oauth", oauth::router())
         .nest("/server", server::router())
         .nest("/users", users::router())
@@ -149,6 +151,8 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("DELETE", "/auth/pin-code") => "resetPinCode",
         ("POST", "/auth/session/unlock") => "unlockAuthSession",
         ("POST", "/auth/session/lock") => "lockAuthSession",
+        ("POST", "/auth/app/code") => "createAppLoginCode",
+        ("POST", "/auth/app/token") => "exchangeAppLoginCode",
         ("GET", "/oauth/mobile-redirect") => "redirectOAuthToMobile",
         ("POST", "/oauth/authorize") => "startOAuth",
         ("POST", "/oauth/callback") => "finishOAuth",
