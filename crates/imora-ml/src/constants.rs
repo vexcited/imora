@@ -74,6 +74,9 @@ const PADDLE: &[&str] = &[
     "LATIN__PP-OCRv5_mobile",
     "PP-OCRv5_mobile",
     "PP-OCRv5_server",
+    "PP-OCRv6_medium",
+    "PP-OCRv6_small",
+    "PP-OCRv6_tiny",
     "TH__PP-OCRv5_mobile",
 ];
 

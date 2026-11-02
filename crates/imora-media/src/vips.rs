@@ -77,6 +77,8 @@ struct Api {
     bandjoin_const1: unsafe extern "C" fn(*mut VImage, Out, c_double, ...) -> c_int,
     jpegsave: unsafe extern "C" fn(*mut VImage, *const c_char, ...) -> c_int,
     webpsave: unsafe extern "C" fn(*mut VImage, *const c_char, ...) -> c_int,
+    /// missing before libvips 8.11.
+    jxlsave: Option<unsafe extern "C" fn(*mut VImage, *const c_char, ...) -> c_int>,
     version: unsafe extern "C" fn(c_int) -> c_int,
 }
 
@@ -172,6 +174,7 @@ fn bind(lib: Library) -> Result<Api, libloading::Error> {
         bandjoin_const1: sym!("vips_bandjoin_const1"),
         jpegsave: sym!("vips_jpegsave"),
         webpsave: sym!("vips_webpsave"),
+        jxlsave: unsafe { lib.get(b"vips_jxlsave\0") }.ok().map(|symbol| *symbol),
         _lib: lib,
     })
 }
@@ -564,5 +567,37 @@ impl Image {
             )
         };
         if status != 0 { Err(error(api, "webpsave")) } else { Ok(()) }
+    }
+
+    /// sharp's jxl output defaults: lossy, effort 7, `quality` mapped to a distance like cjxl, only the
+    /// icc profile kept.
+    pub fn jxlsave(&self, path: &Path, quality: i32, decoding_tier: i32) -> anyhow::Result<()> {
+        let api = api()?;
+        let jxlsave = api.jxlsave.ok_or_else(|| anyhow::anyhow!("jxlsave: libvips has no JPEG XL support"))?;
+        let name = cstring(&path.to_string_lossy())?;
+        let quality = f64::from(quality);
+        let distance = if quality >= 30.0 {
+            0.1 + (100.0 - quality) * 0.09
+        } else {
+            53.0 / 3000.0 * quality * quality - 23.0 / 20.0 * quality + 25.0
+        };
+        let status = unsafe {
+            jxlsave(
+                self.ptr,
+                name.as_ptr(),
+                c"keep".as_ptr(),
+                KEEP_ICC,
+                c"distance".as_ptr(),
+                distance as c_double,
+                c"tier".as_ptr(),
+                decoding_tier as c_int,
+                c"effort".as_ptr(),
+                7 as c_int,
+                c"lossless".as_ptr(),
+                0 as c_int,
+                END,
+            )
+        };
+        if status != 0 { Err(error(api, "jxlsave")) } else { Ok(()) }
     }
 }

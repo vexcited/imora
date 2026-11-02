@@ -59,6 +59,11 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// whether `full` is strictly below `root`, by components like node's `path.relative`.
+fn inside(root: &Path, full: &Path) -> bool {
+    full.strip_prefix(normalize(root)).is_ok_and(|relative| relative.components().next().is_some())
+}
+
 /// node `path.extname` with gallery's dotfile case, `getFilenameExtension`.
 fn filename_extension(path: &str) -> String {
     imora_media::extension(path).to_string()
@@ -203,9 +208,9 @@ async fn template_path(
         ("assetId", id.to_string()),
         ("assetIdShort", id.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect()),
         ("album", album_name.clone().filter(|n| !n.is_empty()).unwrap_or_default()),
-        ("make", text("make")),
-        ("model", text("model")),
-        ("lensModel", text("lensModel")),
+        ("make", sanitize(&text("make"))),
+        ("model", sanitize(&text("model"))),
+        ("lensModel", sanitize(&text("lensModel"))),
     ] {
         substitutions.insert(key.into(), json!(value));
     }
@@ -226,9 +231,9 @@ async fn template_path(
         full_text.push('/');
     }
     let mut destination = format!("{full_text}.{extension}");
-    if !full_text.starts_with(&*root.to_string_lossy()) {
+    if !inside(&root, &full) {
         tracing::warn!(
-            "Skipped attempt to access an invalid path: {full_text}. Path should start with {}",
+            "Skipped attempt to access an invalid path: {full_text}. Path should be inside {}",
             root.display()
         );
         return Ok(source);
@@ -446,6 +451,24 @@ mod tests {
         assert_eq!(sanitize("CON.txt"), "");
         assert_eq!(sanitize("trailing. . "), "trailing");
         assert_eq!(sanitize(&"é".repeat(200)).len(), 254);
+    }
+
+    #[test]
+    fn sanitizes_exif_variables() {
+        assert_eq!(sanitize("../../sibling"), "....sibling");
+        assert_eq!(sanitize("a/b"), "ab");
+        assert_eq!(sanitize("XF27mm F2.8"), "XF27mm F2.8");
+    }
+
+    #[test]
+    fn keeps_paths_inside_the_library() {
+        let root = Path::new("/data/library/user");
+        let full = |template: &str| normalize(&root.join(template));
+        assert!(inside(root, &full("2024/a")));
+        assert!(!inside(root, &full("../a")));
+        assert!(!inside(root, &full("../user2/a")));
+        assert!(!inside(root, &full("")));
+        assert!(!inside(Path::new("/data/library/u"), Path::new("/data/library/user/a")));
     }
 
     #[test]

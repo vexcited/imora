@@ -1,5 +1,6 @@
 // `OrtSession`: onnx runtime loaded at run time, the execution providers in immich's order with its
-// options, and one graph per input shape the model feeds, each behind its own lock. the cpu takes
+// options, and one graph per input shape the model feeds, each behind its own lock, tensorrt rtx's
+// all behind one. the cpu takes
 // any shape in one graph, the other providers get a graph pinned to each shape.
 
 use std::{
@@ -37,6 +38,10 @@ pub fn init(settings: &Settings) -> anyhow::Result<()> {
 
 /// the tensorrt rtx plugin's provider name.
 const TENSORRT_RTX: &str = "nv_tensorrt_rtx";
+/// tensorrt rtx records cuda graphs in global capture mode, which fails any other thread's synchronizing
+/// call, and as its context memory can move between runs, any run may record: so its graphs build and
+/// run one at a time.
+static TENSORRT_RTX_LOCK: Mutex<()> = Mutex::new(());
 static TENSORRT_RTX_LIBRARY: OnceLock<Option<ort::ep::ExecutionProviderLibrary>> = OnceLock::new();
 
 /// `register_execution_provider_library` for the `onnxruntime-ep-nv-tensorrt-rtx` plugin, found at
@@ -101,7 +106,8 @@ pub fn providers(settings: &Settings) -> Vec<&'static str> {
     if !tensorrt_rtx_devices(settings.device_id.parse().unwrap_or(0)).is_empty() {
         found.push(TENSORRT_RTX);
     }
-    if ep::CUDA::default().is_available().unwrap_or(false) {
+    // cuda syncs the legacy stream on each run, which a tensorrt rtx recording fails.
+    if !found.contains(&TENSORRT_RTX) && ep::CUDA::default().is_available().unwrap_or(false) {
         found.push("CUDAExecutionProvider");
     }
     if ep::MIGraphX::default().is_available().unwrap_or(false) {
@@ -293,6 +299,8 @@ pub struct Graph {
     pub normalizes_input: bool,
     /// coreml's rewrite moves the layout change out of the graph, so the image is fed channels first.
     channels_first: bool,
+    /// whether it runs behind [`TENSORRT_RTX_LOCK`].
+    serialized: bool,
 }
 
 impl Graph {
@@ -382,7 +390,11 @@ impl Graph {
                 builder = builder.with_config_entry(key, value).map_err(|e| anyhow!("{e}"))?;
             }
         }
-        let inner = builder.commit_from_file(path).with_context(|| format!("loading {}", path.display()))?;
+        let serialized = first == TENSORRT_RTX;
+        let inner = {
+            let _global = serialized.then(|| TENSORRT_RTX_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+            builder.commit_from_file(path).with_context(|| format!("loading {}", path.display()))?
+        };
         let input_names = inner.inputs().iter().map(|i| i.name().to_string()).collect();
         let input_shapes: Vec<Vec<i64>> = inner
             .inputs()
@@ -408,6 +420,7 @@ impl Graph {
             input_types,
             normalizes_input,
             channels_first,
+            serialized,
         })
     }
 
@@ -440,6 +453,7 @@ impl Graph {
             };
             values.push((name, value));
         }
+        let _global = self.serialized.then(|| TENSORRT_RTX_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
         let mut inner = self.inner.lock().map_err(|_| anyhow!("session lock poisoned"))?;
         let outputs = inner.run(values)?;
         let mut out = Vec::with_capacity(outputs.len());

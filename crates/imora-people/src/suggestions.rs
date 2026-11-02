@@ -69,7 +69,7 @@ pub async fn list(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, dto
     let group = sql.param(id);
     sql.push(&format!(
         r#"select json_build_object('identityId', "person"."identityId")::text from "person"
-        where "person"."personGroupId" = {group}::uuid and "person"."name" != '' and "person"."isHidden" = false and "person"."type" = 'person'"#
+        where "person"."personGroupId" = {group}::uuid and BTRIM("person"."name") <> '' and "person"."isHidden" = false and "person"."type" = 'person'"#
     ));
     let Some(scannable) = sql.json_row(db).await? else {
         return Ok(empty);
@@ -164,27 +164,7 @@ pub async fn confirm(
         return Ok(json!({ "acted": false }));
     }
 
-    let mut sql = Sql::default();
-    let (group, face_param) = (sql.param(id), sql.param(face));
-    sql.push(&format!(
-        r#"update "asset_face" set "personGroupId" = {group}::uuid where "asset_face"."id" = {face_param}::uuid"#
-    ));
-    sql.try_execute(&mut tx).await.map_err(ApiError::internal)?;
-    let mut sql = Sql::default();
-    let face_param = sql.param(face);
-    sql.push(&format!(
-        r#"delete from "face_person_verdict" where "assetFaceId" = {face_param}::uuid and "status" = 'pending'"#
-    ));
-    sql.try_execute(&mut tx).await.map_err(ApiError::internal)?;
-    let identity = edit::ensure_identity(&mut tx, id).await?;
-    edit::replace_face_identity(&mut tx, face, identity, "manual").await?;
-    let mut sql = Sql::default();
-    let (face_param, group, identity_param) = (sql.param(face), sql.param(id), sql.param(identity));
-    sql.push(&format!(
-        r#"delete from "face_person_verdict" where "assetFaceId" = any(array[{face_param}::uuid]) and "status" in ('rejected', 'ignored')
-          and ("face_person_verdict"."personGroupId" = {group}::uuid or "face_person_verdict"."identityId" = {identity_param}::uuid)"#
-    ));
-    sql.try_execute(&mut tx).await.map_err(ApiError::internal)?;
+    edit::assign_faces(&mut tx, id, &[face], false).await?;
     tx.commit().await?;
 
     if person["faceAssetId"].is_null() {

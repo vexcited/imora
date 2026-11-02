@@ -155,6 +155,9 @@ fn database_url() -> anyhow::Result<String> {
     Ok(url.into())
 }
 
+/// Immich's `ServerFeatureLevel`: 1 is the level itself, 2 adds passkeys, which imora lacks.
+pub const FEATURE_LEVEL: u32 = 1;
+
 /// imora's own version, from its manifest, reported to clients as `major.minor.patch`.
 pub const VERSION: (u32, u32, u32) = (
     parse_u32(env!("CARGO_PKG_VERSION_MAJOR")),

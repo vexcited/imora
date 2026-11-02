@@ -41,6 +41,12 @@ fn canvases(size: usize) -> Vec<Shape> {
     found
 }
 
+/// `_canvas_size`: the graph only takes sides divisible by 32, so up, where the short side the transform
+/// rounds to always fits.
+pub fn canvas_size(max_resolution: u32) -> u32 {
+    max_resolution.div_ceil(32) * 32
+}
+
 /// `_round32`: python's `round`, to the nearest even on ties.
 fn round32(value: f64) -> usize {
     (((value / 32.0).round_ties_even() * 32.0) as i64).max(0) as usize
@@ -70,8 +76,9 @@ pub struct Detector {
 
 impl Detector {
     /// one detector per resolution, every canvas it may be handed pinned on the providers that pin.
-    pub fn load(path: &std::path::Path, max_resolution: usize, settings: &Settings) -> anyhow::Result<Self> {
-        Ok(Self { session: Session::open(path, Policy { dims: canvases(max_resolution) }, 2, settings)? })
+    pub fn load(path: &std::path::Path, max_resolution: u32, settings: &Settings) -> anyhow::Result<Self> {
+        let dims = canvases(canvas_size(max_resolution) as usize);
+        Ok(Self { session: Session::open(path, Policy { dims }, 2, settings)? })
     }
 
     pub fn warm(&self) -> anyhow::Result<()> {
@@ -544,6 +551,25 @@ fn perspective_system(points: &[[f32; 2]; 4]) -> ([[f32; 8]; 8], [f32; 8]) {
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
+
+    #[test]
+    fn det_rounds_its_canvases_up_to_a_multiple_of_32() {
+        for (max_resolution, size) in [(736, 736), (1000, 1024), (1080, 1088)] {
+            assert_eq!(super::canvas_size(max_resolution), size);
+            let canvases = super::canvases(super::canvas_size(max_resolution) as usize);
+            assert!(!canvases.is_empty());
+            for shape in canvases {
+                assert!(shape.height.unwrap() % 32 == 0 && shape.width.unwrap() % 32 == 0);
+            }
+        }
+    }
+
+    #[test]
+    fn det_resolutions_in_one_32_band_share_a_graph() {
+        let graph: Vec<u32> = [1080, 1088, 1089].into_iter().map(super::canvas_size).collect();
+        assert_eq!(graph[0], graph[1]);
+        assert_ne!(graph[1], graph[2]);
+    }
 
     #[test]
     fn crop_geometry_matches_numpy() {

@@ -55,7 +55,7 @@ pub async fn generate(state: &AppState, user: Uuid, source: Source) -> anyhow::R
             Source::Buffer(bytes) => Input::Buffer(bytes),
         };
         let decoded = sharp::decode(input, &decode)?;
-        sharp::thumbnail(&decoded, &options, format, quality, progressive, &path)
+        sharp::thumbnail(&decoded, &options, format, quality, progressive, sharp::THUMBNAIL_DECODING_TIER, &path)
     })
     .await??;
     Ok(output)

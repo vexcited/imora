@@ -25,7 +25,7 @@ use imora_core::{
     error::{ApiError, ApiResult},
     http::{
         Body, Dto, Id, Params, Query, Validator,
-        files::{PRIVATE_WITH_CACHE, SendFile, send_file},
+        files::{PRIVATE_WITH_CACHE, PRIVATE_WITHOUT_CACHE, SendFile, send_file},
     },
     state::AppState,
 };
@@ -123,13 +123,12 @@ async fn playback(
     };
     let mut columns = row.into_iter();
     let original = columns.next().flatten().unwrap_or_default();
-    let path = columns.next().flatten().filter(|p| !p.is_empty()).unwrap_or(original);
-    let options = SendFile {
-        content_type: Some(media::lookup(&path)),
-        cache_control: PRIVATE_WITH_CACHE,
-        file_name: None,
-        disposition: "inline",
-    };
+    let encoded = columns.next().flatten().filter(|p| !p.is_empty());
+    // the original answers under the encode's url until the encode lands, so it is revalidated.
+    let cache_control = if encoded.is_some() { PRIVATE_WITH_CACHE } else { PRIVATE_WITHOUT_CACHE };
+    let path = encoded.unwrap_or(original);
+    let options =
+        SendFile { content_type: Some(media::lookup(&path)), cache_control, file_name: None, disposition: "inline" };
     send_file(std::path::Path::new(&path), request, options).await
 }
 

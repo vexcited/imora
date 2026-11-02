@@ -574,7 +574,7 @@ async fn run(
 }
 
 /// `replaceFaceIdentities`, only faces still on `require` when set.
-async fn replace_identities(
+pub(crate) async fn replace_identities(
     tx: &mut dyn imora_core::db::Executor,
     faces: &[String],
     identity: &str,
@@ -609,7 +609,7 @@ async fn replace_identities(
 }
 
 /// `drainPendingForFaces`.
-async fn drain_pending(tx: &mut dyn imora_core::db::Executor, faces: &[String]) -> anyhow::Result<()> {
+pub(crate) async fn drain_pending(tx: &mut dyn imora_core::db::Executor, faces: &[String]) -> anyhow::Result<()> {
     run(
         tx,
         r#"delete from "face_person_verdict" where "assetFaceId" = any($1::uuid[]) and "status" = 'pending'"#,
@@ -620,7 +620,7 @@ async fn drain_pending(tx: &mut dyn imora_core::db::Executor, faces: &[String]) 
 }
 
 /// `clearNegativeForTarget`.
-async fn clear_negative(
+pub(crate) async fn clear_negative(
     tx: &mut dyn imora_core::db::Executor,
     person: &str,
     identity: &str,
@@ -930,6 +930,7 @@ async fn enrich(
 
 /// `GET /admin/face-repair/scan/latest`, with current names and the faces still flagged.
 pub async fn latest(state: &AppState) -> ApiResult<Option<Value>> {
+    fail_stale(state).await.map_err(internal)?;
     let Some(mut scan) = latest_scan(state).await.map_err(internal)? else {
         return Ok(None);
     };

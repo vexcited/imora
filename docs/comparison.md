@@ -106,7 +106,8 @@ twice in Gallery's image.
 - [~] `/server/version` adds `product: "imora"` and `features`, the optional api areas Imora serves, after Gallery's
   fields. Clients such as Imora for iOS already read this public route, so they tell Imora apart from Gallery and
   Immich, whose answer stops at `prerelease`, without a second request, and gate on `features` for what Imora leaves
-  out. The socket's `on_server_version` keeps Gallery's shape.
+  out. It also carries Immich 3.4's `featureLevel` after `prerelease`, at 1 since Imora has no passkeys, and so do the
+  socket's `on_server_version` and the versions of `on_new_release`.
 - [~] Imora reports its own version, 0.0.0, where Gallery reports its release: `/server/version`, `/server/about`,
   the socket's `on_server_version` and the version history it records at startup. The release check and the
   release links read Imora's repository on code.vexcited.com, where no release is published yet. Clients that
@@ -147,6 +148,64 @@ them it answers like Immich 3.3 rather than like Gallery:
   embeddings runs Smart Search again on all assets, as v2's clip embeddings differ slightly. See `docs/benchmarks.md` for the timings.
 - [x] Clip models whose preprocessing config says `resize_mode: squash`, the SigLIP ones, are squashed onto their
   square instead of cropped, on both revisions, like Immich 3.3 and open_clip.
+
+### Changes taken from Immich 3.3 and 3.4
+
+Taken from Immich up to v3.4.0-rc.1, where it answers like Immich rather than like Gallery 5.7.0:
+
+- [x] A database newer than Gallery 5.7.0 is refused at startup: a `gallery_migrations` table, which Gallery 5.9 adds,
+  or a `kysely_migrations` row the bootstrap dumps do not hold. A null `user.oauthId`, which Immich 3.3 writes, reads
+  as `""`.
+- [x] `PUT /users/me` ignores `password`. The forced password change asks for the current one and goes through
+  `POST /auth/change-password`.
+- [x] Shared links: `GET /albums/:id` answers `albumUsers: []` without `contributorCounts`, every asset mapping leaves
+  out `owner` and `people` and strips metadata when the link hides it, `/search/metadata` included, and archive
+  downloads always zip the edited files.
+- [x] `GET /shared-links` and `GET /shared-links/:id` show the album owner in `album.albumUsers`, visitors still get `[]`.
+- [x] Custom email templates escape the values they insert, lodash style, and the preview text has its tags stripped.
+  The default templates are unchanged.
+- [x] Resolving a duplicate group only touches the caller's own assets.
+- [x] `POST /oauth/authorize` only sets the state cookie when the server made the state, and the verifier cookie only
+  when there is a verifier.
+- [x] `POST /assets` from a link without upload rights answers 400 before the checksum lookup, and linking a motion
+  video needs update access on it.
+- [x] The admin notification routes need `notification.create`.
+- [x] The integrity walk does not follow symbolic links.
+- [x] Storage labels keep their dots, sanitized like the `sanitize-filename` package.
+- [x] Assets seen through a shared album can be shared, into one's own albums for example.
+- [x] The storage template sanitizes make, model and lens model, and checks the destination by path components.
+- [x] Re-extracting a motion photo only deletes the old motion video from disk when Imora extracted it.
+- [x] OCR search text survives edits and thumbnail regeneration, tokenized so CJK text becomes overlapping pairs.
+- [x] Smart Search encodes edited assets from their edited preview.
+- [x] With software decoding, VAAPI and QSV convert to nv12 before `hwupload`.
+- [x] TensorRT-RTX runs one session at a time and CUDA is not used next to it. OCR max resolutions are rounded up to a
+  multiple of 32. Model names that differ only by an `immich-app/` prefix share one cached model.
+- [x] PP-OCRv6 tiny, small and medium models.
+- [x] Thumbnails and previews can be JPEG XL, served as `image/jxl`, when libvips has `jxlsave`.
+- [x] `isUpcoming` memories compare against the server's wall clock read as UTC.
+- [x] ISO values above 65535 are read, from `RecommendedExposureIndex` then `StandardOutputSensitivity`.
+- [x] Storage usage counts `f_frsize` blocks, right on virtiofs.
+- [x] Metadata faces win over machine learning duplicates when matching faces.
+- [x] Facial recognition and duplicate detection take Immich's advisory locks 900 and 1000.
+- [x] `/sync/stream` accepts `AssetFacesV3` and sends `AssetFaceV3`.
+- [x] `GET /people` takes a `name` filter.
+- [x] The user config shows `oauth.accountManagementUrl` and `notifications.smtp.enabled`. The public config shows
+  `ffmpeg.realtime.enabled` and `map`, and neither holds `theme` anymore. `/custom.css` still serves it.
+
+### Changes taken from Gallery 5.8 to 5.10
+
+Fixes from Gallery up to v5.10.0-rc.1 that need no schema change:
+
+- [x] Trashing a stack's cover makes the oldest member still outside the trash the cover, and a stack only shows as
+  one while two or more members are outside the trash.
+- [x] Files with no zone use the server's TZ: videos where exiftool only assumed UTC, and dateless files falling back
+  to file times.
+- [x] Timeline, facets, suggestions, the filtered map and search share one taken range on `localDateTime`, its end
+  exclusive. `/server/features` has `localTakenRange: true`. Gallery's index for it is a migration Imora leaves out.
+- [x] Video playback serves the original with `no-cache` until the encoded video exists.
+- [x] A face cleanup scan whose worker vanished reads as failed and can be run again.
+- [x] Face reassignment is one transaction. Drawing a face by hand drains pending suggestions and clears negative
+  verdicts, and a name made of spaces is not scanned for suggestions.
 
 ### Outside the OpenAPI spec
 
@@ -654,10 +713,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] General: `/` opens global search [fork]. Imora: works, hinted on the search button
 - [ ] General: Ctrl+/ cycles the search mode [fork]. Imora: Tab does this inside the palette
 - [ ] General: Ctrl+Shift+k is listed as "Open the search filters", but no handler for it exists in the source
-- [~] Actions: f favorites or unfavorites a photo. Imora: works in the viewer, not documented
+- [~] Actions: f favorites or unfavorites a photo or the timeline selection. Imora: works in the viewer and on the library timelines, not documented
 - [~] Actions: i shows or hides info. Imora: works in the viewer, not documented
 - [~] Actions: s stacks the selected photos. Imora: works on Photos and Recently added, not documented
 - [ ] Actions: l adds to album
+- [~] Actions: Shift+l removes the selection from the album. Imora: works on the album page, not documented
 - [ ] Actions: p tags people
 - [ ] Actions: Shift+a archives or unarchives a photo
 - [ ] Actions: Shift+d downloads
@@ -1556,10 +1616,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [ ] In the List view, groups can also be collapsed or expanded.
 
 ### Album context menu (right click, or the "Show album options" button on hover)
-- [ ] "Edit album" appears for the owner and for editors. Imora: album cards have no menu.
-- [ ] "Share" opens the album options modal and appears for the owner only.
-- [ ] "Download" downloads the album as an archive and is always shown. Imora: only from the album page.
-- [ ] "Delete" asks for confirmation first and appears for the owner only. Imora: only from the album page.
+- [ ] "Edit album" appears for the owner and for editors. Imora: the menu has no edit, names and descriptions are edited on the album page.
+- [~] "Share" opens the album options modal and appears for the owner only. Imora: opens the share dialog, for every member.
+- [~] "Download" downloads the album as an archive and is always shown. Imora: shown when the album has photos.
+- [x] "Delete" asks for confirmation first and appears for the owner only.
+- [x] "Leave" asks for confirmation first and appears for albums shared with you.
 
 ### Edit album modal
 - [~] Edit the album name and description, with the cover shown as a preview. Imora: name and description are edited in place on the album page, no modal.

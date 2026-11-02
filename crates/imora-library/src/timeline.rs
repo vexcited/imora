@@ -16,6 +16,8 @@ use imora_core::{
 };
 use imora_js as js;
 
+use crate::search::asset_filter::AssetFilter;
+
 const BUCKET_SIZES: [&str; 3] = ["year", "month", "day"];
 const ASSET_TYPES: [&str; 4] = ["IMAGE", "VIDEO", "AUDIO", "OTHER"];
 const ORDERS: [&str; 2] = ["asc", "desc"];
@@ -377,7 +379,7 @@ fn add_bucket_interval(start: &str, bucket_size: &str) -> Option<String> {
 }
 
 /// `withTimeBucketAssetFilters`: the joins and conditions selecting timeline assets.
-fn filters(sql: &mut Sql, options: &Options, viewer: Option<Uuid>) -> ApiResult<(String, Vec<String>)> {
+fn filters<'a>(sql: &mut Sql, options: &'a Options, viewer: Option<Uuid>) -> ApiResult<(String, Vec<String>)> {
     let q = &options.query;
     let mut joins = String::new();
     let mut conditions = Vec::new();
@@ -392,27 +394,11 @@ fn filters(sql: &mut Sql, options: &Options, viewer: Option<Uuid>) -> ApiResult<
         .push(format!(r#""asset"."deletedAt" {} null"#, if q.is_trashed == Some(true) { "is not" } else { "is" }));
 
     let non_empty = |value: &Option<String>| value.as_deref().filter(|v| !v.is_empty()).map(str::to_string);
-    let exif = [
-        ("city", non_empty(&q.city)),
-        ("country", non_empty(&q.country)),
-        ("make", non_empty(&q.make)),
-        ("model", non_empty(&q.model)),
-        ("lensModel", non_empty(&q.lens_model)),
-        ("state", non_empty(&q.state)),
-    ];
     let description = non_empty(&q.description);
-    if q.bbox.is_some() || exif.iter().any(|(_, v)| v.is_some()) || description.is_some() || q.rating.is_some() {
+    if q.bbox.is_some() || description.is_some() {
         joins.push_str(r#" inner join "asset_exif" on "asset"."id" = "asset_exif"."assetId""#);
         if let Some(bbox) = q.bbox {
             conditions.extend(bounding_box(sql, bbox));
-        }
-        for (column, value) in exif {
-            if let Some(value) = value {
-                conditions.push(format!(r#""asset_exif"."{column}" = {}"#, sql.param(value)));
-            }
-        }
-        if let Some(rating) = q.rating {
-            conditions.push(format!(r#""asset_exif"."rating" >= {}::integer"#, sql.param(rating)));
         }
         if let Some(description) = description {
             let value = sql.param(escape_like(&description));
@@ -504,14 +490,27 @@ fn filters(sql: &mut Sql, options: &Options, viewer: Option<Uuid>) -> ApiResult<
             r#"f_unaccent(asset."originalFileName") ilike '%' || f_unaccent({value}) || '%' escape '\'"#
         ));
     }
-    for (bound, operator) in [(&q.taken_after, ">="), (&q.taken_before, "<=")] {
+    let mut taken = [None, None];
+    for (slot, bound) in taken.iter_mut().zip([&q.taken_after, &q.taken_before]) {
         if let Some(input) = non_empty(bound) {
             // an invalid `Date` fails when gallery serializes it.
-            let date =
-                js::parse_date(&input).ok_or_else(|| ApiError::internal(format_args!("invalid date {input}")))?;
-            conditions.push(format!(r#""asset"."localDateTime" {operator} {}::timestamptz"#, sql.param(date)));
+            *slot =
+                Some(js::parse_date(&input).ok_or_else(|| ApiError::internal(format_args!("invalid date {input}")))?);
         }
     }
+    let text = |value: &'a Option<String>| value.as_deref().map(Some);
+    let filter = AssetFilter {
+        taken_after: taken[0].as_deref(),
+        taken_before: taken[1].as_deref(),
+        country: text(&q.country),
+        state: text(&q.state),
+        city: text(&q.city),
+        make: text(&q.make),
+        model: text(&q.model),
+        lens_model: text(&q.lens_model),
+        rating: q.rating.map(Some),
+    };
+    conditions.extend(filter.conditions(sql));
 
     Ok((joins, conditions))
 }
@@ -639,7 +638,7 @@ pub async fn bucket(db: &mut imora_core::db::Db, auth: &AuthContext, query: Time
         coordinate_columns = if coordinates { r#", "asset_exif"."latitude", "asset_exif"."longitude""# } else { "" },
         stack_column = if stacked { r#", "stack""# } else { "" },
         stack_join = if stacked {
-            r#" left join lateral (select array[stacked."stackId"::text, count('stacked')::text] as "stack" from "asset" as "stacked" where "stacked"."stackId" = "asset"."stackId" and "stacked"."deletedAt" is null and "stacked"."visibility" = 'timeline' group by "stacked"."stackId") as "stacked_assets" on true"#
+            r#" left join lateral (select array[stacked."stackId"::text, count('stacked')::text] as "stack" from "asset" as "stacked" where "stacked"."stackId" = "asset"."stackId" and "stacked"."deletedAt" is null and "stacked"."visibility" = 'timeline' group by "stacked"."stackId" having count(*) >= 2) as "stacked_assets" on true"#
         } else {
             ""
         },

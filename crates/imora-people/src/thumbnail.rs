@@ -94,8 +94,9 @@ pub fn render(
     };
     let dir = tempfile_dir()?;
     let output = dir.join("thumbnail.jpeg");
-    let result = sharp::thumbnail(&raw, &options, Format::Jpeg, quality, false, &output)
-        .and_then(|()| Ok(std::fs::read(&output)?));
+    let result =
+        sharp::thumbnail(&raw, &options, Format::Jpeg, quality, false, sharp::THUMBNAIL_DECODING_TIER, &output)
+            .and_then(|()| Ok(std::fs::read(&output)?));
     let _ = std::fs::remove_dir_all(&dir);
     result
 }

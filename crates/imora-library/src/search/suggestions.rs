@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
+    asset_filter::AssetFilter,
     builder::{self, SPACE_VISIBILITY_GATE, Visibility},
     date, elevated, resolve_people, space_scope, timeline_spaces, user_ids,
 };
@@ -68,7 +69,7 @@ fn visibility_condition(sql: &mut Sql, visibility: &Option<Visibility>) -> Optio
 }
 
 /// `buildFilteredAssetIds`, the ids of the assets every list draws from.
-fn filtered_ids(sql: &mut Sql, users: &[Uuid], f: &Filters) -> String {
+fn filtered_ids<'a>(sql: &mut Sql, users: &[Uuid], f: &'a Filters) -> String {
     let mut joins = Vec::new();
     let mut conditions: Vec<String> = Vec::new();
     conditions.extend(visibility_condition(sql, &f.visibility));
@@ -84,32 +85,20 @@ fn filtered_ids(sql: &mut Sql, users: &[Uuid], f: &Filters) -> String {
     if f.is_in_album && f.album_id.is_none() {
         conditions.push(r#"exists (select from "album_asset" where "album_asset"."assetId" = "asset"."id")"#.into());
     }
-    if let Some(after) = date(&f.taken_after) {
-        conditions.push(format!(r#""asset"."fileCreatedAt" >= {}::timestamptz"#, sql.param(after)));
-    }
-    if let Some(before) = date(&f.taken_before) {
-        conditions.push(format!(r#""asset"."fileCreatedAt" < {}::timestamptz"#, sql.param(before)));
-    }
-    let exif = [
-        ("country", non_empty(&f.country)),
-        ("state", non_empty(&f.state)),
-        ("city", non_empty(&f.city)),
-        ("make", non_empty(&f.make)),
-        ("model", non_empty(&f.model)),
-        ("lensModel", non_empty(&f.lens_model)),
-    ];
-    let rating = f.rating.filter(|r| *r != 0);
-    if exif.iter().any(|(_, v)| v.is_some()) || rating.is_some() {
-        joins.push(r#"inner join "asset_exif" on "asset_exif"."assetId" = "asset"."id""#.to_string());
-        for (column, value) in exif {
-            if let Some(value) = value {
-                conditions.push(format!(r#""asset_exif"."{column}" = {}"#, sql.param(value)));
-            }
-        }
-        if let Some(rating) = rating {
-            conditions.push(format!(r#""asset_exif"."rating" >= {}::integer"#, sql.param(rating)));
-        }
-    }
+    let (taken_after, taken_before) = (date(&f.taken_after), date(&f.taken_before));
+    let text = |value: &'a Option<String>| value.as_deref().map(Some);
+    let filter = AssetFilter {
+        taken_after: taken_after.as_deref(),
+        taken_before: taken_before.as_deref(),
+        country: text(&f.country),
+        state: text(&f.state),
+        city: text(&f.city),
+        make: text(&f.make),
+        model: text(&f.model),
+        lens_model: text(&f.lens_model),
+        rating: f.rating.map(Some),
+    };
+    conditions.extend(filter.conditions(sql));
     if let Some(owner) = f.owner_id {
         conditions.push(format!(r#""asset"."ownerId" = {}::uuid"#, sql.param(owner)));
     }
@@ -250,12 +239,8 @@ pub async fn tag_suggestions(db: &mut imora_core::db::Db, auth: &AuthContext, s:
     }
     conditions.push(r#""asset"."deletedAt" is null"#.into());
     conditions.push(format!(r#""asset"."ownerId" = any({})"#, sql.uuids(&users)));
-    if let Some(after) = date(&s.taken_after) {
-        conditions.push(format!(r#""asset"."fileCreatedAt" >= {}::timestamptz"#, sql.param(after)));
-    }
-    if let Some(before) = date(&s.taken_before) {
-        conditions.push(format!(r#""asset"."fileCreatedAt" < {}::timestamptz"#, sql.param(before)));
-    }
+    let (taken_after, taken_before) = (date(&s.taken_after), date(&s.taken_before));
+    conditions.extend(AssetFilter::taken(taken_after.as_deref(), taken_before.as_deref()).conditions(&mut sql));
     sql.push(&format!(
         r#"select json_build_object('id', t."id", 'value', t."value")::text from (select distinct "tag"."id", "tag"."value" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" inner join "asset" on "tag_asset"."assetId" = "asset"."id" where {} order by "tag"."value") as t"#,
         conditions.join(" and ")

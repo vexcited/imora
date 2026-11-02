@@ -567,6 +567,9 @@ pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid) -> A
             .collect();
         set(&mut fields, "albumUsers", Some(users.into()));
     }
+    if auth.shared_link.is_some() {
+        set(&mut fields, "albumUsers", Some(json!([])));
+    }
 
     let mut space_links = None;
     if auth.shared_link.is_none() && is_owner(db, user, id).await? {
@@ -587,7 +590,8 @@ pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid) -> A
     }
 
     with_metadata(&mut fields, metadata.get(&id));
-    let contributors = if is_shared && direct { Some(contributor_counts(db, id).await?) } else { None };
+    let contributors =
+        if is_shared && direct && auth.shared_link.is_none() { Some(contributor_counts(db, id).await?) } else { None };
     set(&mut fields, "contributorCounts", contributors);
     set(&mut fields, "sharedSpaceLinks", space_links);
     Ok(to_json(fields))

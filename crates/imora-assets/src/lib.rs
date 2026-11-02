@@ -258,16 +258,10 @@ pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, spac
     access::require(db, auth, Permission::AssetRead, &[id]).await?;
     let asset = find_full(db, id, auth.user.id).await?.ok_or_else(|| ApiError::bad_request("Asset not found"))?;
 
-    if !auth.shows_metadata() {
-        return Ok(map_asset(&asset, &MapOptions { strip_metadata: true, with_stack: true, ..Default::default() }));
-    }
-
-    let mut data =
-        map_asset(&asset, &MapOptions { viewer: Some(auth.user.id), with_stack: true, ..Default::default() });
+    let mut data = map_asset(&asset, &MapOptions { with_stack: true, ..MapOptions::for_auth(auth) });
 
     if auth.shared_link.is_some() {
-        data.as_object_mut().map(|d| d.shift_remove("owner"));
-        data["people"] = json!([]);
+        return Ok(data);
     } else if let Some(space) = space.filter(|s| !s.is_empty()) {
         let space: Uuid = space
             .parse()
@@ -840,7 +834,7 @@ pub async fn delete_all(state: &AppState, auth: &AuthContext, dto: BulkDelete) -
         queue(state, vec![JobItem::new("AssetEmptyTrash", json!({}))]).await
     } else {
         imora_core::socket::events::assets_trashed(state, auth.user.id, &dto.ids);
-        Ok(())
+        imora_core::stacks::promote_trashed_covers(db, &dto.ids).await
     }
 }
 

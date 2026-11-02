@@ -7,6 +7,9 @@ use super::{JobItem, db, smart_search, worker::JobStatus};
 use imora_core::{db::raw::Sql, state::AppState};
 use imora_js as js;
 
+/// `DatabaseLock.DuplicateDetection`, held by Immich 3.3 so several workers never group at once.
+const LOCK: i64 = 1000;
+
 /// `isDuplicateDetectionEnabled`.
 fn enabled(config: &Value) -> bool {
     smart_search::enabled(config)
@@ -60,6 +63,10 @@ async fn search(state: &AppState, asset: &Value, embedding: &str, max_distance: 
 
 /// `AssetDetectDuplicates`.
 pub async fn detect(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
+    db::with_lock(&state, LOCK, detect_locked(state.clone(), data)).await
+}
+
+async fn detect_locked(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     let config = db::config(&state).await?;
     if !enabled(&config) {
         return Ok(JobStatus::Skipped);

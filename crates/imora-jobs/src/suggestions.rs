@@ -28,7 +28,7 @@ pub async fn queue_all(state: AppState, _data: Value) -> anyhow::Result<JobStatu
     }
     let people = db::rows(
         &state,
-        r#"select "person"."personGroupId", "person"."ownerId" from "person" where "person"."name" != '' and "person"."isHidden" = false and "person"."type" = 'person' and exists (select "asset_face"."id" from "asset_face" inner join "face_search" on "face_search"."faceId" = "asset_face"."id" where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true) and exists (select "asset_face"."id" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" where "asset"."ownerId" = "person"."ownerId" and "asset"."deletedAt" is null and "asset_face"."personGroupId" is null and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."sourceType" = 'machine-learning' and "asset"."visibility" in ('archive', 'timeline'))"#,
+        r#"select "person"."personGroupId", "person"."ownerId" from "person" where BTRIM("person"."name") <> '' and "person"."isHidden" = false and "person"."type" = 'person' and exists (select "asset_face"."id" from "asset_face" inner join "face_search" on "face_search"."faceId" = "asset_face"."id" where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true) and exists (select "asset_face"."id" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" where "asset"."ownerId" = "person"."ownerId" and "asset"."deletedAt" is null and "asset_face"."personGroupId" is null and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."sourceType" = 'machine-learning' and "asset"."visibility" in ('archive', 'timeline'))"#,
         vec![],
     )
     .await?;
@@ -92,7 +92,10 @@ pub async fn scan(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     )
     .await?;
     let Some(person) = people.into_iter().next() else { return Ok(JobStatus::Skipped) };
-    if person["name"] == "" || person["isHidden"] == true || person["type"] != "person" {
+    if person["name"].as_str().unwrap_or_default().trim().is_empty()
+        || person["isHidden"] == true
+        || person["type"] != "person"
+    {
         return Ok(JobStatus::Skipped);
     }
     let embeddings = db::rows(

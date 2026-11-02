@@ -26,7 +26,8 @@ use super::{
     session,
 };
 
-/// a model, and what of its options its graphs are built for: the text detector's resolution.
+/// a model by its clean name, so an `immich-app/` prefix is the same model, and what of its options its
+/// graphs are built for: the text detector's canvas size.
 type Key = (String, Kind, Task, Option<u32>);
 
 struct Cached {
@@ -65,7 +66,8 @@ fn release() {
 }
 
 impl Ml {
-    async fn model(&self, key: &Key) -> anyhow::Result<Arc<Model>> {
+    /// the model loads under the name the first request for it gave.
+    async fn model(&self, key: &Key, name: &str) -> anyhow::Result<Arc<Model>> {
         if let Some(found) = self.lookup(key) {
             return Ok(found);
         }
@@ -75,7 +77,7 @@ impl Ml {
         if let Some(found) = self.lookup(key) {
             return Ok(found);
         }
-        let (name, kind, task, graph) = key;
+        let (_, kind, task, graph) = key;
         let model = Arc::new(models::load(name, *kind, *task, *graph, &self.settings).await?);
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(key.clone(), Cached { model: model.clone(), last_used: Instant::now() });
@@ -175,10 +177,11 @@ struct Entry {
 
 impl Entry {
     fn key(&self) -> Key {
-        // `TextDetector.graph`: one detector per resolution.
-        let graph = (self.class == Class::TextDetector)
-            .then(|| self.options.get("maxResolution").and_then(Value::as_u64).unwrap_or(736) as u32);
-        (self.name.clone(), self.kind, self.task, graph)
+        // `TextDetector.graph`: one detector per canvas size.
+        let graph = (self.class == Class::TextDetector).then(|| {
+            models::ocr::canvas_size(self.options.get("maxResolution").and_then(Value::as_u64).unwrap_or(736) as u32)
+        });
+        (super::clean_name(&self.name), self.kind, self.task, graph)
     }
 }
 
@@ -371,7 +374,7 @@ async fn predict(State(ml): State<Ml>, mut multipart: Multipart) -> Response {
             let dependency = entry.class.depends().and_then(|identity| outputs.get(&identity).cloned());
             let (ml, entry, payload) = (ml.clone(), entry.clone(), payload.clone());
             running.spawn(async move {
-                let model = match ml.model(&entry.key()).await {
+                let model = match ml.model(&entry.key(), &entry.name).await {
                     Ok(model) => model,
                     Err(error) => {
                         tracing::warn!("Failed to load {} model '{}': {error:#}", entry.kind.as_str(), entry.name);
@@ -435,10 +438,11 @@ async fn preload(ml: &Ml) {
             tracing::warn!("Failed to preload {} model '{name}': unknown model", kind.as_str());
             continue;
         };
-        let graph = (class == Class::TextDetector).then_some(ml.settings.preload_ocr_max_resolution);
-        let key = (name.clone(), *kind, *task, graph);
+        let graph =
+            (class == Class::TextDetector).then(|| models::ocr::canvas_size(ml.settings.preload_ocr_max_resolution));
+        let key = (super::clean_name(name), *kind, *task, graph);
         tracing::info!("Preloading: {} model '{name}'", kind.as_str());
-        let result = match ml.model(&key).await {
+        let result = match ml.model(&key, name).await {
             Ok(model) => {
                 tokio::task::spawn_blocking(move || model.warm()).await.map_err(anyhow::Error::from).and_then(|r| r)
             }
@@ -509,5 +513,32 @@ async fn shutdown() {
     tokio::select! {
         _ = term.recv() => {}
         _ = int.recv() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::entries;
+
+    #[test]
+    fn shares_a_key_across_names_of_the_same_model() {
+        let bare = entries(r#"{"clip":{"textual":{"modelName":"ViT-B-32__openai"}}}"#).unwrap();
+        let prefixed = entries(
+            r#"{"clip":{"textual":{"modelName":"immich-app/ViT-B-32__openai","options":{"language":"en-US"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(bare[0].key(), prefixed[0].key());
+    }
+
+    #[test]
+    fn separate_keys_per_ocr_canvas_size() {
+        let key = |resolution: u32| {
+            let text = format!(
+                r#"{{"ocr":{{"detection":{{"modelName":"PP-OCRv5_mobile","options":{{"maxResolution":{resolution}}}}}}}}}"#
+            );
+            entries(&text).unwrap()[0].key()
+        };
+        assert_eq!(key(1080), key(1088));
+        assert_ne!(key(1088), key(1089));
     }
 }

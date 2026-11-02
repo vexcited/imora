@@ -155,8 +155,43 @@ fn is_image_preload_link(tag: &str) -> bool {
     rel == Some("preload") && r#as == Some("image")
 }
 
+/// lodash's `escape`.
+fn escape_lodash(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `templatePreview`: the template filled with raw values, `/<[^>]*>/g` stripped until nothing changes.
+fn template_preview(template: &str, variables: &[(&str, Option<&str>)]) -> String {
+    let mut text = replace_template_tags(template, variables, false);
+    loop {
+        let mut stripped = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(open) = rest.find('<') {
+            let Some(close) = rest[open..].find('>') else { break };
+            stripped.push_str(&rest[..open]);
+            rest = &rest[open + close + 1..];
+        }
+        stripped.push_str(rest);
+        if stripped == text {
+            return text;
+        }
+        text = stripped;
+    }
+}
+
 /// `replaceTemplateTags`: `/{(.*?)}/g`, a tag with a missing or empty value stays as written.
-pub fn replace_template_tags(template: &str, variables: &[(&str, Option<&str>)]) -> String {
+pub fn replace_template_tags(template: &str, variables: &[(&str, Option<&str>)], escape_html: bool) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find('{') {
@@ -168,6 +203,7 @@ pub fn replace_template_tags(template: &str, variables: &[(&str, Option<&str>)])
             Some(end) if after[end..].starts_with('}') => {
                 let key = &after[..end];
                 match variables.iter().find(|(name, _)| *name == key).and_then(|(_, value)| *value) {
+                    Some(value) if !value.is_empty() && escape_html => out.push_str(&escape_lodash(value)),
                     Some(value) if !value.is_empty() => out.push_str(value),
                     _ => {
                         out.push('{');
@@ -253,8 +289,8 @@ pub fn render(template: &Template, data: &[(&str, Option<&str>)], custom: &str) 
     if !custom.is_empty() {
         let variables: Vec<(&str, Option<&str>)> =
             template.variables().iter().map(|name| (*name, value(name))).collect();
-        let content = replace_template_tags(custom, &variables);
-        html = html.replacen(&marker("preview"), &preview(&content), 1);
+        let content = replace_template_tags(custom, &variables, true);
+        html = html.replacen(&marker("preview"), &preview(&template_preview(custom, &variables)), 1);
         html = html.replace(&marker("custom"), &content);
     }
     for (name, value) in data {
@@ -273,9 +309,53 @@ mod tests {
     #[test]
     fn replaces_tags_like_gallery() {
         let vars = [("name", Some("Ada")), ("empty", Some("")), ("none", None)];
-        assert_eq!(replace_template_tags("Hi {name}, {empty}{none}{x}", &vars), "Hi Ada, {empty}{none}{x}");
-        assert_eq!(replace_template_tags("{{name}} {na\nme} {", &vars), "{{name}} {na\nme} {");
-        assert_eq!(replace_template_tags("}{name}{", &vars), "}Ada{");
+        assert_eq!(replace_template_tags("Hi {name}, {empty}{none}{x}", &vars, true), "Hi Ada, {empty}{none}{x}");
+        assert_eq!(replace_template_tags("{{name}} {na\nme} {", &vars, true), "{{name}} {na\nme} {");
+        assert_eq!(replace_template_tags("}{name}{", &vars, true), "}Ada{");
+    }
+
+    #[test]
+    fn escapes_template_values() {
+        let vars = [
+            ("name", Some(r#"<img src=x onerror="alert(1)">"#)),
+            ("album", Some(r#"</p><a href="https://example.com">x</a><p>"#)),
+        ];
+        assert_eq!(
+            replace_template_tags("<p>{name} shared {album}</p>", &vars, true),
+            "<p>&lt;img src=x onerror=&quot;alert(1)&quot;&gt; shared &lt;/p&gt;&lt;a href=&quot;https://example.com&quot;&gt;x&lt;/a&gt;&lt;p&gt;</p>"
+        );
+        assert_eq!(replace_template_tags("{name}", &[("name", Some("<b>Alan</b>"))], false), "<b>Alan</b>");
+    }
+
+    #[test]
+    fn previews_templates_as_text() {
+        let name = [("name", Some("Tom & Jerry O'Brien"))];
+        assert_eq!(template_preview("<p>Hey <strong>{name}</strong>!</p>", &name), "Hey Tom & Jerry O'Brien!");
+        let link = [("name", Some(r#"<a href="https://example.com">click</a>"#))];
+        assert_eq!(template_preview("<p>{name}</p>", &link), "click");
+        assert_eq!(template_preview("<<b>>a<", &[]), ">a<");
+    }
+
+    #[test]
+    fn escapes_custom_template_values() {
+        let rendered = render(
+            &Template::AlbumInvite,
+            &[
+                ("baseUrl", Some("http://localhost")),
+                ("albumId", Some("123")),
+                ("albumName", Some(r#"</p><a href="https://example.com">Reset your password</a><p>"#)),
+                ("senderName", Some("<script>alert(1)</script>")),
+                ("recipientName", Some("Tom & Jerry O'Brien")),
+                ("cid", None),
+            ],
+            "<p>Hey {recipientName}, {senderName} added you to {albumName}</p>",
+        )
+        .expect("rendered");
+        assert!(rendered.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(rendered.html.contains("&lt;a href=&quot;https://example.com&quot;&gt;"));
+        assert!(!rendered.html.contains("<script>alert(1)</script>"));
+        assert!(!rendered.html.contains(r#"<a href="https://example.com">"#));
+        assert!(rendered.html.contains("<p>Hey Tom &amp; Jerry O&#39;Brien"));
     }
 
     #[test]
@@ -312,8 +392,20 @@ mod tests {
                 continue;
             };
             let rendered = rendered.expect("rendered");
+            // gallery 5.7.0 neither escaped the values of a custom template nor stripped the tags of its preview.
+            let value = |key: &str| data.iter().find(|(name, _)| *name == key).and_then(|(_, value)| *value);
+            let variables: Vec<(&str, Option<&str>)> =
+                template.variables().iter().map(|name| (*name, value(name))).collect();
+            let raw = replace_template_tags(custom, &variables, false);
+            let used = !custom.is_empty() && !matches!(template, Template::Test);
+            let escaped = used && raw != replace_template_tags(custom, &variables, true);
+            let previewed = used && template_preview(custom, &variables) != raw;
+            if escaped {
+                continue;
+            }
             let html_sha256: String = Sha256::digest(&rendered.html).iter().map(|b| format!("{b:02x}")).collect();
-            if rendered.text != text || html_sha256 != case["html_sha256"].as_str().expect("hash") {
+            let html_differs = html_sha256 != case["html_sha256"].as_str().expect("hash");
+            if rendered.text != text || (html_differs && !previewed) {
                 failures.push(format!("{} {custom:?}\nwant: {text:?}\ngot:  {:?}", case["template"], rendered.text));
             }
         }

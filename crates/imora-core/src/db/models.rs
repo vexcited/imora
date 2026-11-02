@@ -58,7 +58,7 @@ impl User {
             name: row.get(at + 3),
             is_admin: row.get(at + 4),
             should_change_password: row.get(at + 5),
-            oauth_id: row.get(at + 6),
+            oauth_id: row.get::<_, Option<String>>(at + 6).unwrap_or_default(),
             profile_image_path: row.get(at + 7),
             profile_changed_at: row.get(at + 8),
             avatar_color: row.get(at + 9),

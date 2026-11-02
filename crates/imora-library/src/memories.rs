@@ -139,6 +139,16 @@ fn js_now() -> String {
     js::iso(Timestamp::now())
 }
 
+/// `asLocalTime(DateTime.now())`: `showAt` holds a calendar date as utc midnight, so "now" is the
+/// server's wall clock read as utc.
+fn local_now() -> String {
+    as_local_time(Timestamp::now(), &jiff::tz::TimeZone::system())
+}
+
+fn as_local_time(at: Timestamp, zone: &jiff::tz::TimeZone) -> String {
+    js::iso(at.to_zoned(zone.clone()).datetime().to_zoned(jiff::tz::TimeZone::UTC).map_or(at, |z| z.timestamp()))
+}
+
 /// `memory.*` with its dates in their javascript form under `iso:` keys.
 fn memory_columns() -> String {
     let dates: Vec<String> =
@@ -402,7 +412,7 @@ pub async fn search(state: &AppState, auth: &AuthContext, dto: MemorySearch) -> 
     }
 
     let mut sql = Sql::default();
-    let now = js_now();
+    let now = local_now();
     let mut wheres = filters(&mut sql, &dto, &now);
     wheres.push(accessible(&mut sql, user));
     if let Some(id) = dto.id {
@@ -455,7 +465,7 @@ pub async fn search(state: &AppState, auth: &AuthContext, dto: MemorySearch) -> 
 /// `statisticsAccessible`.
 pub async fn statistics(db: &mut imora_core::db::Db, auth: &AuthContext, dto: MemorySearch) -> ApiResult<Value> {
     let mut sql = Sql::default();
-    let now = js_now();
+    let now = local_now();
     let mut wheres = filters(&mut sql, &dto, &now);
     wheres.push(accessible(&mut sql, auth.user.id));
     sql.push(&format!(r#"select count(*)::text from "memory" where {}"#, wheres.join(" and ")));
@@ -689,6 +699,13 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn local_time_keeps_the_wall_clock_as_utc() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let at: Timestamp = "2026-10-06T12:00:00Z".parse().unwrap();
+        assert_eq!(as_local_time(at, &zone), "2026-10-06T08:00:00.000Z");
+    }
 
     #[test]
     fn legacy_switches_apply_without_explicit_types() {

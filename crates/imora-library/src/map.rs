@@ -14,6 +14,7 @@ use imora_core::{
 
 use crate::{
     search::{
+        asset_filter::{self, AssetFilter},
         builder::{self, Options, Visibility},
         date, space_scope, timeline_spaces, wrap,
     },
@@ -227,7 +228,6 @@ pub async fn filtered(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Filt
         make: dto.make.clone().map(Some),
         model: dto.model.clone().map(Some),
         rating: dto.rating.map(|rating| Some(rating as i64)),
-        rating_is_minimum: dto.rating.is_some(),
         description: dto.description.clone(),
         original_file_name: dto.original_file_name.clone(),
         ocr: dto.ocr.clone(),
@@ -251,8 +251,10 @@ pub async fn filtered(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Filt
         ..Default::default()
     };
 
+    // the panel's taken, place, camera and rating filters come from the shared predicate.
     let mut sql = Sql::default();
-    let mut built = builder::build(&mut sql, &options);
+    let mut built = builder::build(&mut sql, &asset_filter::without_filter(&options));
+    built.conditions.extend(AssetFilter::of(&options).conditions(&mut sql));
     built.join(builder::EXIF_JOIN.into());
     built.conditions.push(r#""asset_exif"."latitude" is not null"#.into());
     built.conditions.push(r#""asset_exif"."longitude" is not null"#.into());

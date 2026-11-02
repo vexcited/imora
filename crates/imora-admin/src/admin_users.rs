@@ -22,9 +22,9 @@ const AVATAR_COLORS: [&str; 10] =
     ["primary", "pink", "red", "yellow", "blue", "green", "purple", "orange", "gray", "amber"];
 const VISIBILITIES: [&str; 4] = ["archive", "timeline", "hidden", "locked"];
 
-/// `sanitizeFilename`: dots dropped, then the path characters.
+/// `sanitizeFilename`.
 fn sanitize_label(label: String) -> String {
-    sanitize_storage_label(&label.replace('.', ""))
+    sanitize_storage_label(&label)
 }
 
 /// `UserAdminSearchDto`.
@@ -104,7 +104,6 @@ impl Dto for UserUpdate {
 /// `UserUpdateMeDto`.
 pub struct UpdateMe {
     email: Option<String>,
-    password: Option<String>,
     name: Option<String>,
     avatar_color: Option<Option<String>>,
 }
@@ -113,7 +112,6 @@ impl Dto for UpdateMe {
     fn validate(v: &mut Validator) -> Self {
         Self {
             email: v.optional_email("email"),
-            password: v.optional_string("password"),
             name: v.optional_string("name"),
             avatar_color: v.optional_nullable_enum("avatarColor", &AVATAR_COLORS),
         }
@@ -418,7 +416,7 @@ pub async fn statistics(db: &mut imora_core::db::Db, owner: Uuid, dto: AssetStat
     Ok(serde_json::from_str(&text)?)
 }
 
-/// `updateMe`: the caller's email, name, colour and, deprecated, password.
+/// `updateMe`: the caller's email, name and colour.
 pub async fn update_me(db: &mut imora_core::db::Db, auth: &AuthContext, dto: UpdateMe) -> ApiResult<Value> {
     let id = auth.user.id;
     if let Some(email) = dto.email.as_deref().filter(|e| !e.is_empty())
@@ -438,11 +436,6 @@ pub async fn update_me(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Upd
         Some(Some(color)) => sets.push(format!(r#""avatarColor" = {}"#, sql.param(color))),
         Some(None) => sets.push(r#""avatarColor" = null"#.into()),
         None => {}
-    }
-    if let Some(password) = dto.password.filter(|p| !p.is_empty()) {
-        let hashed = crypto::hash_secret(&password).map_err(ApiError::internal)?;
-        sets.push(format!(r#""password" = {}"#, sql.param(hashed)));
-        sets.push(r#""shouldChangePassword" = false"#.into());
     }
     let id_param = sql.param(id);
     if sets.is_empty() {

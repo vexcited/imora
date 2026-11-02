@@ -84,7 +84,7 @@ async fn delete(
 
 async fn create(
     State(state): State<AppState>,
-    _auth: Auth<perm::AdminAll>,
+    _auth: Auth<perm::NotificationCreate>,
     Body(dto): Body<NotificationCreate>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     Ok((StatusCode::CREATED, Json(notifications::create(&mut state.db(), dto).await?)))
@@ -92,7 +92,7 @@ async fn create(
 
 async fn test_email(
     State(state): State<AppState>,
-    auth: Auth<perm::AdminAll>,
+    auth: Auth<perm::NotificationCreate>,
     Body(dto): Body<SmtpBody>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(notifications::send_test_email(&state, &auth, dto).await?))
@@ -100,7 +100,7 @@ async fn test_email(
 
 async fn template(
     State(state): State<AppState>,
-    _auth: Auth<perm::AdminAll>,
+    _auth: Auth<perm::NotificationCreate>,
     Path(name): Path<String>,
     Body(dto): Body<TemplateBody>,
 ) -> ApiResult<Json<Value>> {

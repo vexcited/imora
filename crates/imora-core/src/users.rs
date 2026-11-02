@@ -53,12 +53,32 @@ pub async fn license(db: &mut Db, user_id: Uuid) -> ApiResult<Option<Value>> {
     metadata(db, user_id, "license").await
 }
 
-/// strips characters that are not valid in a folder name, like immich does.
+/// `sanitize-filename` 1.6.4 with an empty replacement, which gallery runs on storage labels.
 pub fn sanitize_storage_label(label: &str) -> String {
-    label
+    let mut s: String = label
         .chars()
-        .filter(|c| !matches!(c, '.' | '/' | '\\' | '?' | '<' | '>' | ':' | '*' | '|' | '"') && !c.is_control())
-        .collect()
+        .filter(|c| !matches!(c, '/' | '?' | '<' | '>' | '\\' | ':' | '*' | '|' | '"'))
+        .filter(|c| !matches!(*c as u32, 0x00..=0x1f | 0x80..=0x9f))
+        .collect();
+    if !s.is_empty() && s.chars().all(|c| c == '.') {
+        s.clear();
+    }
+    static RESERVED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$").unwrap());
+    if RESERVED.is_match(&s) {
+        s.clear();
+    }
+    let trimmed = s.trim_end_matches(['.', ' ']).len();
+    s.truncate(trimmed);
+    // `truncate-utf8-bytes`, whole characters within 255 bytes.
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.len() + c.len_utf8() > 255 {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub struct NewUser {
@@ -156,4 +176,18 @@ pub async fn login(db: &mut Db, user: &User, session: NewSession<'_>) -> ApiResu
         should_change_password: user.should_change_password,
         is_onboarded: is_onboarded(db, user.id).await?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_dots_in_storage_labels() {
+        assert_eq!(sanitize_storage_label("synced.label"), "synced.label");
+        assert_eq!(sanitize_storage_label("../a/b"), "..ab");
+        assert_eq!(sanitize_storage_label(".."), "");
+        assert_eq!(sanitize_storage_label("label. "), "label");
+        assert_eq!(sanitize_storage_label("con.txt"), "");
+    }
 }

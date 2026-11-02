@@ -156,9 +156,9 @@ async fn resolve_group(state: &AppState, auth: &AuthContext, group: &ResolveGrou
     let db = &mut state.db();
     let id = group.duplicate_id;
     let mut sql = Sql::default();
-    let duplicate = sql.param(id);
+    let (owner, duplicate) = (sql.param(auth.user.id), sql.param(id));
     sql.push(&format!(
-        r#"select row_to_json(t)::text from (select "asset"."duplicateId", {GROUP_ASSETS} and "asset"."duplicateId" = {duplicate}::uuid and "asset"."deletedAt" is null and "asset"."stackId" is null group by "asset"."duplicateId") as t"#
+        r#"select row_to_json(t)::text from (select "asset"."duplicateId", {GROUP_ASSETS} and "asset"."ownerId" = {owner}::uuid and "asset"."duplicateId" = {duplicate}::uuid and "asset"."deletedAt" is null and "asset"."stackId" is null group by "asset"."duplicateId") as t"#
     ));
     let Some(found) = sql.json_rows(db).await?.into_iter().next() else {
         return Ok(json!({ "id": id, "success": false, "error": "not_found" }));
@@ -217,6 +217,7 @@ async fn resolve_group(state: &AppState, auth: &AuthContext, group: &ResolveGrou
             queue(state, vec![JobItem::new("AssetEmptyTrash", json!({}))]).await?;
         } else {
             imora_core::socket::events::assets_trashed(state, auth.user.id, &trash);
+            imora_core::stacks::promote_trashed_covers(db, &trash).await?;
         }
     }
 

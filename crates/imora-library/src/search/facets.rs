@@ -7,7 +7,7 @@ use icu_collator::{Collator, options::CollatorOptions};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{AppState, builder, date, distance_threshold, dto::Search, resolve_smart};
+use super::{AppState, asset_filter::AssetFilter, builder, date, distance_threshold, dto::Search, resolve_smart};
 use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
@@ -38,31 +38,42 @@ struct Facets<'a> {
     force_empty: bool,
 }
 
-impl Facets<'_> {
+impl<'a> Facets<'a> {
     /// `buildSmartFacetFilteredAssetIds`.
     fn filtered_ids(&self, sql: &mut Sql, exclude: Exclude) -> String {
         use Exclude::*;
         let s = self.s;
-        let country = (exclude != Location).then_some(&s.country).and_then(Option::as_ref);
-        let city = (exclude != Location && exclude != City).then_some(&s.city).and_then(Option::as_ref);
-        let make = (exclude != Camera).then_some(&s.make).and_then(Option::as_ref);
-        let model = (exclude != Camera && exclude != CameraModel).then_some(&s.model).and_then(Option::as_ref);
-        let rating = (exclude != Rating).then_some(&s.rating).and_then(Option::as_ref);
         let album_scoped = s.album_ids.as_ref().is_some_and(|ids| !ids.is_empty());
+        let (taken_after, taken_before) = (date(&s.taken_after), date(&s.taken_before));
+        let text = |value: &'a Option<Option<String>>| value.as_ref().map(Option::as_deref);
+        let mut filter = AssetFilter {
+            taken_after: taken_after.as_deref(),
+            taken_before: taken_before.as_deref(),
+            country: text(&s.country),
+            state: text(&s.state),
+            city: text(&s.city),
+            make: text(&s.make),
+            model: text(&s.model),
+            lens_model: text(&s.lens_model),
+            rating: s.rating,
+        };
+        // `smartFacetFilterExcludes`, the filters a facet lists the values of.
+        match exclude {
+            Time => (filter.taken_after, filter.taken_before) = (None, None),
+            Location => (filter.country, filter.city) = (None, None),
+            City => filter.city = None,
+            Camera => (filter.make, filter.model) = (None, None),
+            CameraModel => filter.model = None,
+            Rating => filter.rating = None,
+            _ => {}
+        }
 
         let mut joins: Vec<String> = Vec::new();
         let mut conditions = vec![
             r#""asset"."id" in (select "candidates"."id" from smart_search_facet_candidates as "candidates")"#
                 .to_string(),
         ];
-        if exclude != Time {
-            if let Some(after) = date(&s.taken_after) {
-                conditions.push(format!(r#""asset"."fileCreatedAt" >= {}::timestamptz"#, sql.param(after)));
-            }
-            if let Some(before) = date(&s.taken_before) {
-                conditions.push(format!(r#""asset"."fileCreatedAt" <= {}::timestamptz"#, sql.param(before)));
-            }
-        }
+        conditions.extend(filter.conditions(sql));
         if exclude != Media
             && let Some(kind) = s.asset_type.as_deref().filter(|t| !t.is_empty())
         {
@@ -80,23 +91,6 @@ impl Facets<'_> {
         if exclude != Albums && s.is_in_album == Some(true) && !album_scoped {
             conditions
                 .push(r#"exists (select from "album_asset" where "album_asset"."assetId" = "asset"."id")"#.into());
-        }
-        if country.is_some() || city.is_some() || make.is_some() || model.is_some() || rating.is_some() {
-            joins.push(r#"inner join "asset_exif" on "asset_exif"."assetId" = "asset"."id""#.into());
-            for (column, value) in [("country", country), ("city", city), ("make", make), ("model", model)] {
-                match value {
-                    Some(Some(value)) => conditions.push(format!(r#""asset_exif"."{column}" = {}"#, sql.param(value))),
-                    Some(None) => conditions.push(format!(r#""asset_exif"."{column}" is null"#)),
-                    None => {}
-                }
-            }
-            match rating {
-                Some(Some(rating)) => {
-                    conditions.push(format!(r#""asset_exif"."rating" >= {}::integer"#, sql.param(rating)))
-                }
-                Some(None) => conditions.push(r#""asset_exif"."rating" is null"#.into()),
-                None => {}
-            }
         }
         if exclude != People && !self.person_ids.is_empty() {
             joins.push(builder::has_people(sql, &self.person_ids));

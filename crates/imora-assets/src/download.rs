@@ -251,7 +251,7 @@ pub async fn archive(state: &AppState, auth: &AuthContext, dto: DownloadArchive)
         return Err(ApiError::internal("syntax error at or near \")\""));
     }
 
-    let edited = dto.edited.unwrap_or(false);
+    let edited = dto.edited.unwrap_or(false) || auth.shared_link.is_some();
     let found: HashMap<Uuid, (String, String, Option<String>)> =
         imora_core::db::assets::find_originals(db, &dto.asset_ids, edited)
             .await?

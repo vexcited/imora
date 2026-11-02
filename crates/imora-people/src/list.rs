@@ -27,6 +27,7 @@ pub struct PersonSearch {
     closest_asset_id: Option<Uuid>,
     page: i64,
     size: i64,
+    name: Option<String>,
 }
 
 impl Dto for PersonSearch {
@@ -39,6 +40,7 @@ impl Dto for PersonSearch {
             closest_asset_id: v.optional_uuid("closestAssetId"),
             page: v.optional_coerced_int("page", 1, i64::MAX).unwrap_or(1),
             size: v.optional_coerced_int("size", 1, 1000).unwrap_or(500),
+            name: v.optional_string("name"),
         }
     }
 }
@@ -131,11 +133,20 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
                 .to_string(),
         );
     }
+    let mut order_name = String::new();
+    if let Some(search) = &dto.name {
+        let name = sql.param(search);
+        conditions.push(format!(r#"f_unaccent("person"."name") %> f_unaccent({name}::text)"#));
+        if !search.is_empty() {
+            order_name = format!(r#", f_unaccent("person"."name") <->>> f_unaccent({name}::text)"#);
+        }
+    }
     let extra = conditions.iter().map(|c| format!(" and {c}")).collect::<String>();
     let pet_having = if pet { r#" or "person"."type" = 'pet'"# } else { "" };
     let (limit, offset) = (sql.param(dto.size + 1), sql.param((dto.page - 1) * dto.size));
     sql.push(&format!(
-        r#"select {person} from "person"
+        r#"with "similarity_threshold" as (select set_config('pg_trgm.word_similarity_threshold', '0.5', true) as "thresh")
+        select {person} from "similarity_threshold", "person"
         inner join "asset_face" on "asset_face"."personGroupId" = "person"."personGroupId"
         inner join "asset" on "asset_face"."assetId" = "asset"."id" and "asset"."ownerId" = "person"."ownerId"
           and "asset"."visibility" = 'timeline' and "asset"."deletedAt" is null
@@ -144,7 +155,7 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
         having ("person"."name" != ''{pet_having} or count("asset_face"."assetId") >= COALESCE(
           (SELECT value -> 'people' ->> 'minimumFaces' FROM user_metadata WHERE "userId" = {owner}::uuid AND key = 'preferences'),
           '3')::int)
-        order by "person"."isHidden" asc, "person"."isFavorite" desc, {order}
+        order by "person"."isHidden" asc, "person"."isFavorite" desc, {order}{order_name}
         limit {limit}::int offset {offset}::int"#,
         person = person_json(r#""person""#),
     ));
@@ -152,7 +163,7 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
     let has_next_page = items.len() as i64 > dto.size;
     items.truncate(dto.size as usize);
 
-    let (total, hidden) = number_of_people(db, user, dto.kind.as_deref()).await?;
+    let (total, hidden) = number_of_people(db, user, dto.kind.as_deref(), dto.name.as_deref()).await?;
     Ok(json!({
         "people": items.iter().map(map).collect::<Vec<_>>(),
         "hasNextPage": has_next_page,
@@ -161,15 +172,25 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
 }
 
 /// `getNumberOfPeople`.
-async fn number_of_people(db: &mut imora_core::db::Db, user: Uuid, kind: Option<&str>) -> ApiResult<(i64, i64)> {
+async fn number_of_people(
+    db: &mut imora_core::db::Db,
+    user: Uuid,
+    kind: Option<&str>,
+    name: Option<&str>,
+) -> ApiResult<(i64, i64)> {
     let mut sql = Sql::default();
     let owner = sql.param(user);
     let kind = sql.param(kind.unwrap_or_default());
     let minimum = minimum_faces(&owner);
+    let name = match name {
+        Some(name) => format!(r#" AND f_unaccent("person"."name") %> f_unaccent({}::text)"#, sql.param(name)),
+        None => String::new(),
+    };
     sql.push(&format!(
-        r#"WITH "eligible_people" AS (
+        r#"WITH "similarity_threshold" AS (SELECT set_config('pg_trgm.word_similarity_threshold', '0.5', true) AS "thresh"),
+        "eligible_people" AS (
           SELECT "person"."personGroupId", "person"."isHidden"
-          FROM "person"
+          FROM "similarity_threshold", "person"
           INNER JOIN "asset_face" ON "asset_face"."personGroupId" = "person"."personGroupId"
           INNER JOIN "asset" ON "asset"."id" = "asset_face"."assetId"
           WHERE "person"."ownerId" = {owner}::uuid
@@ -181,7 +202,7 @@ async fn number_of_people(db: &mut imora_core::db::Db, user: Uuid, kind: Option<
             AND ({kind}::text <> 'pet' OR EXISTS (
               SELECT 1 FROM "asset_face" "pet_face"
               INNER JOIN "pet_search" ON "pet_search"."faceId" = "pet_face"."id"
-              WHERE "pet_face"."personGroupId" = "person"."personGroupId"))
+              WHERE "pet_face"."personGroupId" = "person"."personGroupId")){name}
           GROUP BY "person"."ownerId", "person"."personGroupId", "person"."type"
           HAVING NULLIF(BTRIM("person"."name"), '') IS NOT NULL
             OR ({kind}::text = 'pet' AND "person"."type" = 'pet')
@@ -535,8 +556,9 @@ async fn accessible_people(db: &mut imora_core::db::Db, user: Uuid, dto: &Person
     require_no_timeline_spaces(db, user).await?;
     let minimum = user_minimum_faces(db, user).await?;
     let kind = dto.kind.clone().unwrap_or_default();
+    let search = dto.name.clone().unwrap_or_default();
     let (mut rows, total, hidden) =
-        accessible_page(db, user, dto.with_hidden, &kind, size + 1, (page - 1) * size, minimum, "", true).await?;
+        accessible_page(db, user, dto.with_hidden, &kind, size + 1, (page - 1) * size, minimum, &search, true).await?;
     let has_next_page = rows.len() as i64 > size;
     rows.truncate(size as usize);
     let identities: Vec<Uuid> = rows.iter().map(|r| r.identity).collect();

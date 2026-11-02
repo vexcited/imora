@@ -260,7 +260,7 @@ async fn exif_tags(
         for tag in EXIF_DATE_TAGS {
             media_tags.remove(tag);
         }
-        for tag in ["zone", "tz", "tzSource"] {
+        for tag in ["zone", "tz", "tzSource", "zoneSource"] {
             media_tags.remove(tag);
         }
     }
@@ -319,6 +319,45 @@ fn derive_zone(local_as_utc: &DateTime, file_created_at: i64) -> Option<f64> {
     Some(snapped)
 }
 
+/// gallery's `getServerTimeZone`: the zone the server runs in, `None` when it is utc under any alias.
+fn server_time_zone() -> Option<String> {
+    const UTC: [&str; 19] = [
+        "utc",
+        "etc/utc",
+        "etc/uct",
+        "uct",
+        "etc/universal",
+        "universal",
+        "etc/zulu",
+        "zulu",
+        "gmt",
+        "etc/gmt",
+        "etc/gmt0",
+        "etc/gmt+0",
+        "etc/gmt-0",
+        "gmt0",
+        "gmt+0",
+        "gmt-0",
+        "etc/greenwich",
+        "greenwich",
+        "etc/unknown",
+    ];
+    let tz = jiff::tz::TimeZone::system();
+    let name = tz.iana_name()?;
+    (!UTC.contains(&name.to_lowercase().as_str())).then(|| name.to_string())
+}
+
+/// gallery's `resolveAssumedUtcVideoZone`: exiftool reads a zoneless quicktime stamp as utc, so the
+/// zone is the server's unless the stamp says utc itself.
+fn assumed_utc_video_zone(tags: &Tags, raw: Option<&str>, time_zone: Option<String>) -> Option<String> {
+    let source = tags.get("zoneSource").or_else(|| tags.get("tzSource")).and_then(Tag::as_str);
+    let explicit_utc = raw.is_some_and(|raw| raw.ends_with('Z') || raw.ends_with("+00:00"));
+    match server_time_zone() {
+        Some(server) if source == Some("defaultVideosToUTC") && !explicit_utc => Some(server),
+        _ => time_zone,
+    }
+}
+
 /// `getDates`.
 fn dates(file_created_at: i64, tags: &Tags, stats: &Stats) -> Dates {
     let first = first_date_time(tags);
@@ -331,6 +370,7 @@ fn dates(file_created_at: i64, tags: &Tags, stats: &Stats) -> Dates {
     {
         time_zone = Some("UTC+0".into());
     }
+    time_zone = assumed_utc_video_zone(tags, first.as_ref().and_then(|dt| dt.raw_value.as_deref()), time_zone);
 
     let mut original = first.as_ref().and_then(|dt| dt.to_date_time(None));
     if let (Some(dt), Some(edt)) = (&original, &first)
@@ -357,7 +397,13 @@ fn dates(file_created_at: i64, tags: &Tags, stats: &Stats) -> Dates {
             let file_time =
                 if stats.birthtime_ms != 0.0 { stats.mtime_ms.min(stats.birthtime_ms) } else { stats.mtime() as f64 };
             let earliest = (file_created_at as f64).min(file_time).trunc() as i64;
-            Dates { time_zone, date_time_original: earliest, local_date_time: earliest }
+            // gallery's `resolveDatelessFileDates`: the file's own zone, else the server's.
+            let time_zone = time_zone.or_else(server_time_zone);
+            let original = DateTime::from_millis(earliest, Zone::UTC)
+                .set_zone_named(time_zone.as_deref().unwrap_or("UTC"), false)
+                .unwrap_or_else(|| DateTime::from_millis(earliest, Zone::UTC));
+            let local = original.set_zone(Zone::UTC, true);
+            Dates { time_zone, date_time_original: original.ts, local_date_time: local.ts }
         }
     }
 }
@@ -608,7 +654,18 @@ fn extract_asset<'a>(
             ("make", q.value(&make.unwrap_or(Value::Null), "text")),
             ("model", q.value(&model.unwrap_or(Value::Null), "text")),
             ("fps", q.value(&fps.unwrap_or(Value::Null), "float8")),
-            ("iso", q.value(&validate(get(&tags, "ISO")).unwrap_or(Value::Null), "int4")),
+            (
+                "iso",
+                q.value(
+                    &validate(coalesce([
+                        get(&tags, "RecommendedExposureIndex"),
+                        get(&tags, "StandardOutputSensitivity"),
+                        get(&tags, "ISO"),
+                    ]))
+                    .unwrap_or(Value::Null),
+                    "int4",
+                ),
+            ),
             ("exposureTime", q.value(&get(&tags, "ExposureTime").unwrap_or(Value::Null), "text")),
             ("lensModel", q.bind(lens_model(&tags), "text")),
             ("fNumber", q.value(&validate(get(&tags, "FNumber")).unwrap_or(Value::Null), "float8")),
@@ -1064,7 +1121,15 @@ async fn extract_motion(
         )
         .await?;
         if let Some(old) = asset["livePhotoVideoId"].as_str() {
-            state.jobs.queue(JobItem::new("AssetDelete", json!({ "id": old, "deleteOnDisk": true }))).await?;
+            // the old motion may be the user's own file, linked by livePhotoCID or by hand, only extracted ones go.
+            let encoded = state.config.media_location.join("encoded-video");
+            let delete_on_disk =
+                db::rows(state, r#"select "originalPath" from "asset" where "id" = $1::uuid"#, vec![old.to_owned()])
+                    .await?
+                    .first()
+                    .and_then(|row| row["originalPath"].as_str())
+                    .is_some_and(|path| path.starts_with(&*encoded.to_string_lossy()));
+            state.jobs.queue(JobItem::new("AssetDelete", json!({ "id": old, "deleteOnDisk": delete_on_disk }))).await?;
             tracing::info!("Removed old motion photo video asset ({old})");
         }
     }

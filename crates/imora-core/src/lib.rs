@@ -18,6 +18,7 @@ pub mod preferences;
 pub mod smtp;
 pub mod socket;
 pub mod spaces;
+pub mod stacks;
 pub mod state;
 pub mod storage;
 pub mod system_config;

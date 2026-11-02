@@ -25,7 +25,7 @@ const COMPLETE_ID: &str = "complete";
 const MAX_DAYS: i64 = 30;
 
 /// `SyncRequestType`, in gallery's declaration order.
-pub const REQUEST_TYPES: [&str; 44] = [
+pub const REQUEST_TYPES: [&str; 45] = [
     "AlbumsV1",
     "AlbumsV2",
     "AlbumUsersV1",
@@ -53,6 +53,7 @@ pub const REQUEST_TYPES: [&str; 44] = [
     "PeopleV1",
     "AssetFacesV1",
     "AssetFacesV2",
+    "AssetFacesV3",
     "UserMetadataV1",
     "SharedSpacesV1",
     "SharedSpaceMembersV1",
@@ -73,7 +74,7 @@ pub const REQUEST_TYPES: [&str; 44] = [
 ];
 
 /// `SYNC_TYPES_ORDER`.
-const ORDER: [&str; 44] = [
+const ORDER: [&str; 45] = [
     "AuthUsersV1",
     "AuthUsersV2",
     "UsersV1",
@@ -97,6 +98,7 @@ const ORDER: [&str; 44] = [
     "PeopleV1",
     "AssetFacesV1",
     "AssetFacesV2",
+    "AssetFacesV3",
     "UserMetadataV1",
     "AssetMetadataV1",
     "AssetEditsV1",
@@ -121,7 +123,7 @@ const ORDER: [&str; 44] = [
 ];
 
 /// `SyncEntityType`.
-pub const ENTITY_TYPES: [&str; 105] = [
+pub const ENTITY_TYPES: [&str; 106] = [
     "AuthUserV1",
     "AuthUserV2",
     "UserV1",
@@ -176,6 +178,7 @@ pub const ENTITY_TYPES: [&str; 105] = [
     "PersonDeleteV1",
     "AssetFaceV1",
     "AssetFaceV2",
+    "AssetFaceV3",
     "AssetFaceDeleteV1",
     "UserMetadataV1",
     "UserMetadataDeleteV1",
@@ -817,9 +820,11 @@ async fn backfills(
     Ok(())
 }
 
-/// `AuthUserV2` makes `oauthId` nullable, where gallery's column keeps `''` for none.
+/// `AuthUserV2` makes `oauthId` nullable, where gallery's column keeps `''` for none and a newer
+/// database keeps null.
 async fn auth_users(ctx: &Ctx<'_>, kind: &str) -> Flow {
-    let oauth_id = if kind == "AuthUserV2" { r#"nullif("user"."oauthId", '')"# } else { r#""user"."oauthId""# };
+    let oauth_id =
+        if kind == "AuthUserV2" { r#"nullif("user"."oauthId", '')"# } else { r#"coalesce("user"."oauthId", '')"# };
     let data = user(&[
         ("isAdmin", plain(r#""user"."isAdmin""#)),
         ("pinCode", plain(r#""user"."pinCode""#)),
@@ -1273,16 +1278,38 @@ async fn people(ctx: &Ctx<'_>) -> Flow {
     .await
 }
 
-async fn asset_faces(ctx: &Ctx<'_>) -> Flow {
+/// `AssetFacesV2` streams the faces of the user's own assets, `AssetFacesV3` those of every asset
+/// owned in the user's cluster group.
+async fn asset_faces(ctx: &Ctx<'_>, kind: &str) -> Flow {
     let user = ctx.user;
-    let owner = move |sql: &mut Sql| format!(r#""asset"."ownerId" = {}::uuid"#, sql.param(user));
+    let v3 = kind == "AssetFaceV3";
+    let owner = move |sql: &mut Sql| {
+        let user = sql.param(user);
+        if v3 {
+            format!(
+                r#""owner"."clusterGroupId" = (select "user"."clusterGroupId" from "user" where "user"."id" = {user}::uuid)"#
+            )
+        } else {
+            format!(r#""asset"."ownerId" = {user}::uuid"#)
+        }
+    };
+    let join = |table: &str| {
+        if v3 {
+            format!(
+                r#"inner join "asset" on "asset"."id" = "{table}"."assetId" inner join "user" as "owner" on "owner"."id" = "asset"."ownerId""#
+            )
+        } else {
+            format!(r#"left join "asset" on "asset"."id" = "{table}"."assetId""#)
+        }
+    };
     // the audit join lives in the filter, the table name keeps the id unambiguous.
     let q = ctx.query("AssetFaceDeleteV1");
     let mut sql = Sql::default();
     let window = window(&mut sql, r#""asset_face_audit"."id""#, &q);
     let owner_filter = owner(&mut sql);
     sql.push(&format!(
-        r#"select "asset_face_audit"."id"::text, json_build_object('assetFaceId', "assetFaceId")::text from "asset_face_audit" left join "asset" on "asset"."id" = "asset_face_audit"."assetId" where {window} and {owner_filter} order by "asset_face_audit"."id" asc"#
+        r#"select "asset_face_audit"."id"::text, json_build_object('assetFaceId', "assetFaceId")::text from "asset_face_audit" {} where {window} and {owner_filter} order by "asset_face_audit"."id" asc"#,
+        join("asset_face_audit"),
     ));
     let rows = rows(ctx.state, sql, false).await?;
     ctx.send_rows("AssetFaceDeleteV1", rows).await?;
@@ -1302,15 +1329,8 @@ async fn asset_faces(ctx: &Ctx<'_>) -> Flow {
         ("isVisible", t("isVisible")),
         ("deletedAt", ts(&t("deletedAt"))),
     ]);
-    upserts(
-        ctx,
-        "AssetFaceV2",
-        r#""asset_face" as "asset_face" left join "asset" on "asset"."id" = "asset_face"."assetId""#,
-        r#""asset_face"."updateId""#,
-        &data,
-        &owner,
-    )
-    .await
+    let from = format!(r#""asset_face" as "asset_face" {}"#, join("asset_face"));
+    upserts(ctx, kind, &from, r#""asset_face"."updateId""#, &data, &owner).await
 }
 
 async fn user_metadata(ctx: &Ctx<'_>) -> Flow {
@@ -2217,7 +2237,8 @@ async fn run_types(ctx: &Ctx<'_>, types: &[String]) -> Flow {
             "AssetOcrV1" => asset_ocr(ctx).await?,
             "PartnerAssetExifsV1" => partner_asset_exifs(ctx).await?,
             "PeopleV1" => people(ctx).await?,
-            "AssetFacesV2" => asset_faces(ctx).await?,
+            "AssetFacesV2" => asset_faces(ctx, "AssetFaceV2").await?,
+            "AssetFacesV3" => asset_faces(ctx, "AssetFaceV3").await?,
             "UserMetadataV1" => user_metadata(ctx).await?,
             "AssetMetadataV1" => asset_metadata(ctx).await?,
             "AssetEditsV1" => asset_edits(ctx).await?,

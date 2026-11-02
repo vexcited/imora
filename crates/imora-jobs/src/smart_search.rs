@@ -219,9 +219,9 @@ pub async fn encode(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     .await?;
     let Some(asset) = rows.into_iter().next() else { return Ok(JobStatus::Failed) };
     let files = asset["files"].as_array().cloned().unwrap_or_default();
-    if files.len() != 1 {
+    let Some(preview_file) = files.iter().find(|file| file["isEdited"] == true).or_else(|| files.first()) else {
         return Ok(JobStatus::Failed);
-    }
+    };
     if asset["visibility"] == "hidden" {
         return Ok(JobStatus::Skipped);
     }
@@ -232,7 +232,7 @@ pub async fn encode(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
             None => return Ok(JobStatus::Failed),
         }
     } else {
-        let preview = files[0]["path"].as_str().unwrap_or_default();
+        let preview = preview_file["path"].as_str().unwrap_or_default();
         state.machine_learning.encode_image(&urls(&config), &model_name, Path::new(preview)).await?
     };
     // the model may have changed while the embedding was computed.

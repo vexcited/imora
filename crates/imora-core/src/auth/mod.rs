@@ -223,6 +223,7 @@ pub mod perm {
       QueueUpdate => Some("queue.update"), admin = true;
       QueueJobRead => Some("queueJob.read"), admin = true;
       QueueJobDelete => Some("queueJob.delete"), admin = true;
+      NotificationCreate => Some("notification.create"), admin = true;
       MemoryRead => Some("memory.read");
       MemoryCreate => Some("memory.create");
       MemoryStatistics => Some("memory.statistics");

@@ -1047,7 +1047,12 @@ impl Config {
     }
 
     fn tone_mapping(&self, video: &VideoStream) -> Vec<String> {
+        // some vaapi drivers, mesa's radeonsi among them, reject yuv420p surfaces and ffmpeg doesn't convert them.
+        let format = if matches!(self.kind, Kind::QsvSw | Kind::VaapiSw) { "nv12" } else { "yuv420p" };
         if !self.should_tone_map(video) {
+            if format == "nv12" && video.pixel_format != "nv12" {
+                return vec!["format=nv12".into()];
+            }
             return Vec::new();
         }
         let tonemap = &self.config.tonemap;
@@ -1070,10 +1075,7 @@ impl Config {
             }
             _ => {}
         }
-        vec![format!(
-            "tonemapx=tonemap={}:desat=0:p=bt709:t=bt709:m=bt709:r=pc:peak=100:format=yuv420p",
-            self.config.tonemap
-        )]
+        vec![format!("tonemapx=tonemap={tonemap}:desat=0:p=bt709:t=bt709:m=bt709:r=pc:peak=100:format={format}")]
     }
 
     fn video_codec(&self) -> String {
@@ -1231,8 +1233,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn uploads_nv12_with_software_decoding() {
+        let interfaces = VideoInterfaces { dri: vec!["renderD128".into()], mali: false };
+        let filter = |accel: &str, resolution: &str, video: VideoStream| {
+            let mut config = config();
+            config.accel = accel.into();
+            config.accel_decode = false;
+            config.target_resolution = resolution.into();
+            let options = Config::create(config, &interfaces).unwrap().command(Target::Video, &video, None, None);
+            options.output_options.last().unwrap().clone()
+        };
+        let mut sdr = stream();
+        sdr.pixel_format = "yuv420p".into();
+        sdr.color_transfer = 1;
+        let tonemap = "tonemapx=tonemap=hable:desat=0:p=bt709:t=bt709:m=bt709:r=pc:peak=100:format=nv12,hwupload=extra_hw_frames=64";
+        assert_eq!(filter("vaapi", "original", sdr), "format=nv12,hwupload=extra_hw_frames=64");
+        assert!(filter("vaapi", "720", stream()).starts_with(tonemap));
+        assert!(filter("qsv", "720", stream()).starts_with(tonemap));
+    }
+
     /// every case gallery's own command builder gave, run over mixed configs with immich
-    /// v3.3's scaling of rotated videos and imora's opencl hdr fixes.
+    /// v3.3's scaling of rotated videos and nv12 upload after software decoding, and imora's opencl hdr fixes.
     #[test]
     fn matches_gallery_commands() {
         use std::io::Read;
@@ -1274,7 +1296,7 @@ mod tests {
     }
 
     /// every case gallery's own builder gave for hls: tuned hls commands, output sizes and codec strings, with immich
-    /// v3.3's scaling of rotated videos and imora's opencl hdr fixes.
+    /// v3.3's scaling of rotated videos and nv12 upload after software decoding, and imora's opencl hdr fixes.
     #[test]
     fn matches_gallery_hls() {
         use std::io::Read;

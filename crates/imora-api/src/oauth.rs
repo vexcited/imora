@@ -147,15 +147,18 @@ async fn authorize(
     let config = oauth_config(&mut db).await?;
     let redirect_uri = resolve_redirect_uri(&config, &body.redirect_uri);
 
+    let client_state = body.state.as_deref().is_some_and(|s| !s.is_empty());
     let authorization =
         state.oauth.authorize(&config, &redirect_uri, body.state, body.code_challenge).await.map_err(oauth_error)?;
 
-    // a client provided challenge leaves no verifier, which express writes as `null`.
-    let cookies = SetCookies::default().set(cookies::OAUTH_STATE, Some(&authorization.state), details.is_secure).set(
-        cookies::OAUTH_CODE_VERIFIER,
-        authorization.code_verifier.as_deref(),
-        details.is_secure,
-    );
+    // only what the server generated goes in a cookie, a client provided challenge leaves no verifier.
+    let mut cookies = SetCookies::default();
+    if !client_state {
+        cookies = cookies.set(cookies::OAUTH_STATE, Some(&authorization.state), details.is_secure);
+    }
+    if let Some(verifier) = authorization.code_verifier.as_deref() {
+        cookies = cookies.set(cookies::OAUTH_CODE_VERIFIER, Some(verifier), details.is_secure);
+    }
 
     Ok((StatusCode::CREATED, cookies, Json(AuthorizeResponse { url: authorization.url })))
 }
@@ -258,8 +261,7 @@ fn parse_claims(profile: &Profile, config: &OAuthConfig, use_defaults: bool) -> 
         && let Some(label) = label
     {
         // the default claim is only read on registration, syncing it on login is opt in.
-        claims.storage_label =
-            Some(Some(users::sanitize_storage_label(&label.replace('.', ""))).filter(|l| !l.is_empty()));
+        claims.storage_label = Some(Some(users::sanitize_storage_label(label)).filter(|l| !l.is_empty()));
     }
 
     let quota = profile

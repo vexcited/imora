@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use imora_core::{
     auth::{Auth, perm},
-    config::{REPOSITORY_URL, VERSION},
+    config::{FEATURE_LEVEL, REPOSITORY_URL, VERSION},
     error::{ApiResult, ok},
     state::AppState,
     system_config::SystemConfig,
@@ -65,18 +65,28 @@ async fn ping() -> Json<Value> {
 /// gallery's `getServerVersion` with imora's identification after it. clients already read this route, signed in or
 /// not, so they tell imora apart from gallery and immich, whose answer stops at `prerelease`, without a second request.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Version {
     major: u32,
     minor: u32,
     patch: u32,
     prerelease: Option<String>,
+    feature_level: u32,
     product: &'static str,
     features: &'static [&'static str],
 }
 
 pub(super) async fn version() -> Json<Version> {
     let (major, minor, patch) = VERSION;
-    Json(Version { major, minor, patch, prerelease: None, product: "imora", features: FEATURES })
+    Json(Version {
+        major,
+        minor,
+        patch,
+        prerelease: None,
+        feature_level: FEATURE_LEVEL,
+        product: "imora",
+        features: FEATURES,
+    })
 }
 
 /// `getVersionCheck`.
@@ -126,7 +136,8 @@ async fn features(State(state): State<AppState>) -> ApiResult<Json<Value>> {
       "email": config.notifications.smtp.enabled,
       "realtimeTranscoding": config.ffmpeg.realtime.enabled,
       "peopleStatistics": false,
-      "syncRequestTypes": imora_sync::REQUEST_TYPES.as_slice()}))
+      "syncRequestTypes": imora_sync::REQUEST_TYPES.as_slice(),
+      "localTakenRange": true}))
 }
 
 #[derive(Serialize)]
@@ -267,6 +278,7 @@ mod tests {
         assert_eq!(info["minor"], minor);
         assert_eq!(info["patch"], patch);
         assert_eq!(info["prerelease"], Value::Null);
+        assert_eq!(info["featureLevel"], FEATURE_LEVEL);
         assert_eq!(info["product"], "imora");
         let features = info["features"].as_array().expect("features is a list");
         assert!(features.iter().any(|feature| feature == "albums"));

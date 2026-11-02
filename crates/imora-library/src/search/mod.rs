@@ -2,6 +2,7 @@
 //! the filter suggestions. every path runs gallery's flat search, the structured filter tree is
 //! refused like the fork does, and callers with shared spaces are refused before any query runs.
 
+pub mod asset_filter;
 pub mod builder;
 pub mod dto;
 pub mod facets;
@@ -263,7 +264,7 @@ fn parse_rows(texts: &[String]) -> ApiResult<Vec<AssetRow<'_>>> {
 }
 
 fn viewer_options(auth: Option<&AuthContext>) -> MapOptions {
-    MapOptions { viewer: auth.map(|auth| auth.user.id), ..Default::default() }
+    auth.map(MapOptions::for_auth).unwrap_or_default()
 }
 
 /// `searchAssets`'s answer with no albums.
@@ -317,7 +318,7 @@ fn asset_list(texts: &[String], auth: Option<&AuthContext>) -> ApiResult<RawJson
 }
 
 fn map_all(items: &[Value], auth: Option<&AuthContext>) -> Vec<Value> {
-    let options = MapOptions { viewer: auth.map(|auth| auth.user.id), ..Default::default() };
+    let options = viewer_options(auth);
     items.iter().map(|item| map_asset(item, &options)).collect()
 }
 
@@ -329,7 +330,7 @@ fn paginate<T>(mut items: Vec<T>, size: i64, page: i64) -> (Vec<T>, Option<Strin
 }
 
 fn built_query(sql: &mut Sql, options: &Options, extra: &[&str], tail: &str) -> String {
-    let built = builder::build(sql, options);
+    let built = asset_filter::build_with_local_taken(sql, options);
     let mut selects = built.selects.clone();
     selects.push(asset_columns());
     selects.extend(extra.iter().map(|s| s.to_string()));
@@ -367,7 +368,7 @@ pub async fn metadata(db: &mut imora_core::db::Db, auth: &AuthContext, s: Search
     let direction = s.order.as_deref().unwrap_or("desc");
     let mut sql = Sql::default();
     let tail = format!(
-        r#" order by "asset"."fileCreatedAt" {direction}, "asset"."id" {direction} limit {} offset {}"#,
+        r#" order by "asset"."localDateTime" {direction}, "asset"."id" {direction} limit {} offset {}"#,
         s.size + 1,
         (page - 1) * s.size
     );
@@ -398,7 +399,7 @@ pub async fn statistics(db: &mut imora_core::db::Db, auth: &AuthContext, s: Sear
     options.user_ids = Some(users);
 
     let mut sql = Sql::default();
-    let built = builder::build(&mut sql, &options);
+    let built = asset_filter::build_with_local_taken(&mut sql, &options);
     sql.push(&format!(r#"select count(*)::text from (select 1 {}) as t"#, built.sql_tail()));
     let total: i64 = sql.text(db).await?.and_then(|t| t.parse().ok()).unwrap_or_default();
     Ok(json!({ "total": total }))
@@ -440,7 +441,7 @@ pub async fn large_assets(db: &mut imora_core::db::Db, auth: &AuthContext, s: Se
     options.user_ids = Some(users);
 
     let mut sql = Sql::default();
-    let mut built = builder::build(&mut sql, &options);
+    let mut built = asset_filter::build_with_local_taken(&mut sql, &options);
     // `withExifInner` once more, its join folds into one already made.
     built.join(builder::EXIF_JOIN.into());
     if !options.with_exif {
@@ -540,7 +541,7 @@ pub async fn smart(state: &AppState, db: &mut imora_core::db::Db, auth: &AuthCon
     let page = s.page.unwrap_or(1);
 
     let mut sql = Sql::default();
-    let mut built = builder::build(&mut sql, &resolved.options);
+    let mut built = asset_filter::build_with_local_taken(&mut sql, &resolved.options);
     built.joins.push(r#"inner join "smart_search" on "asset"."id" = "smart_search"."assetId""#.into());
     if resolved.people.force_empty {
         built.conditions.push("false".into());

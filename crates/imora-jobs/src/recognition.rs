@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 use super::{JobItem, db, faces, smart_search, worker::JobStatus};
 
+/// `DatabaseLock.FacialRecognition`, held by Immich 3.3 so several workers never cluster at once.
+const LOCK: i64 = 900;
 /// `FACE_IDENTITY_BACKFILL_CHUNK_SIZE`'s sibling, how long a forced run waits for identity work.
 const PEOPLE_BACKFILL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -58,6 +60,10 @@ fn recognition_config(config: &Value) -> (f64, i64) {
 
 /// `FacialRecognitionQueueAll`.
 pub async fn queue_all(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
+    db::with_lock(&state, LOCK, queue_all_locked(state.clone(), data)).await
+}
+
+async fn queue_all_locked(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     let config = db::config(&state).await?;
     if !faces::enabled(&config) {
         return Ok(JobStatus::Skipped);
@@ -310,6 +316,10 @@ async fn place(state: &AppState, person: &str, face: &str, source: &str) -> anyh
 
 /// `FacialRecognition`.
 pub async fn recognize(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
+    db::with_lock(&state, LOCK, recognize_locked(state.clone(), data)).await
+}
+
+async fn recognize_locked(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     let config = db::config(&state).await?;
     if !faces::enabled(&config) {
         return Ok(JobStatus::Skipped);

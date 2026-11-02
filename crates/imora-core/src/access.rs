@@ -208,6 +208,8 @@ pub async fn check(
         Permission::AssetShare => {
             let mut granted = asset_owner(db, user, ids, false).await?;
             let rest = ids.difference(&granted).copied().collect();
+            granted.extend(asset_album(db, user, rest).await?);
+            let rest = ids.difference(&granted).copied().collect();
             granted.extend(asset_partner(db, user, rest).await?);
             granted
         }

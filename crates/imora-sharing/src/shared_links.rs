@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use imora_core::{
     access::{self, Permission, SHARED_LINK_ASSET_SERVABLE},
-    asset_response::{MapOptions, map_asset},
+    asset_response::{MapOptions, map_asset, map_user},
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
@@ -156,7 +156,8 @@ fn key_of(link: &Value) -> String {
 }
 
 /// `mapAlbum` on the album a link loaded, with `shared` and `hasSharedLink` forced on.
-fn map_album(album: &Value) -> Value {
+/// the album owner is left out for visitors.
+fn map_album(album: &Value, redact_owner: bool) -> Value {
     let mut out = Map::new();
     out.insert("albumName".into(), album["albumName"].clone());
     out.insert("description".into(), album["description"].as_str().unwrap_or_default().into());
@@ -164,7 +165,13 @@ fn map_album(album: &Value) -> Value {
     out.insert("createdAt".into(), album["createdAt"].clone());
     out.insert("updatedAt".into(), album["updatedAt"].clone());
     out.insert("id".into(), album["id"].clone());
-    out.insert("albumUsers".into(), json!([]));
+    let users = match album["albumUsers"].as_array() {
+        Some(users) if !redact_owner => {
+            users.iter().map(|u| json!({ "user": map_user(&u["user"]), "role": u["role"] })).collect()
+        }
+        _ => Vec::new(),
+    };
+    out.insert("albumUsers".into(), users.into());
     out.insert("shared".into(), true.into());
     out.insert("hasSharedLink".into(), true.into());
 
@@ -205,7 +212,7 @@ fn map_link(link: &Value, options: &MapOptions) -> Value {
     out.insert("expiresAt".into(), link["expiresAtIso"].clone());
     out.insert("assets".into(), assets.into());
     if link["album"].is_object() {
-        out.insert("album".into(), map_album(&link["album"]));
+        out.insert("album".into(), map_album(&link["album"], options.redact_owner));
     }
     out.insert("allowUpload".into(), link["allowUpload"].clone());
     out.insert("allowDownload".into(), link["allowDownload"].clone());
@@ -214,7 +221,8 @@ fn map_link(link: &Value, options: &MapOptions) -> Value {
     Value::Object(out)
 }
 
-const FULL: MapOptions = MapOptions { strip_metadata: false, redact_owner: false, viewer: None, with_stack: false };
+const FULL: MapOptions =
+    MapOptions { strip_metadata: false, redact_owner: false, viewer: None, with_stack: false, shared_link: false };
 
 // queries.
 
@@ -228,10 +236,12 @@ const EXIF: &str = r#"(select "asset_exif"."assetId", "asset_exif"."autoStackId"
     "asset_exif"."tags", "asset_exif"."timeZone"
   from "asset_exif" where "asset_exif"."assetId" = "asset"."id")"#;
 
-const ALBUM_OWNER: &str = r#"(select "id", "name", "email", "avatarColor", "profileImagePath", "profileChangedAt" from "user"
-    where exists (select from "album_user" where "album_user"."role" = 'owner' and "album_user"."albumId" = "album"."id"
-      and "album_user"."userId" = "user"."id")
-    and "user"."deletedAt" is null)"#;
+const ALBUM_OWNER: &str = r#"(select coalesce(json_agg(agg), '[]') from (
+    select "album_user"."role", (select to_json(obj) from (select "user"."id", "user"."name", "user"."email",
+      "user"."avatarColor", "user"."profileImagePath", "user"."profileChangedAt") as obj) as "user"
+    from "album_user" inner join "user" on "user"."id" = "album_user"."userId"
+    where "album_user"."role" = 'owner' and "album_user"."albumId" = "album"."id"
+  ) as agg)"#;
 
 /// `withSharedAssets`: the servable assets of a link, oldest first.
 fn shared_assets(exif: bool, limit: Option<u32>) -> String {
@@ -282,8 +292,8 @@ fn get_sql(sql: &mut Sql, user: Uuid, id: Uuid) {
             ) as "album_members"
             inner join "asset" on "album_members"."assetId" = "asset"."id" and "asset"."deletedAt" is null
             inner join "asset_exif" on "asset_exif"."assetId" = "asset"."id"
-          ) as "assets", to_json("owner") as "owner"
-          from "album" inner join lateral {ALBUM_OWNER} as "owner" on true
+          ) as "assets", {ALBUM_OWNER} as "albumUsers"
+          from "album"
           where "album"."id" = "shared_link"."albumId" and "album"."deletedAt" is null
         ) as "album" on true
         where "shared_link"."id" = {id}::uuid and "shared_link"."userId" = {user}::uuid
@@ -345,8 +355,8 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Share
         select {columns}, {assets} as "assets", to_json("album") as "album"
         from "shared_link"
         left join lateral (
-          select "album".*, to_json("owner") as "owner"
-          from "album" inner join lateral {ALBUM_OWNER} as "owner" on true
+          select "album".*, {ALBUM_OWNER} as "albumUsers"
+          from "album"
           where "album"."id" = "shared_link"."albumId" and "album"."deletedAt" is null
         ) as "album" on true
         where "shared_link"."userId" = {user}::uuid and ("shared_link"."type" = 'INDIVIDUAL' or "album"."id" is not null){filters}

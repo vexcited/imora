@@ -55,21 +55,31 @@ impl Colorspace {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     Jpeg,
+    Jxl,
     Webp,
 }
 
 impl Format {
     pub fn parse(value: &str) -> Self {
-        if value == "webp" { Self::Webp } else { Self::Jpeg }
+        match value {
+            "webp" => Self::Webp,
+            "jxl" => Self::Jxl,
+            _ => Self::Jpeg,
+        }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
             Self::Jpeg => "jpeg",
+            Self::Jxl => "jxl",
             Self::Webp => "webp",
         }
     }
 }
+
+/// immich's `THUMBNAIL_DECODING_TIER`: the fastest JPEG XL tier skips smoothing filters, which also
+/// keeps small thumbnails sharper.
+pub const THUMBNAIL_DECODING_TIER: i32 = 4;
 
 /// `DecodeToBufferOptions`, `TransformOptions` and the parts of `GenerateThumbnailOptions` the
 /// pipeline reads.
@@ -324,6 +334,7 @@ pub fn thumbnail(
     format: Format,
     quality: i32,
     progressive: bool,
+    decoding_tier: i32,
     output: &Path,
 ) -> anyhow::Result<()> {
     let transformed = transform(raw, options, Fit::Outside)?;
@@ -331,6 +342,7 @@ pub fn thumbnail(
     match format {
         // libvips' default subsampling, but with the threshold at 80.
         Format::Jpeg => image.jpegsave(output, quality, quality >= 80, progressive),
+        Format::Jxl => image.jxlsave(output, quality, decoding_tier),
         Format::Webp => image.webpsave(output, quality),
     }
 }
@@ -353,6 +365,7 @@ pub struct Output<'a> {
     pub format: Format,
     pub quality: i32,
     pub progressive: bool,
+    pub decoding_tier: i32,
     pub path: &'a Path,
 }
 
@@ -363,7 +376,11 @@ pub fn generate(raw: &Raw, base: &Options, outputs: &[Output]) -> anyhow::Result
     std::thread::scope(|scope| {
         let files: Vec<_> = outputs
             .iter()
-            .map(|o| scope.spawn(move || thumbnail(raw, &o.options, o.format, o.quality, o.progressive, o.path)))
+            .map(|o| {
+                scope.spawn(move || {
+                    thumbnail(raw, &o.options, o.format, o.quality, o.progressive, o.decoding_tier, o.path)
+                })
+            })
             .collect();
         let hash = thumbhash(raw, base);
         for file in files {

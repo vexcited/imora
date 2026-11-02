@@ -3,6 +3,7 @@
 
 pub mod busboy;
 use imora_core::{
+    access::{self, Permission},
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
@@ -16,7 +17,10 @@ use imora_media as media;
 pub mod multer;
 pub mod sessions;
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -325,6 +329,10 @@ pub async fn duplicate_by_header(
     let Some(checksum) = header.filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
+    // `requireAccess(AssetUpload, [auth.user.id])`, which only a shared link without uploads fails.
+    if auth.shared_link.as_ref().is_some_and(|link| !link.allow_upload) {
+        return Err(ApiError::bad_request("Not found or no asset.upload access"));
+    }
     let id = asset_id_by_checksum(&mut state.db(), auth.user.id, &from_checksum(checksum)).await?;
     Ok(id.map(|id| json!({ "status": "duplicate", "id": id })))
 }
@@ -340,6 +348,22 @@ async fn queue(state: &AppState, name: &'static str, data: Value) -> ApiResult<(
 
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// update access on the motion video, which a shared link only has on its own videos of its owner.
+async fn require_motion_access(state: &AppState, auth: &AuthContext, motion: Uuid) -> ApiResult<()> {
+    let mut db = state.db();
+    if auth.shared_link.is_none() {
+        return access::require(&mut db, auth, Permission::AssetUpdate, &[motion]).await;
+    }
+    let ids = HashSet::from([motion]);
+    let shown = access::check(&mut db, auth, Permission::AssetRead, &ids).await?;
+    let owned = access::asset_owner(&mut db, auth.user.id, &ids, false).await?;
+    if shown.contains(&motion) && owned.contains(&motion) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request("Not found or no asset.update permission"))
+    }
 }
 
 /// `onBeforeLink`: the motion part of a live photo is hidden from the timeline.
@@ -581,6 +605,7 @@ pub async fn upload_asset(
             return Err(CreateError::Other(ApiError::bad_request("Quota has been exceeded!")));
         }
         if let Some(motion) = dto.live_photo_video_id {
+            require_motion_access(state, auth, motion).await.map_err(CreateError::Other)?;
             before_link(state, auth.user.id, motion).await.map_err(CreateError::Other)?;
         }
         let id = create(state, auth.user.id, &dto, &upload).await?;

@@ -371,7 +371,7 @@ async fn image_thumbnails(
     }
 
     let progressive =
-        |section: &str, format: Format| image[section]["progressive"].as_bool() == Some(true) && format != Format::Webp;
+        |section: &str, format: Format| image[section]["progressive"].as_bool() == Some(true) && format == Format::Jpeg;
     let preview = NewFile {
         kind: "preview",
         path: image_path(state, asset, "preview", preview_format.extension(), use_edits),
@@ -428,6 +428,7 @@ async fn image_thumbnails(
                     format: thumbnail_format,
                     quality: thumbnail_q,
                     progressive: thumbnail_p,
+                    decoding_tier: sharp::THUMBNAIL_DECODING_TIER,
                     path: &thumbnail.path,
                 },
                 sharp::Output {
@@ -435,6 +436,7 @@ async fn image_thumbnails(
                     format: preview_format,
                     quality: preview_q,
                     progressive: preview_p,
+                    decoding_tier: 0,
                     path: &preview.path,
                 },
             ];
@@ -444,6 +446,7 @@ async fn image_thumbnails(
                     format: fullsize_format,
                     quality: fullsize_q,
                     progressive: fullsize_p,
+                    decoding_tier: 0,
                     path: &fullsize.path,
                 });
             }
@@ -460,7 +463,7 @@ async fn image_thumbnails(
             kind: "fullsize",
             path: image_path(state, asset, "fullsize", "jpeg", false),
             is_edited: false,
-            is_progressive: image["fullsize"]["progressive"].as_bool() == Some(true) && fullsize_format != Format::Webp,
+            is_progressive: image["fullsize"]["progressive"].as_bool() == Some(true) && fullsize_format == Format::Jpeg,
             is_transparent,
         };
         ensure_folder(&file.path)?;
@@ -504,8 +507,13 @@ async fn video_thumbnails(
     original: &Path,
 ) -> anyhow::Result<Generated> {
     let image = &config["image"];
-    let preview_format = Format::parse(image["preview"]["format"].as_str().unwrap_or("jpeg"));
-    let thumbnail_format = Format::parse(image["thumbnail"]["format"].as_str().unwrap_or("webp"));
+    // immich writes webp where jpeg xl is configured, until video thumbnails can be jpeg xl.
+    let format =
+        |section: &str, default: &str| match Format::parse(image[section]["format"].as_str().unwrap_or(default)) {
+            Format::Jxl => Format::Webp,
+            format => format,
+        };
+    let (preview_format, thumbnail_format) = (format("preview", "jpeg"), format("thumbnail", "webp"));
     let preview = NewFile {
         kind: "preview",
         path: image_path(state, asset, "preview", preview_format.extension(), false),
@@ -611,7 +619,7 @@ async fn edited_thumbnails(
         db::set_visibility(state, "asset_face", &visible, &hidden).await?;
     }
 
-    // `checkOcrVisibility` and `updateOcrVisibilities`, which rewrites the search text.
+    // `checkOcrVisibility` and `updateOcrVisibilities`, the search text from every box unless cropped.
     let ocrs = db::rows(
         state,
         r#"select "asset_ocr".* from "asset_ocr" where "asset_ocr"."assetId" = $1::uuid"#,
@@ -622,7 +630,7 @@ async fn edited_thumbnails(
     let mut texts = Vec::new();
     for ocr in &ocrs {
         let ocr_id = ocr["id"].as_str().unwrap_or_default().to_owned();
-        let text = ocr["text"].as_str().unwrap_or_default().trim().to_owned();
+        let text = ocr["text"].as_str().unwrap_or_default();
         let shown = match crop_box {
             None => ocr["isVisible"] != true,
             Some(crop) => {
@@ -637,9 +645,11 @@ async fn edited_thumbnails(
                 overlap(bx, crop) >= 0.5
             }
         };
+        if crop_box.is_none() || shown {
+            texts.extend(imora_core::text::tokenize_for_search(text));
+        }
         if shown {
             visible.push(ocr_id);
-            texts.push(text);
         } else if crop_box.is_some() {
             hidden.push(ocr_id);
         }
@@ -815,7 +825,7 @@ pub async fn person(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
             crop: Some(crop),
             affine: None,
         };
-        sharp::thumbnail(&raw, &options, Format::Jpeg, quality, false, &output)
+        sharp::thumbnail(&raw, &options, Format::Jpeg, quality, false, sharp::THUMBNAIL_DECODING_TIER, &output)
     })
     .await??;
 

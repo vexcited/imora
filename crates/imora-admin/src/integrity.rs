@@ -182,7 +182,8 @@ async fn trash_assets(state: &AppState, ids: &[String], user: &str) -> anyhow::R
     .await?;
     let assets = Value::from(ids.iter().map(|id| Value::from(id.as_str())).collect::<Vec<_>>());
     state.socket.send("on_asset_trash", user, vec![assets]);
-    Ok(())
+    let trashed: Vec<uuid::Uuid> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+    imora_core::stacks::promote_trashed_covers(&mut state.db(), &trashed).await.map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 /// `deleteIntegrityReport`: an asset goes to the trash, an asset file row goes, an untracked file is
@@ -270,7 +271,8 @@ fn is_supported(name: &str) -> bool {
     imora_media::supported_extensions().any(|extension| lower.ends_with(extension))
 }
 
-/// `walk`: fast-glob's `<folder>/**/*{extensions}` without dot files or dot folders.
+/// `walk`: fast-glob's `<folder>/**/*{extensions}` without dot files or dot folders, symbolic links
+/// left out.
 fn walk(folder: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     for entry in entries.flatten() {
@@ -279,7 +281,7 @@ fn walk(folder: &Path, out: &mut Vec<String>) {
             continue;
         }
         let path = entry.path();
-        let Ok(kind) = std::fs::metadata(&path) else { continue };
+        let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
             walk(&path, out);
         } else if kind.is_file() && is_supported(&name) {
@@ -762,6 +764,32 @@ async fn queue_locked(state: &AppState, jobs: Vec<JobItem>) -> anyhow::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn walks_without_following_symbolic_links() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("imora-integrity-walk-{}", std::process::id()));
+        let (photos, outside) = (root.join("photos"), root.join("outside"));
+        for dir in [photos.join("subfolder"), outside.join("album")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for file in [photos.join("image.jpg"), photos.join("subfolder/image.jpg"), outside.join("album/image.jpg")] {
+            std::fs::write(file, b"").unwrap();
+        }
+        symlink(outside.join("album/image.jpg"), photos.join("file-link.jpg")).unwrap();
+        symlink(outside.join("album"), photos.join("directory-link")).unwrap();
+        symlink(photos.join("subfolder"), photos.join("internal-directory-link")).unwrap();
+        symlink(outside.join("missing.jpg"), photos.join("broken-link.jpg")).unwrap();
+
+        let mut found = Vec::new();
+        walk(&photos, &mut found);
+        found.sort();
+        std::fs::remove_dir_all(&root).unwrap();
+        let expected = [photos.join("image.jpg"), photos.join("subfolder/image.jpg")];
+        assert_eq!(found, expected.map(|path| path.to_string_lossy().into_owned()));
+    }
 
     #[test]
     fn quotes_text_arrays() {

@@ -215,14 +215,19 @@ pub async fn detect(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        let matched = faces.iter().find(|existing| {
-            if existing["isPet"] == true {
-                return false;
-            }
-            let height_scale = number(&existing["imageHeight"]) / image_height;
-            let width_scale = number(&existing["imageWidth"]) / image_width;
-            iou(existing, x1 * width_scale, y1 * height_scale, x2 * width_scale, y2 * height_scale) > 0.5
-        });
+        let matches: Vec<&Value> = faces
+            .iter()
+            .filter(|existing| {
+                if existing["isPet"] == true {
+                    return false;
+                }
+                let height_scale = number(&existing["imageHeight"]) / image_height;
+                let width_scale = number(&existing["imageWidth"]) / image_width;
+                iou(existing, x1 * width_scale, y1 * height_scale, x2 * width_scale, y2 * height_scale) > 0.5
+            })
+            .collect();
+        // metadata faces win over their machine learning duplicates.
+        let matched = matches.iter().find(|face| face["sourceType"] != "machine-learning").or(matches.first());
         match matched {
             Some(existing) => {
                 let existing_id = existing["id"].as_str().unwrap_or_default().to_string();

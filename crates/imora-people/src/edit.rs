@@ -283,7 +283,7 @@ pub async fn update(
     }
     let recognition =
         imora_core::system_config::SystemConfig::load_cached(db).await?.machine_learning.facial_recognition;
-    let scannable = updated["name"].as_str().is_some_and(|name| !name.is_empty())
+    let scannable = updated["name"].as_str().is_some_and(|name| !name.trim().is_empty())
         && updated["isHidden"] != json!(true)
         && updated["type"] == json!("person");
     if recognition.suggestions_enabled() && scannable && person["name"] != updated["name"] {
@@ -394,38 +394,39 @@ pub async fn replace_face_identity(
     Ok(())
 }
 
-/// the person's own identity takes the face, `PersonService.replaceFaceIdentity`.
-async fn place_face(db: &mut imora_core::db::Db, person: Uuid, face: Uuid) -> ApiResult<Uuid> {
-    let identity = ensure_identity(db, person).await?;
-    replace_face_identity(db, face, identity, "manual").await?;
-    Ok(identity)
-}
-
-/// reassign, resolve the pending suggestion and forget negative verdicts for the new person.
-async fn reassign_face(db: &mut imora_core::db::Db, face: Uuid, person: Uuid) -> ApiResult<()> {
-    let mut sql = Sql::default();
-    let (group, id) = (sql.param(person), sql.param(face));
-    sql.push(&format!(
-        r#"update "asset_face" set "personGroupId" = {group}::uuid where "asset_face"."id" = {id}::uuid"#
-    ));
-    sql.try_execute(db).await.map_err(ApiError::internal)?;
-
-    let mut sql = Sql::default();
-    let id = sql.param(face);
-    sql.push(&format!(
-        r#"delete from "face_person_verdict" where "assetFaceId" = {id}::uuid and "status" = 'pending'"#
-    ));
-    sql.try_execute(db).await.map_err(ApiError::internal)?;
-
-    let identity = place_face(db, person, face).await?;
-
-    let mut sql = Sql::default();
-    let (id, group, identity) = (sql.param(face), sql.param(person), sql.param(identity));
-    sql.push(&format!(
-        r#"delete from "face_person_verdict" where "assetFaceId" = any(array[{id}::uuid]) and "status" in ('rejected', 'ignored')
-          and ("face_person_verdict"."personGroupId" = {group}::uuid or "face_person_verdict"."identityId" = {identity}::uuid)"#
-    ));
-    sql.try_execute(db).await.map_err(ApiError::internal)?;
+/// `FaceAssignmentService.assignFaces` for a human placement: the faces move onto the person unless
+/// `in_place`, then the ones on it take its identity as `manual`, lose their pending suggestions and the
+/// rejected or ignored verdicts against it. run it in one transaction, a face moved without its identity
+/// is resolved back to the old person by the identity backfill.
+pub async fn assign_faces(
+    tx: &mut dyn imora_core::db::Executor,
+    person: Uuid,
+    faces: &[Uuid],
+    in_place: bool,
+) -> ApiResult<()> {
+    if faces.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = faces.iter().map(Uuid::to_string).collect();
+    if !in_place {
+        let mut sql = Sql::default();
+        let (group, list) = (sql.param(person), sql.param(format!("{{{}}}", ids.join(","))));
+        sql.push(&format!(
+            r#"update "asset_face" set "personGroupId" = {group}::uuid from "asset"
+            where "asset_face"."assetId" = "asset"."id" and "asset_face"."id" = any({list}::uuid[])"#
+        ));
+        sql.try_execute(tx).await.map_err(ApiError::internal)?;
+    }
+    let identity = ensure_identity(tx, person).await?.to_string();
+    let person = person.to_string();
+    let written = crate::face_repair::replace_identities(tx, &ids, &identity, "manual", Some(&person))
+        .await
+        .map_err(ApiError::internal)?;
+    if written.is_empty() {
+        return Ok(());
+    }
+    crate::face_repair::drain_pending(tx, &written).await.map_err(ApiError::internal)?;
+    crate::face_repair::clear_negative(tx, &person, &identity, &written).await.map_err(ApiError::internal)?;
     Ok(())
 }
 
@@ -485,6 +486,7 @@ pub async fn reassign(
     access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
     let person = find_or_fail(db, id).await?;
     let mut result = Vec::new();
+    let mut faces = Vec::new();
     let mut feature: Vec<(String, (Value, Uuid))> = Vec::new();
     let mut remember = |owner: &Value, group: Uuid| {
         let key = format!("{}/{group}", owner.as_str().unwrap_or_default());
@@ -518,10 +520,13 @@ pub async fn reassign(
             {
                 remember(&other["ownerId"], group);
             }
-            reassign_face(db, face, id).await?;
+            faces.push(face);
         }
         result.push(map(&person));
     }
+    let mut tx = db.transaction().await?;
+    assign_faces(&mut tx, id, &faces, false).await?;
+    tx.commit().await?;
     let people: Vec<(Value, Uuid)> = feature.into_iter().map(|(_, p)| p).collect();
     if !people.is_empty() {
         let items = new_feature_photo(db, &people).await?;
@@ -548,7 +553,9 @@ pub async fn reassign_by_id(
     let row = sql.json_row(db).await?.ok_or_else(|| ApiError::internal("no result"))?;
     let person = find_or_fail(db, id).await?;
 
-    reassign_face(db, dto.id, id).await?;
+    let mut tx = db.transaction().await?;
+    assign_faces(&mut tx, id, &[dto.id], false).await?;
+    tx.commit().await?;
     if person["faceAssetId"].is_null() {
         let items = new_feature_photo(db, &[(person["ownerId"].clone(), id)]).await?;
         queue(jobs, items).await?;
@@ -706,7 +713,9 @@ pub async fn create_face(
         values.join(", ")
     ));
     let face = sql.uuids_column(db).await?.into_iter().next().ok_or_else(|| ApiError::internal("no result"))?;
-    place_face(db, dto.person_id, face).await?;
+    let mut tx = db.transaction().await?;
+    assign_faces(&mut tx, dto.person_id, &[face], true).await?;
+    tx.commit().await?;
     if person["faceAssetId"].is_null() {
         let items = new_feature_photo(db, &[(person["ownerId"].clone(), dto.person_id)]).await?;
         queue(jobs, items).await?;

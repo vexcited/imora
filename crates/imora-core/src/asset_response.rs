@@ -70,6 +70,20 @@ pub struct MapOptions {
     /// the auth user, favorites only show for the owner.
     pub viewer: Option<uuid::Uuid>,
     pub with_stack: bool,
+    /// a shared link sees neither the owner nor the people.
+    pub shared_link: bool,
+}
+
+impl MapOptions {
+    /// `mapAsset(asset, { auth })`: a shared link hiding metadata gets the stripped asset.
+    pub fn for_auth(auth: &crate::auth::AuthContext) -> Self {
+        Self {
+            strip_metadata: !auth.shows_metadata(),
+            viewer: Some(auth.user.id),
+            shared_link: auth.shared_link.is_some(),
+            ..Default::default()
+        }
+    }
 }
 
 /// `mapUser` on a user read from a json column.
@@ -173,7 +187,7 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     if !options.redact_owner {
         out.insert("ownerId".into(), field("ownerId"));
     }
-    if asset["owner"].is_object() {
+    if asset["owner"].is_object() && !options.shared_link {
         out.insert("owner".into(), map_user(&asset["owner"]));
     }
     out.insert("libraryId".into(), field("libraryId"));
@@ -198,7 +212,8 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     if let Some(tags) = asset["tags"].as_array() {
         out.insert("tags".into(), tags.iter().map(map_tag).collect::<Vec<_>>().into());
     }
-    out.insert("people".into(), people_from_faces(asset.get("faces")).into());
+    let people = if options.shared_link { Vec::new() } else { people_from_faces(asset.get("faces")) };
+    out.insert("people".into(), people.into());
     out.insert("checksum".into(), hex_to_base64(&asset["checksum"]).map_or(Value::Null, Value::from));
     if options.with_stack {
         out.insert("stack".into(), map_stack(&asset["stack"]));

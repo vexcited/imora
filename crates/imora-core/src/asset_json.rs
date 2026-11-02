@@ -481,7 +481,8 @@ impl<'a> AssetRow<'a> {
         });
         let mut seen: Vec<Cow<'a, str>> = Vec::new();
         let mut people = Vec::new();
-        for person in self.faces.iter().flatten().filter_map(|face| face.person.as_ref()) {
+        let faces = self.faces.iter().filter(|_| !options.shared_link).flatten();
+        for person in faces.filter_map(|face| face.person.as_ref()) {
             let Some(group) = person.person_group_id.str() else { continue };
             if !seen.contains(&group) {
                 seen.push(group);
@@ -515,7 +516,7 @@ impl<'a> AssetRow<'a> {
             id: self.id,
             created_at: self.iso_created_at.or(self.created_at),
             owner_id: (!options.redact_owner).then_some(self.owner_id),
-            owner: self.owner.as_ref().map(UserRow::map),
+            owner: self.owner.as_ref().filter(|_| !options.shared_link).map(UserRow::map),
             library_id: self.library_id,
             kind: self.kind,
             original_path: self.original_path,
@@ -581,6 +582,7 @@ mod tests {
             MapOptions { viewer: Some(viewer), with_stack: true, ..Default::default() },
             MapOptions { redact_owner: true, ..Default::default() },
             MapOptions { strip_metadata: true, with_stack: true, ..Default::default() },
+            MapOptions { viewer: Some(viewer), shared_link: true, ..Default::default() },
         ];
         let rows = rows();
         assert!(rows.len() > 500);

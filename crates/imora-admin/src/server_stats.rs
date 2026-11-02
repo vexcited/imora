@@ -107,7 +107,7 @@ pub fn storage(library: &std::path::Path) -> ApiResult<Value> {
         "diskUsagePercentage": percentage}))
 }
 
-/// total, free and available bytes, from `statvfs`.
+/// total, free and available bytes, from `statvfs`, counted in `f_frsize` blocks like Immich 3.3.
 fn disk_usage(path: &std::path::Path) -> std::io::Result<(u64, u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
@@ -115,7 +115,7 @@ fn disk_usage(path: &std::path::Path) -> std::io::Result<(u64, u64, u64)> {
     if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let block = stats.f_bsize as u64;
+    let block = stats.f_frsize as u64;
     Ok((stats.f_blocks as u64 * block, stats.f_bfree as u64 * block, stats.f_bavail as u64 * block))
 }
 

@@ -2,6 +2,7 @@
 //! needs no gallery. the sql is gallery's own database after its migrations, dumped once
 //! per vector extension. a database with tables is never touched.
 
+use std::collections::HashSet;
 use std::io::Read;
 
 use tokio_postgres::{Client, NoTls};
@@ -40,9 +41,6 @@ pub fn configured_vector_extension() -> anyhow::Result<Option<&'static str>> {
 /// creates gallery's schema when the database at `url` has no tables yet. it runs under gallery's
 /// migration lock, so a gallery or another imora starting on the same database waits for it.
 pub async fn bootstrap(url: &str) -> anyhow::Result<()> {
-    if std::env::var("DB_SKIP_MIGRATIONS").as_deref() == Ok("true") {
-        return Ok(());
-    }
     let config: tokio_postgres::Config = url.parse()?;
     let (client, connection) = config.connect(NoTls).await?;
     let connection = tokio::spawn(async move {
@@ -50,15 +48,78 @@ pub async fn bootstrap(url: &str) -> anyhow::Result<()> {
             tracing::warn!("database bootstrap connection: {error}");
         }
     });
+    let result = if std::env::var("DB_SKIP_MIGRATIONS").as_deref() == Ok("true") {
+        refuse_newer(&client).await
+    } else {
+        locked(&client).await
+    };
+    drop(client);
+    let _ = connection.await;
+    result
+}
+
+async fn locked(client: &Client) -> anyhow::Result<()> {
     client.execute("select pg_advisory_lock($1)", &[&MIGRATIONS_LOCK]).await?;
-    let result = create_if_empty(&client).await;
+    let result = create_if_empty(client).await;
     if result.is_err() {
         let _ = client.batch_execute("rollback").await;
     }
     let _ = client.execute("select pg_advisory_unlock($1)", &[&MIGRATIONS_LOCK]).await;
-    drop(client);
-    let _ = connection.await;
     result
+}
+
+/// refuses a database a release newer than gallery 5.7.0 migrated: gallery 5.9 adds its own
+/// `gallery_migrations` ledger, and any release may add a `kysely_migrations` row the dumps lack.
+/// gallery 5.7.1 added no migration.
+async fn refuse_newer(client: &Client) -> anyhow::Result<()> {
+    let row = client
+        .query_one(
+            "select current_database()::text, to_regclass('public.gallery_migrations') is not null,
+               to_regclass('public.kysely_migrations') is not null",
+            &[],
+        )
+        .await?;
+    let (database, ledger, migrated): (String, bool, bool) = (row.get(0), row.get(1), row.get(2));
+    if ledger {
+        anyhow::bail!(
+            "database {database} was migrated by a Gallery newer than 5.7.0, it has a gallery_migrations table. Imora only runs on Gallery 5.7.0's schema."
+        );
+    }
+    if !migrated {
+        return Ok(());
+    }
+    let known = known_migrations()?;
+    let unknown: Vec<String> = client
+        .query("select name::text from kysely_migrations order by name", &[])
+        .await?
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .filter(|name| !known.contains(name))
+        .collect();
+    if !unknown.is_empty() {
+        anyhow::bail!(
+            "database {database} was migrated by a release newer than Gallery 5.7.0, it has the unknown migrations {}. Imora only runs on Gallery 5.7.0's schema.",
+            unknown.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// the migrations gallery 5.7.0 ran, read from the rows of the dumps.
+fn known_migrations() -> anyhow::Result<HashSet<String>> {
+    let mut known = HashSet::new();
+    for extension in &EXTENSIONS {
+        let mut sql = String::new();
+        flate2::read::GzDecoder::new(extension.sql).read_to_string(&mut sql)?;
+        known.extend(migration_names(&sql).map(str::to_owned));
+    }
+    Ok(known)
+}
+
+fn migration_names(sql: &str) -> impl Iterator<Item = &str> {
+    sql.lines()
+        .filter_map(|line| line.strip_prefix("INSERT INTO public.kysely_migrations VALUES ('"))
+        .filter_map(|rest| rest.split_once('\'').map(|(name, _)| name))
 }
 
 async fn create_if_empty(client: &Client) -> anyhow::Result<()> {
@@ -72,6 +133,7 @@ async fn create_if_empty(client: &Client) -> anyhow::Result<()> {
     let (database, migrated, tables, version): (String, bool, bool, i32) =
         (row.get(0), row.get(1), row.get(2), row.get(3));
     if migrated {
+        refuse_newer(client).await?;
         tracing::debug!("database {database} has gallery's schema");
         return rename_upstream_function(client).await;
     }
@@ -206,5 +268,13 @@ mod tests {
             // psql's meta commands would not run through tokio-postgres.
             assert!(!sql.lines().any(|line| line.starts_with('\\')));
         }
+    }
+
+    #[test]
+    fn known() {
+        let known = known_migrations().unwrap();
+        assert_eq!(known.len(), 165);
+        assert!(known.contains("1744910873969-InitialMigration"));
+        assert!(known.contains("1793300000000-ClearPreOptionMFaceRepairScans"));
     }
 }

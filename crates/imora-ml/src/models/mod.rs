@@ -159,7 +159,7 @@ pub async fn load(
             Class::FaceDetector => Model::FaceDetector(face::Detector::load(&model_path, &settings)?),
             Class::FaceRecognizer => Model::FaceRecognizer(face::Recognizer::load(&model_path, &settings)?),
             Class::TextDetector => {
-                Model::TextDetector(ocr::Detector::load(&model_path, graph.unwrap_or(736) as usize, &settings)?)
+                Model::TextDetector(ocr::Detector::load(&model_path, graph.unwrap_or(736), &settings)?)
             }
             Class::TextRecognizer => {
                 Model::TextRecognizer(ocr::Recognizer::load(&name, &model_path, &model_dir, &settings)?)
