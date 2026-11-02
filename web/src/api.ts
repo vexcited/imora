@@ -109,6 +109,9 @@ export const auth = {
   oauthCallback: (url: string) => api<LoginResponse>("POST", "/oauth/callback", { url }),
   oauthLink: (url: string) => api<User>("POST", "/oauth/link", { url }),
   oauthUnlink: () => api<User>("POST", "/oauth/unlink"),
+  /** a one time code the imora app trades for its own session. */
+  appCode: (codeChallenge: string, redirectUri: string) =>
+    api<{ code: string }>("POST", "/auth/app/code", { codeChallenge, redirectUri }),
   /** the first account of a new server, which becomes its admin. */
   adminSignUp: (email: string, password: string, name: string) =>
     api<User>("POST", "/auth/admin-sign-up", { email, password, name }),

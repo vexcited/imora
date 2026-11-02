@@ -10,6 +10,9 @@ import Spinner from "../components/Spinner";
 import { getPublicConfig, isCancelled, passkeys, supportsPasskeys } from "../passkeys";
 import { getFeatures, getMe, getServerConfig } from "../queries";
 
+// the oauth round trip drops the query, so `continue` waits in the tab's storage meanwhile.
+const OAUTH_CONTINUE = "imora.oauthContinue";
+
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
 
 function LoginOptions() {
@@ -26,7 +29,8 @@ function LoginOptions() {
   const [error, setError] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
 
-  const next = () => continueUrl(search.continue as string | undefined);
+  let oauthContinue: string | undefined;
+  const next = () => continueUrl((search.continue as string | undefined) ?? oauthContinue);
 
   // an uninitialized server registers its admin first, a signed in visitor goes on.
   createEffect(
@@ -42,6 +46,8 @@ function LoginOptions() {
   const enterApp = (user: LoginResponse, viaOAuth = false) => {
     revalidate([getMe.key, getServerConfig.key]);
     let target = next();
+    // the app flow hands the session to the app, which onboards on its own.
+    if (target.startsWith("/auth/app?")) return navigate(target, { replace: true });
     if (!viaOAuth && user.isAdmin && !config().isOnboarded) target = "/auth/onboarding";
     else if (!viaOAuth && !user.isAdmin && user.shouldChangePassword) target = "/auth/change-password";
     else if (!user.isOnboarded) target = "/auth/onboarding";
@@ -52,6 +58,8 @@ function LoginOptions() {
     setBusy(true);
     setError(undefined);
     try {
+      if (search.continue) sessionStorage.setItem(OAUTH_CONTINUE, next());
+      else sessionStorage.removeItem(OAUTH_CONTINUE);
       const { url } = await auth.oauthAuthorize(`${window.location.origin}/auth/login`);
       window.location.href = url;
     } catch (error) {
@@ -61,6 +69,8 @@ function LoginOptions() {
   };
 
   const finishOAuth = async () => {
+    oauthContinue = sessionStorage.getItem(OAUTH_CONTINUE) ?? void 0;
+    sessionStorage.removeItem(OAUTH_CONTINUE);
     setBusy(true);
     try {
       enterApp(await auth.oauthCallback(window.location.href), true);
@@ -68,7 +78,9 @@ function LoginOptions() {
       setError(message(error));
       setBusy(false);
       // drop the used code from the address bar and stop auto launching.
-      navigate("/auth/login?autoLaunch=0", { replace: true });
+      const retry = new URLSearchParams({ autoLaunch: "0" });
+      if (oauthContinue) retry.set("continue", oauthContinue);
+      navigate(`/auth/login?${retry}`, { replace: true });
     }
   };
 

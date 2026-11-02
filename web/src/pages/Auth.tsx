@@ -8,6 +8,7 @@ import NotFound from "./NotFound";
 
 const PAGES: Record<string, Component> = {
   login: lazy(() => import("./Login")),
+  app: lazy(() => import("./AppLogin")),
   logout: lazy(() => import("./Logout")),
   register: lazy(() => import("./Register")),
   "change-password": lazy(() => import("./ChangePassword")),
