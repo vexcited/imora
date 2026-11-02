@@ -47,6 +47,14 @@ pub(super) const FEATURES: &[&str] = &[
     "sync",
     "hls",
     "passkeys",
+    "assetFavorites",
+    "adjust",
+    "trim",
+    "cleanup",
+    "searchOptions",
+    "peopleSharing",
+    "clusterGroups",
+    "spatialScene",
     // imora's own: `POST /assets/uploads` then `PATCH /assets/uploads/{id}` per chunk.
     "chunkedUploads",
 ];
