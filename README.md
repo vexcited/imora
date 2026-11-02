@@ -1,3 +1,97 @@
+# Imora
+
+High performance self-hosted photo and video management solution.
+
+## Features
+
+### Library
+
+- Timeline of every photo and video, with a drag scrubber, live updates and thumbhash placeholders.
+- Archive, favorites, recently added, trash with restore and automatic emptying, and a locked folder behind a PIN.
+- Favorites are per user: anyone can favorite a photo they can see, shared ones included.
+- Stacks, with a cover photo that moves on when the cover is trashed.
+- Multi-select with keyboard shortcuts and bulk actions: add to album, share, download, favorite, stack, change location, move to the locked folder and trash with undo.
+- Live photos, motion photos, HDR videos and RAW, HEIC, JPEG XL and every format libvips, ImageMagick and FFmpeg read.
+- Map of every geotagged photo with clusters and filters, a places page, and a geolocation utility to fix missing or wrong locations.
+- Duplicate detection with a review page that keeps the best copy, merges its metadata and stacks or trashes the rest.
+- Large files utility.
+- Library Cleanup: a daily rewind of the photos taken on this day to keep, favorite or trash, plus queues for blurry photos, screenshots, space hogs, bursts and duplicates, with undo and a review streak.
+
+### Upload and backup
+
+- Upload from the file picker, drag and drop or paste, with a progress panel.
+- Resumable chunked uploads, so large files survive a dropped connection.
+- Checksum deduplication, sidecar files and live photo pairing.
+- A native iOS app with background backup, a share extension and the full library.
+
+### Viewer and editing
+
+- Full screen viewer with zoom, swipe navigation, keyboard shortcuts and a detail panel with EXIF, camera, lens, place, people and albums.
+- Video playback with HLS streaming and transcoding.
+- Text found in photos, shown as selectable boxes and searchable.
+- Spatial Scene: photos with a clear subject turn into a 3D parallax scene that follows the mouse or the phone's tilt.
+- Non-destructive editor: crop, rotate, mirror, exposure, contrast, saturation and invert, rendered into every thumbnail and download and undoable at any time.
+- Non-destructive video trim.
+- Description, rating, date and location edits from the detail panel.
+
+### People and pets
+
+- Face detection and recognition, with people you can name, merge, hide, give a birthday and a cover face.
+- Face suggestions to review with the photo's context and keyboard shortcuts, and suggestions while naming a person that offer a merge.
+- Moving faces to another or a new person, drawing faces by hand and reassigning them.
+- People sharing within a group of users: share a person with a role, see the same human as one card, and keep names in sync.
+- Pet detection and recognition, with species.
+- Admin face cleanup: a guided scan that finds mismatched faces and proposes fixes, with a review queue.
+
+### Search
+
+- Smart search by content, with CLIP and SigLIP models.
+- Search by file name, description, path or text in photos.
+- Filters for people, places, cameras, lenses, dates, ratings, media type, favorites and archive, with live counts for every option.
+- A command palette reachable everywhere, with search modes, typed filters, recent searches and previews.
+- Automatic classification of photos into categories you configure.
+
+### Memories
+
+- On this day memories, birthday memories, trips, trip anniversaries, month recaps, themed memories and people together.
+- A story viewer with autoplay, swipe and keyboard navigation.
+
+### Albums and sharing
+
+- Albums with covers, descriptions, sorting, owners, editors and viewers.
+- Comments and likes on shared albums.
+- Public links to albums or single photos, with passwords, expiry, custom slugs, metadata visibility, download and upload permissions.
+- Visitors of a link can upload into it when allowed.
+- Email notifications for album invites and updates, with customizable templates.
+
+### Accounts and security
+
+- Password, OAuth and passkey sign in, plus PIN codes.
+- Native apps sign in through the web login, so passkeys work in them too.
+- API keys with scoped permissions, and session management with device names.
+- Storage quotas and storage labels per user.
+- In-app notifications and a realtime socket for live updates.
+
+### Administration
+
+- Onboarding for the first admin.
+- User management: create, edit, reset passwords and PIN codes, delete and restore.
+- Job queues with pause, resume, run all or missing, and per queue concurrency.
+- Server statistics and per user usage.
+- System settings for every part of the server, searchable down to each setting.
+- Storage template to organize files on disk, with a migration job.
+- Integrity checks for missing, untracked and corrupted files on a schedule, with a report.
+- Maintenance mode.
+- Nightly tasks, trash and user deletion schedules.
+
+### Machine learning and media processing
+
+- A separate machine learning service in Rust for CLIP, face recognition, OCR with PP-OCR models, pet recognition and depth estimation.
+- Runs on the CPU, CUDA, TensorRT-RTX, OpenVINO, ROCm MIGraphX and CoreML.
+- Thumbnails and previews in JPEG, WebP or JPEG XL, resampled in linear light.
+- Video transcoding to H.264, HEVC, VP9 or AV1, with NVENC, Quick Sync, VAAPI and RKMPP hardware acceleration and HDR tone mapping.
+- Reverse geocoding of places, done offline.
+
 ## Install
 
 Imora is two programs: `imora`, the server with the web app built in,
