@@ -64,13 +64,6 @@ async fn main() -> anyhow::Result<()> {
         maintenance::listen(state.clone());
         if config.workers.microservices {
             imora_assets::geodata::init(&state).await?;
-            // immich's `RenameGeoNamesCountries` migration, kept running so a library moved from gallery
-            // gets geonames' country names too.
-            let rows =
-                imora_assets::rename_countries(&mut state.db()).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
-            if rows > 0 {
-                tracing::info!("Renamed the country of {rows} rows to geonames' names");
-            }
         }
         imora_core::jobs::worker::start(state.clone(), &imora_jobs::handlers::HANDLERS);
         imora_jobs::nightly::start(state.clone());

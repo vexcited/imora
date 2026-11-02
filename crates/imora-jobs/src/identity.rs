@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::{JobItem, db, worker::JobStatus};
-use imora_core::state::AppState;
+use imora_core::{person_sidecar, state::AppState};
 
 const CHUNK: usize = 1000;
 const MAX_CONTINUATIONS: i64 = 5;
@@ -112,7 +112,7 @@ async fn backfill_person(state: &AppState, person: &Value) -> anyhow::Result<()>
         let other = row["identityId"].as_str().unwrap_or_default().to_string();
         let target = db::rows(
             state,
-            r#"select "personGroupId" from "person" where "ownerId" = $1::uuid and "identityId" = $2::uuid and "personGroupId" != $3::uuid limit 1"#,
+            r#"select "person"."personGroupId" from "person" inner join "person_identity" on "person_identity"."personGroupId" = "person"."personGroupId" where "person"."ownerId" = $1::uuid and "person_identity"."identityId" = $2::uuid and "person"."personGroupId" != $3::uuid limit 1"#,
             vec![owner.to_owned(), other.clone(), group.to_owned()],
         )
         .await?;
@@ -162,7 +162,10 @@ async fn backfill_person(state: &AppState, person: &Value) -> anyhow::Result<()>
 async fn personal_work(state: &AppState) -> anyhow::Result<bool> {
     let rows = db::rows(
         state,
-        r#"SELECT (EXISTS (SELECT 1 FROM person WHERE person."identityId" IS NULL) OR EXISTS (SELECT 1 FROM asset_face INNER JOIN asset ON asset.id = asset_face."assetId" LEFT JOIN face_identity_face ON face_identity_face."assetFaceId" = asset_face.id WHERE asset_face."personGroupId" IS NOT NULL AND asset_face."deletedAt" IS NULL AND asset_face."isVisible" = true AND asset."deletedAt" IS NULL AND face_identity_face."assetFaceId" IS NULL) OR EXISTS (SELECT 1 FROM asset_face INNER JOIN asset ON asset.id = asset_face."assetId" INNER JOIN person ON person."personGroupId" = asset_face."personGroupId" INNER JOIN face_identity_face ON face_identity_face."assetFaceId" = asset_face.id WHERE asset_face."personGroupId" IS NOT NULL AND asset_face."deletedAt" IS NULL AND asset_face."isVisible" = true AND asset."deletedAt" IS NULL AND person."identityId" IS DISTINCT FROM face_identity_face."identityId")) AS "work""#,
+        &format!(
+            r#"SELECT (EXISTS (SELECT 1 FROM person WHERE {identity} IS NULL) OR EXISTS (SELECT 1 FROM asset_face INNER JOIN asset ON asset.id = asset_face."assetId" LEFT JOIN face_identity_face ON face_identity_face."assetFaceId" = asset_face.id WHERE asset_face."personGroupId" IS NOT NULL AND asset_face."deletedAt" IS NULL AND asset_face."isVisible" = true AND asset."deletedAt" IS NULL AND face_identity_face."assetFaceId" IS NULL) OR EXISTS (SELECT 1 FROM asset_face INNER JOIN asset ON asset.id = asset_face."assetId" INNER JOIN person ON person."personGroupId" = asset_face."personGroupId" INNER JOIN face_identity_face ON face_identity_face."assetFaceId" = asset_face.id WHERE asset_face."personGroupId" IS NOT NULL AND asset_face."deletedAt" IS NULL AND asset_face."isVisible" = true AND asset."deletedAt" IS NULL AND {identity} IS DISTINCT FROM face_identity_face."identityId")) AS "work""#,
+            identity = person_sidecar::identity_id("person")
+        ),
         vec![],
     )
     .await?;
@@ -186,7 +189,11 @@ pub async fn backfill(state: AppState, data: Value) -> anyhow::Result<JobStatus>
         };
         let people = db::rows(
             &state,
-            &format!(r#"select "personGroupId", "ownerId", "identityId" from "person"{filter} order by "personGroupId" limit {}"#, CHUNK + 1),
+            &format!(
+                r#"select "personGroupId", "ownerId", {} as "identityId" from "person"{filter} order by "personGroupId" limit {}"#,
+                person_sidecar::identity_id(r#""person""#),
+                CHUNK + 1
+            ),
             params,
         )
         .await?;

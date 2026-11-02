@@ -13,6 +13,7 @@ use imora_core::{
     error::{ApiError, ApiResult},
     http::{Dto, Validator},
     jobs::{JobItem, Jobs},
+    person_sidecar,
 };
 use imora_js as js;
 
@@ -349,8 +350,10 @@ pub async fn ensure_identity(db: &mut dyn imora_core::db::Executor, person: Uuid
     let mut sql = Sql::default();
     let id = sql.param(person);
     sql.push(&format!(
-        r#"select json_build_object('identityId', "identityId", 'type', "type", 'faceAssetId', "faceAssetId")::text
-        from "person" where "personGroupId" = {id}::uuid"#
+        r#"select json_build_object('identityId', {}, 'type', {}, 'faceAssetId', "faceAssetId")::text
+        from "person" where "personGroupId" = {id}::uuid"#,
+        person_sidecar::identity_id(r#""person""#),
+        person_sidecar::kind(r#""person""#),
     ));
     let row = sql.json_row(db).await?.ok_or_else(|| ApiError::internal("no result"))?;
     if let Some(identity) = uuid_of(&row["identityId"]) {
@@ -368,9 +371,7 @@ pub async fn ensure_identity(db: &mut dyn imora_core::db::Executor, person: Uuid
     let identity = sql.uuids_column(db).await?.into_iter().next().ok_or_else(|| ApiError::internal("no result"))?;
     let mut sql = Sql::default();
     let (identity_param, id) = (sql.param(identity), sql.param(person));
-    sql.push(&format!(
-        r#"update "person" set "identityId" = {identity_param}::uuid where "personGroupId" = {id}::uuid"#
-    ));
+    sql.push(&person_sidecar::set_identity(&format!("{id}::uuid"), Some(&format!("{identity_param}::uuid"))));
     sql.try_execute(db).await.map_err(ApiError::internal)?;
     Ok(identity)
 }
@@ -468,10 +469,11 @@ fn faces_with_person(sql: &mut Sql, viewer: Uuid, filter: &str) -> String {
     let viewer = sql.param(viewer);
     format!(
         r#"select json_build_object('face', to_jsonb(q) - 'person', 'person', q."person")::text from (
-          select "asset_face".*, (select to_json(obj) from (select "person".* from "person"
+          select "asset_face".*, (select to_json(obj) from (select "person".*, {sidecars} from "person"
             where "person"."personGroupId" = "asset_face"."personGroupId"
             order by case when "person"."ownerId" = {viewer}::uuid then 0 else 1 end limit 1) as obj) as "person"
-          from "asset_face" {filter}) as q"#
+          from "asset_face" {filter}) as q"#,
+        sidecars = person_sidecar::columns(r#""person""#),
     )
 }
 

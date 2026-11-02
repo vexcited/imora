@@ -27,11 +27,17 @@ The server serves the web app it was built with: `web/dist` is compiled into the
 before a release build. `IMORA_WEB_ROOT` serves another folder instead. The server listens on 2283 unless
 `IMORA_PORT` says otherwise, the `.env` above moves it to 2284, where the web app's dev server proxies `/api`.
 
-Imora never migrates the database: the schema belongs to Immich. On a database with no tables it creates the one
-Gallery 5.7.0 creates on its first start, migration rows included, so Gallery accepts it later: Gallery's own
-database after its migrations, dumped once with pgvector and once with VectorChord into
-`crates/imora-core/src/db/bootstrap/`. Imora picks the dump like Gallery picks its extension
-(`DB_VECTOR_EXTENSION`, else VectorChord before pgvector), under Gallery's migration lock. A database with tables
-is left as it is. Queries go through tokio-postgres with a `deadpool-postgres` pool, each statement prepared once
-per connection. The auth and settings rows are plain structs with their own sql
-(`crates/imora-core/src/db/models.rs`), everything else is sql written after Gallery's queries.
+The schema is Noodle Gallery 5.10's with Immich 3.4.0-rc.1's migrations. On a database with no tables Imora first
+creates the one Gallery 5.7.0 creates on its first start, migration rows included: Gallery's own database after its
+migrations, dumped once with pgvector and once with VectorChord into `crates/imora-core/src/db/bootstrap/`. Imora
+picks the dump like Gallery picks its extension (`DB_VECTOR_EXTENSION`, else VectorChord before pgvector). Then it
+runs the migrations the database lacks like Gallery's runner, under Gallery's migration lock and in one transaction:
+upstream rows in `kysely_migrations`, fork rows in `gallery_migrations`, both in one name order
+(`crates/imora-core/src/db/migrations.rs`). The upstream migrations after Immich 3.2 and every fork migration are
+ported in `crates/imora-core/src/db/migrations/`, as the sql Gallery runs, or as rust where Gallery's migration has
+logic. A database with tables but no `kysely_migrations` is left as it is. `cargo test -p imora-core --test
+migrations -- --ignored` runs the bootstrap alone on the database in `IMORA_MIGRATE_URL`.
+
+Queries go through tokio-postgres with a `deadpool-postgres` pool, each statement prepared once per connection. The
+auth and settings rows are plain structs with their own sql (`crates/imora-core/src/db/models.rs`), everything else
+is sql written after Gallery's queries.

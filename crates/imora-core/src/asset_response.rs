@@ -6,6 +6,14 @@ use serde_json::{Map, Value, json};
 
 use imora_media as media;
 
+/// `projectedDuration`: a trimmed video shows the length of its trimmed file, which `asset.duration` is not.
+pub const PROJECTED_DURATION: &str = r#"coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration")"#;
+
+/// [`PROJECTED_DURATION`] as the key `map_asset` prefers over `duration`.
+pub fn projected_duration_column() -> String {
+    format!(r#"{PROJECTED_DURATION} as "projectedDuration""#)
+}
+
 /// `hexOrBufferToBase64` on a bytea rendered by postgres' `to_json`.
 pub fn hex_to_base64(value: &Value) -> Option<String> {
     let hex = value.as_str()?.get(2..)?;
@@ -79,7 +87,8 @@ impl MapOptions {
     pub fn for_auth(auth: &crate::auth::AuthContext) -> Self {
         Self {
             strip_metadata: !auth.shows_metadata(),
-            viewer: Some(auth.user.id),
+            // `favoriteViewerId`: a link session's user is the link owner, whose favorites stay private.
+            viewer: auth.shared_link.is_none().then_some(auth.user.id),
             shared_link: auth.shared_link.is_some(),
             ..Default::default()
         }
@@ -164,6 +173,7 @@ fn map_stack(stack: &Value) -> Value {
 /// `mapAsset`, keys gallery leaves `undefined` are left out.
 pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     let field = |key: &str| asset.get(key).cloned().unwrap_or(Value::Null);
+    let duration = asset.get("projectedDuration").cloned().unwrap_or_else(|| field("duration"));
     let name = asset["originalFileName"].as_str().unwrap_or_default();
     let thumbhash = hex_to_base64(&asset["thumbhash"]).map_or(Value::Null, Value::from);
 
@@ -174,7 +184,7 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
             "originalMimeType": media::lookup(name),
             "thumbhash": thumbhash,
             "localDateTime": field("localDateTime"),
-            "duration": field("duration"),
+            "duration": duration,
             "livePhotoVideoId": field("livePhotoVideoId"),
             "hasMetadata": false,
             "width": field("width"),
@@ -204,7 +214,7 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     out.insert("isArchived".into(), (asset["visibility"] == "archive").into());
     out.insert("isTrashed".into(), (!asset["deletedAt"].is_null()).into());
     out.insert("visibility".into(), field("visibility"));
-    out.insert("duration".into(), field("duration"));
+    out.insert("duration".into(), duration);
     if let Some(Value::Object(exif)) = asset.get("exifInfo") {
         out.insert("exifInfo".into(), map_exif(exif));
     }

@@ -423,9 +423,10 @@ async fn shared_link(state: &AppState, lookup: SharedLinkLookup, invalid: &str) 
         SharedLinkLookup::Slug(_) => "s.slug = $1",
     };
     let sql = format!(
-        r#"select s.id, s."userId", s."spaceId", s."expiresAt" is null or s."expiresAt" > now(),
+        r#"select s.id, s."userId", sls."spaceId", s."expiresAt" is null or s."expiresAt" > now(),
           s."showExif", s."allowUpload", s."allowDownload", s.password is not null
         from shared_link s left join album a on a.id = s."albumId"
+        left join shared_link_space sls on sls."sharedLinkId" = s.id
         where a."deletedAt" is null and (s.type = 'INDIVIDUAL' or a.id is not null) and {filter} limit 1"#
     );
     let row = match &lookup {

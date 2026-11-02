@@ -11,6 +11,7 @@ pub mod geodata;
 pub mod hls;
 pub mod profile_image;
 pub mod stacks;
+pub mod trim;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
@@ -18,12 +19,14 @@ use uuid::Uuid;
 
 use imora_core::{
     access::{self, Permission},
-    asset_response::{MapOptions, map_asset},
+    asset_response::{self, MapOptions, map_asset},
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
     http::{Dto, Validator},
     jobs::JobItem,
+    person_sidecar,
     state::AppState,
 };
 use imora_js as js;
@@ -135,7 +138,7 @@ const DATE_COLUMNS: [&str; 6] =
 pub fn asset_columns() -> String {
     let dates: Vec<String> =
         DATE_COLUMNS.iter().map(|c| format!(r#"{} as "iso:{c}""#, iso(&format!(r#""asset"."{c}""#)))).collect();
-    format!(r#""asset".*, {}"#, dates.join(", "))
+    format!(r#""asset".*, {}, {}"#, dates.join(", "), asset_response::projected_duration_column())
 }
 
 /// swaps the postgres json dates of the asset row for their javascript form.
@@ -157,7 +160,7 @@ pub async fn find_full(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> A
           (select coalesce(json_agg(agg), '[]') from (
             select "asset_face".*, "person" as "person" from "asset_face"
             left join lateral (
-              select "person".* from "person" where "person"."personGroupId" = "asset_face"."personGroupId"
+              select "person".*, {sidecars} from "person" where "person"."personGroupId" = "asset_face"."personGroupId"
               order by case when "person"."ownerId" = {viewer}::uuid then 0 when "person"."ownerId" = "asset"."ownerId" then 1 else 2 end
               limit 1
             ) as "person" on true
@@ -185,7 +188,8 @@ pub async fn find_full(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> A
         where "asset"."id" = {id}::uuid
         limit 1
       ) as t"#,
-        columns = asset_columns()
+        columns = asset_columns(),
+        sidecars = person_sidecar::columns(r#""person""#),
     ));
     let Some(text) = sql.text(db).await? else { return Ok(None) };
     let mut asset: Value = serde_json::from_str(&text)?;
@@ -311,61 +315,6 @@ fn country_name(code: &str) -> Option<&'static str> {
         map
     });
     COUNTRIES.get(&code.to_ascii_uppercase()).copied()
-}
-
-/// the i18n-iso-countries names gallery stored and the geonames names that replace them, immich's
-/// `RenameGeoNamesCountries` migration.
-pub const GEONAMES_RENAMES: [(&str, &str); 32] = [
-    ("Åland Islands", "Aland Islands"),
-    ("Bonaire, Sint Eustatius and Saba", "Bonaire, Saint Eustatius and Saba"),
-    ("Brunei Darussalam", "Brunei"),
-    ("Cape Verde", "Cabo Verde"),
-    ("Cocos (Keeling) Islands", "Cocos Islands"),
-    ("Cote d'Ivoire", "Ivory Coast"),
-    ("Cote D'Ivoire", "Ivory Coast"),
-    ("Curaçao", "Curacao"),
-    ("Czech Republic", "Czechia"),
-    ("Falkland Islands (Malvinas)", "Falkland Islands"),
-    ("Holy See (Vatican City State)", "Vatican"),
-    ("Islamic Republic of Iran", "Iran"),
-    ("Lao People's Democratic Republic", "Laos"),
-    ("Micronesia, Federated States of", "Micronesia"),
-    ("Moldova, Republic of", "Moldova"),
-    ("Netherlands", "The Netherlands"),
-    ("People's Republic of China", "China"),
-    ("Republic of The Gambia", "Gambia"),
-    ("Russian Federation", "Russia"),
-    ("Saint Barthélemy", "Saint Barthelemy"),
-    ("Saint Martin (French part)", "Saint Martin"),
-    ("Sint Maarten (Dutch part)", "Sint Maarten"),
-    ("State of Palestine", "Palestinian Territory"),
-    ("Syrian Arab Republic", "Syria"),
-    ("Taiwan, Province of China", "Taiwan"),
-    ("The Republic of North Macedonia", "North Macedonia"),
-    ("Timor-Leste", "Timor Leste"),
-    ("Türkiye", "Turkey"),
-    ("United Republic of Tanzania", "Tanzania"),
-    ("United States of America", "United States"),
-    ("Virgin Islands, British", "British Virgin Islands"),
-    ("Virgin Islands, U.S.", "U.S. Virgin Islands"),
-];
-
-/// rewrites the stored country names to geonames' ones. returns the rows changed.
-pub async fn rename_countries(db: &mut imora_core::db::Db) -> ApiResult<usize> {
-    let mut sql = Sql::default();
-    let values: Vec<String> =
-        GEONAMES_RENAMES.iter().map(|(old, new)| format!("({}, {})", sql.param(old), sql.param(new))).collect();
-    sql.push(&format!(
-        r#"with "renames" ("old", "new") as (values {}),
-        "exif" as (update "asset_exif" set "country" = "renames"."new" from "renames"
-            where "country" = "renames"."old" returning 1),
-        "steps" as (update "workflow_step"
-            set "config" = jsonb_set("config", '{{region,country}}', to_jsonb("renames"."new"))
-            from "renames" where "config"->'region'->>'country' = "renames"."old" returning 1)
-        select 1 from "exif" union all select 1 from "steps""#,
-        values.join(", ")
-    ));
-    sql.execute(db).await
 }
 
 /// `reverseGeocode`: the nearest populated place within 25 km, else the country around the point.
@@ -634,6 +583,20 @@ async fn owns_all(db: &mut imora_core::db::Db, auth: &AuthContext, ids: &[Uuid])
 }
 
 /// `AssetService.update`.
+/// `updateAssetFavorites`: the caller's own favorites, never the owner's on their behalf.
+pub async fn update_favorites(
+    db: &mut imora_core::db::Db,
+    auth: &AuthContext,
+    ids: &[Uuid],
+    favorite: bool,
+) -> ApiResult<()> {
+    if auth.shared_link.is_some() {
+        return Err(ApiError::bad_request("Shared link sessions cannot set favorites"));
+    }
+    access::require(db, auth, Permission::AssetRead, ids).await?;
+    favorites::set(db, auth.user.id, ids, favorite).await
+}
+
 pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateAsset) -> ApiResult<Value> {
     let db = &mut state.db();
     access::require(db, auth, Permission::AssetUpdate, &[id]).await?;
@@ -682,10 +645,11 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
 
     let prior = if dto.fields.visibility.is_some() { visibilities(db, &[id]).await? } else { HashMap::new() };
 
-    let mut sets: Vec<(&str, Option<String>, &str)> = Vec::new();
     if let Some(favorite) = dto.fields.is_favorite {
-        sets.push(("isFavorite", Some(favorite.to_string()), "::boolean"));
+        update_favorites(db, auth, &[id], favorite).await?;
     }
+
+    let mut sets: Vec<(&str, Option<String>, &str)> = Vec::new();
     if let Some(visibility) = &dto.fields.visibility {
         sets.push(("visibility", Some(visibility.clone()), "::asset_visibility_enum"));
     }
@@ -785,10 +749,11 @@ pub async fn update_all(state: &AppState, auth: &AuthContext, dto: BulkUpdate) -
 
     let prior = if fields.visibility.is_some() { visibilities(db, &ids).await? } else { HashMap::new() };
 
-    let mut sets: Vec<(&str, Option<String>, &str)> = Vec::new();
     if let Some(favorite) = fields.is_favorite {
-        sets.push(("isFavorite", Some(favorite.to_string()), "::boolean"));
+        update_favorites(db, auth, &ids, favorite).await?;
     }
+
+    let mut sets: Vec<(&str, Option<String>, &str)> = Vec::new();
     if let Some(visibility) = &fields.visibility {
         sets.push(("visibility", Some(visibility.clone()), "::asset_visibility_enum"));
     }

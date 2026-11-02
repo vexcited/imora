@@ -9,7 +9,7 @@ import IconPlayerPlay from "~icons/tabler/player-play";
 import IconPlayerPause from "~icons/tabler/player-pause";
 import { on } from "../realtime";
 import { toast } from "../components/Toast";
-import { type Asset, type Edit, edits, originalPreviewUrl } from "./api";
+import { type Asset, type Edit, edits, originalPreviewUrl, type Trim, trims } from "./api";
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Handle = "move" | "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
@@ -89,36 +89,44 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
   const turned = () => (rotation() % 180 === 0 ? original : { width: original.height, height: original.width });
 
   onSettled(() => {
-    void edits
-      .get(props.asset.id)
-      .then(({ edits: list }) => {
-        setHad(list.length > 0);
-        let [r, h, v] = [0, false, false];
-        let cropped: Rect | undefined;
-        for (const edit of list) {
-          if (edit.action === "rotate") r = edit.parameters.angle;
-          if (edit.action === "mirror" && edit.parameters.axis === "horizontal") h = !h;
-          if (edit.action === "mirror" && edit.parameters.axis === "vertical") v = !v;
-          if (edit.action === "crop") {
-            const { x, y, width, height } = edit.parameters;
-            cropped = {
-              x: x / original.width,
-              y: y / original.height,
-              w: width / original.width,
-              h: height / original.height,
-            };
+    if (video) {
+      void trims
+        .get(props.asset.id)
+        .then((trim) => {
+          if (!trim) return;
+          setHad(true);
+          setStart(trim.startTime);
+          setEnd(trim.endTime);
+        })
+        .catch(() => toast("This video's trim could not be loaded"));
+    } else {
+      void edits
+        .get(props.asset.id)
+        .then(({ edits: list }) => {
+          setHad(list.length > 0);
+          let [r, h, v] = [0, false, false];
+          let cropped: Rect | undefined;
+          for (const edit of list) {
+            if (edit.action === "rotate") r = edit.parameters.angle;
+            if (edit.action === "mirror" && edit.parameters.axis === "horizontal") h = !h;
+            if (edit.action === "mirror" && edit.parameters.axis === "vertical") v = !v;
+            if (edit.action === "crop") {
+              const { x, y, width, height } = edit.parameters;
+              cropped = {
+                x: x / original.width,
+                y: y / original.height,
+                w: width / original.width,
+                h: height / original.height,
+              };
+            }
           }
-          if (edit.action === "trim") {
-            setStart(edit.parameters.startTime);
-            setEnd(edit.parameters.endTime);
-          }
-        }
-        setRotation(r);
-        setFlipH(h);
-        setFlipV(v);
-        if (cropped) setCrop(mapRect(cropped, (x, y) => toDisplay(x, y, r, h, v)));
-      })
-      .catch(() => toast("This photo's edits could not be loaded"));
+          setRotation(r);
+          setFlipH(h);
+          setFlipV(v);
+          if (cropped) setCrop(mapRect(cropped, (x, y) => toDisplay(x, y, r, h, v)));
+        })
+        .catch(() => toast("This photo's edits could not be loaded"));
+    }
     const resize = () => setBox({ width: stage.clientWidth, height: stage.clientHeight });
     resize();
     const observer = new ResizeObserver(resize);
@@ -276,10 +284,6 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
 
   /** gallery's `getEdits`: crop in the photo's pixels, then the mirrors, then the turn. */
   const build = (): Edit[] => {
-    if (video) {
-      const whole = start() <= 0.01 && end() >= duration() - 0.01;
-      return whole || duration() === 0 ? [] : [{ action: "trim", parameters: { startTime: start(), endTime: end() } }];
-    }
     const list: Edit[] = [];
     const c = crop();
     const { width, height } = fitted();
@@ -318,16 +322,30 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
       }, timeout);
     });
 
+  /** the kept part of the video, `undefined` for the whole of it. */
+  const trimmed = (): Trim | undefined => {
+    const whole = start() <= 0.01 && end() >= duration() - 0.01;
+    return whole || duration() === 0 ? undefined : { startTime: start(), endTime: end() };
+  };
+
   const save = async () => {
-    const list = build();
-    if (list.length === 0 && !had()) {
+    const range = video ? trimmed() : undefined;
+    const list = video ? [] : build();
+    if (!range && list.length === 0 && !had()) {
       props.onClose();
       return;
     }
     setSaving(true);
     try {
       const waiting = ready(video ? 30_000 : 10_000);
-      await (list.length === 0 ? edits.remove(props.asset.id) : edits.save(props.asset.id, list));
+      const id = props.asset.id;
+      await (video
+        ? range
+          ? trims.save(id, range)
+          : trims.remove(id)
+        : list.length === 0
+          ? edits.remove(id)
+          : edits.save(id, list));
       await waiting;
       toast("Edits applied");
       props.onSaved();

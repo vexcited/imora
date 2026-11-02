@@ -16,7 +16,7 @@ pub fn enabled(config: &Value) -> bool {
 }
 
 /// a face counts as a pet's when it has a pet embedding or belongs to a pet person.
-pub const IS_PET: &str = r#"(exists (select 1 as "one" from "pet_search" where "pet_search"."faceId" = "asset_face"."id") or exists (select 1 as "one" from "person" where "person"."personGroupId" = "asset_face"."personGroupId" and "person"."type" = 'pet'))"#;
+pub const IS_PET: &str = r#"(exists (select 1 as "one" from "pet_search" where "pet_search"."faceId" = "asset_face"."id") or exists (select 1 as "one" from "person" inner join "person_pet" on "person_pet"."personGroupId" = "person"."personGroupId" where "person"."personGroupId" = "asset_face"."personGroupId"))"#;
 
 /// `vacuum(...tables)`: analyzed, then reindexed concurrently, failures logged.
 async fn vacuum(state: &AppState, tables: &[&str]) {

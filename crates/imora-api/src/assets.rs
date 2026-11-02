@@ -45,6 +45,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}", get(get_one).put(update).patch(update))
         .route("/{id}/metadata", get(metadata).put(upsert_metadata))
         .route("/{id}/edits", get(edits_get).put(edits_create).delete(edits_remove))
+        .route("/{id}/trim", get(trim_get).put(trim_set).delete(trim_remove))
         .route("/{id}/metadata/{key}", get(metadata_key).delete(delete_metadata_key))
         .route("/{id}/ocr", get(ocr))
         .route("/{id}/original", get(original))
@@ -506,6 +507,28 @@ async fn edits_remove(
     Id(id): Id,
 ) -> ApiResult<StatusCode> {
     imora_assets::edits::remove(&state, &auth, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn trim_get(State(state): State<AppState>, auth: Auth<perm::AssetEditGet>, Id(id): Id) -> ApiResult<Json<Value>> {
+    Ok(Json(imora_assets::trim::get(&mut state.db(), &auth, id).await?))
+}
+
+async fn trim_set(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditCreate>,
+    Id(id): Id,
+    Body(dto): Body<imora_assets::trim::TrimUpdate>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(imora_assets::trim::set(&state, &auth, id, dto).await?))
+}
+
+async fn trim_remove(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditDelete>,
+    Id(id): Id,
+) -> ApiResult<StatusCode> {
+    imora_assets::trim::remove(&state, &auth, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -124,6 +124,8 @@ pub struct AssetRow<'a> {
     #[serde(borrow, default)]
     duration: Field<'a>,
     #[serde(borrow, default)]
+    projected_duration: Field<'a>,
+    #[serde(borrow, default)]
     exif_info: Option<ExifRow<'a>>,
     #[serde(borrow, default)]
     live_photo_video_id: Field<'a>,
@@ -468,7 +470,7 @@ impl<'a> AssetRow<'a> {
                 original_mime_type,
                 thumbhash,
                 local_date_time,
-                duration: self.duration,
+                duration: self.projected_duration.or(self.duration),
                 live_photo_video_id: self.live_photo_video_id,
                 has_metadata: false,
                 width: self.width,
@@ -531,7 +533,7 @@ impl<'a> AssetRow<'a> {
             is_archived: self.visibility.str().is_some_and(|v| v == "archive"),
             is_trashed: !self.deleted_at.is_null(),
             visibility: self.visibility,
-            duration: self.duration,
+            duration: self.projected_duration.or(self.duration),
             exif_info: self.exif_info.as_ref(),
             live_photo_video_id: self.live_photo_video_id,
             tags: self.tags.as_ref().map(|tags| tags.iter().map(TagRow::map).collect()),

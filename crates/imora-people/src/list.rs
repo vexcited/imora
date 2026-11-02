@@ -12,6 +12,7 @@ use imora_core::{
     db::raw::{Sql, iso_sql},
     error::{ApiError, ApiResult},
     http::{Dto, Validator},
+    person_sidecar,
     spaces::has_timeline_spaces,
     system_config::SystemConfig,
 };
@@ -124,7 +125,7 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
         conditions.push(r#""person"."isHidden" = false"#.to_string());
     }
     if let Some(kind) = &dto.kind {
-        conditions.push(format!(r#""person"."type" = {}"#, sql.param(kind)));
+        conditions.push(format!("{} = {}", person_sidecar::kind(r#""person""#), sql.param(kind)));
     }
     if pet {
         conditions.push(
@@ -142,7 +143,7 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
         }
     }
     let extra = conditions.iter().map(|c| format!(" and {c}")).collect::<String>();
-    let pet_having = if pet { r#" or "person"."type" = 'pet'"# } else { "" };
+    let pet_having = if pet { format!(" or {}", person_sidecar::is_pet(r#""person""#)) } else { String::new() };
     let (limit, offset) = (sql.param(dto.size + 1), sql.param((dto.page - 1) * dto.size));
     sql.push(&format!(
         r#"with "similarity_threshold" as (select set_config('pg_trgm.word_similarity_threshold', '0.5', true) as "thresh")
@@ -198,18 +199,20 @@ async fn number_of_people(
             AND "asset"."deletedAt" IS NULL
             AND "asset_face"."deletedAt" IS NULL
             AND "asset_face"."isVisible" = true
-            AND ({kind}::text = '' OR "person"."type" = {kind}::text)
+            AND ({kind}::text = '' OR {person_kind} = {kind}::text)
             AND ({kind}::text <> 'pet' OR EXISTS (
               SELECT 1 FROM "asset_face" "pet_face"
               INNER JOIN "pet_search" ON "pet_search"."faceId" = "pet_face"."id"
               WHERE "pet_face"."personGroupId" = "person"."personGroupId")){name}
-          GROUP BY "person"."ownerId", "person"."personGroupId", "person"."type"
+          GROUP BY "person"."ownerId", "person"."personGroupId"
           HAVING NULLIF(BTRIM("person"."name"), '') IS NOT NULL
-            OR ({kind}::text = 'pet' AND "person"."type" = 'pet')
+            OR ({kind}::text = 'pet' AND {person_is_pet})
             OR COUNT("asset_face"."assetId") >= {minimum}
         )
         SELECT json_build_object('total', COUNT(*)::int, 'hidden', COUNT(*) FILTER (WHERE "isHidden" = true)::int)::text
-        FROM "eligible_people""#
+        FROM "eligible_people""#,
+        person_kind = person_sidecar::kind(r#""person""#),
+        person_is_pet = person_sidecar::is_pet(r#""person""#),
     ));
     let row = sql.json_row(db).await?.unwrap_or_default();
     Ok((row["total"].as_i64().unwrap_or(0), row["hidden"].as_i64().unwrap_or(0)))
@@ -240,14 +243,14 @@ fn accessible_ctes(user: &str, kind: &str) -> String {
           INNER JOIN pet_search ON pet_search."faceId" = face_identity_face."assetFaceId"
         ),
         accessible_profiles AS (
-          SELECT person."identityId", person.name, person."isHidden", person."isFavorite", person."updatedAt",
-            person."personGroupId" AS "profileId", person.type, 0 AS "profileRank"
+          SELECT person_identity."identityId", person.name, person."isHidden", person."isFavorite", person."updatedAt",
+            person."personGroupId" AS "profileId", {person_kind} AS type, 0 AS "profileRank"
           FROM person
+          INNER JOIN person_identity ON person_identity."personGroupId" = person."personGroupId"
           WHERE person."ownerId" = {user}::uuid
-            AND person."identityId" IS NOT NULL
-            AND EXISTS (SELECT 1 FROM accessible_faces WHERE accessible_faces."identityId" = person."identityId")
-            AND ({kind}::text = '' OR person.type = {kind}::text)
-            AND ({kind}::text <> 'pet' OR person."identityId" IN (SELECT "identityId" FROM embedded_pet_identities))
+            AND EXISTS (SELECT 1 FROM accessible_faces WHERE accessible_faces."identityId" = person_identity."identityId")
+            AND ({kind}::text = '' OR {person_kind} = {kind}::text)
+            AND ({kind}::text <> 'pet' OR person_identity."identityId" IN (SELECT "identityId" FROM embedded_pet_identities))
           UNION ALL
           SELECT shared_space_person."identityId",
             COALESCE(NULLIF(shared_space_person_alias.alias, ''), shared_space_person.name, '') AS name,
@@ -268,6 +271,7 @@ fn accessible_ctes(user: &str, kind: &str) -> String {
             AND ({kind}::text <> 'pet' OR shared_space_person."identityId" IN (SELECT "identityId" FROM embedded_pet_identities))
         )"#,
         own = own_asset(user),
+        person_kind = person_sidecar::kind("person"),
     )
 }
 
@@ -451,12 +455,14 @@ pub async fn hydrate(
         {faces_cte}
         profiles AS (
           SELECT 'user-person'::text AS "profileType", person."personGroupId" AS "profileId", NULL::uuid AS "spaceId",
-            person."identityId", person.name, person."birthDate",
+            person_identity."identityId", person.name, person."birthDate",
             CASE WHEN person."birthDate" IS NOT NULL THEN 'manual' ELSE 'none' END AS "birthDateSource",
             person."updatedAt" AS "birthDateSourceUpdatedAt", person."thumbnailPath", person."isHidden",
-            person."isFavorite", person.color, person."updatedAt", person.type, person.species, 0 AS "profileRank"
+            person."isFavorite", person.color, person."updatedAt", {person_kind} AS type, {person_species} AS species,
+            0 AS "profileRank"
           FROM person
-          INNER JOIN requested_identities ON requested_identities."identityId" = person."identityId"
+          INNER JOIN person_identity ON person_identity."personGroupId" = person."personGroupId"
+          INNER JOIN requested_identities ON requested_identities."identityId" = person_identity."identityId"
           WHERE person."ownerId" = {owner}::uuid AND ({hidden}::boolean OR person."isHidden" = false)
           UNION ALL
           SELECT 'space-person'::text AS "profileType", shared_space_person.id AS "profileId", shared_space_person."spaceId",
@@ -511,6 +517,8 @@ pub async fn hydrate(
         {count_join}
         ORDER BY requested_identities.ord"#,
         updated = iso_sql(r#"primary_profiles."updatedAt""#),
+        person_kind = person_sidecar::kind("person"),
+        person_species = person_sidecar::species("person"),
     ));
     Ok(sql.json_rows(db).await?.iter().map(map_accessible).collect())
 }
@@ -718,10 +726,11 @@ fn detected_faces(owner: &str) -> String {
 fn statistics_profiles(owner: &str) -> String {
     format!(
         r#"accessible_profiles AS (
-          SELECT person."identityId", person."isHidden", person.name, person.type
+          SELECT person_identity."identityId", person."isHidden", person.name, {person_kind} AS type
           FROM person
-          WHERE person."ownerId" = {owner}::uuid AND person."identityId" IS NOT NULL
-            AND EXISTS (SELECT 1 FROM accessible_faces WHERE accessible_faces."identityId" = person."identityId")
+          INNER JOIN person_identity ON person_identity."personGroupId" = person."personGroupId"
+          WHERE person."ownerId" = {owner}::uuid
+            AND EXISTS (SELECT 1 FROM accessible_faces WHERE accessible_faces."identityId" = person_identity."identityId")
           UNION ALL
           SELECT shared_space_person."identityId", shared_space_person."isHidden",
             COALESCE(NULLIF(shared_space_person_alias.alias, ''), shared_space_person.name, '') AS name, shared_space_person.type
@@ -735,7 +744,8 @@ fn statistics_profiles(owner: &str) -> String {
               WHERE shared_space_person_face."personId" = shared_space_person.id
                 AND profile_face."deletedAt" IS NULL AND profile_face."isVisible" = true)
             AND EXISTS (SELECT 1 FROM accessible_faces WHERE accessible_faces."identityId" = shared_space_person."identityId")
-        )"#
+        )"#,
+        person_kind = person_sidecar::kind("person"),
     )
 }
 
@@ -943,13 +953,14 @@ pub fn representative_faces_sql(sql: &mut Sql, person: Uuid, elevated: bool, fac
         r#"from "person"
         inner join "asset_face" on ("asset_face"."personGroupId" = "person"."personGroupId" or exists (
           select "face_identity_face"."assetFaceId" from "face_identity_face"
-          where "face_identity_face"."assetFaceId" = "asset_face"."id" and "face_identity_face"."identityId" = "person"."identityId"))
+          where "face_identity_face"."assetFaceId" = "asset_face"."id" and "face_identity_face"."identityId" = {identity}))
         inner join "asset" on "asset"."id" = "asset_face"."assetId"
         where "person"."personGroupId" = {person}::uuid{face} and "asset_face"."deletedAt" is null
           and "asset_face"."isVisible" = true and "asset"."deletedAt" is null and "asset"."isOffline" = false
           and not exists (select "face_identity_face"."assetFaceId" from "face_identity_face"
             where "face_identity_face"."assetFaceId" = "asset_face"."id"
-              and face_identity_face."identityId" IS DISTINCT FROM person."identityId"){locked}"#
+              and face_identity_face."identityId" IS DISTINCT FROM {identity}){locked}"#,
+        identity = person_sidecar::identity_id(r#""person""#),
     )
 }
 

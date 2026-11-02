@@ -16,14 +16,14 @@ pub async fn queue_all(state: AppState, data: Value) -> anyhow::Result<JobStatus
     if data.get("force").and_then(Value::as_bool) == Some(true) {
         db::execute(
             &state,
-            r#"update "asset_job_status" set "classifiedAt" = null where "classifiedAt" is not null"#,
+            r#"update "asset_job_status_gallery" set "classifiedAt" = null where "classifiedAt" is not null"#,
             vec![],
         )
         .await?;
     }
     let rows = db::rows(
         &state,
-        r#"select "a"."id", "a"."ownerId" from "asset_job_status" as "ajs" inner join "asset" as "a" on "a"."id" = "ajs"."assetId" inner join "smart_search" as "ss" on "ss"."assetId" = "a"."id" where "ajs"."classifiedAt" is null"#,
+        r#"select "a"."id", "a"."ownerId" from "asset_job_status" as "ajs" inner join "asset" as "a" on "a"."id" = "ajs"."assetId" inner join "smart_search" as "ss" on "ss"."assetId" = "a"."id" left join "asset_job_status_gallery" as "ajsg" on "ajsg"."assetId" = "a"."id" where "ajsg"."classifiedAt" is null"#,
         vec![],
     )
     .await?;
@@ -37,7 +37,7 @@ pub async fn queue_all(state: AppState, data: Value) -> anyhow::Result<JobStatus
 async fn set_classified(state: &AppState, id: &str) -> anyhow::Result<()> {
     db::execute(
         state,
-        r#"update "asset_job_status" set "classifiedAt" = $1::timestamptz where "assetId" = $2::uuid"#,
+        r#"insert into "asset_job_status_gallery" ("assetId", "classifiedAt") select "asset"."id", $1::timestamptz from "asset" where "asset"."id" = $2::uuid on conflict ("assetId") do update set "classifiedAt" = "excluded"."classifiedAt""#,
         vec![js::iso(jiff::Timestamp::now()), id.to_owned()],
     )
     .await?;
@@ -72,7 +72,7 @@ async fn eligible(state: &AppState, config: &Value, categories: Vec<Value>, id: 
     recognition::wait_for_completion(state, &["faceDetection", "facialRecognition"], None).await?;
     let summary = db::rows(
         state,
-        r#"select count(*) > 0 as "hasAssignedFace", count(*) filter (where btrim("person"."name") != '') > 0 as "hasNamedPerson", count(*) filter (where btrim("person"."name") != '' and "person"."isHidden" is false) > 0 as "hasNamedVisiblePerson" from "asset_face" inner join "person" on "person"."personGroupId" = "asset_face"."personGroupId" where "asset_face"."assetId" = $1::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."personGroupId" is not null and "person"."type" = 'person'"#,
+        r#"select count(*) > 0 as "hasAssignedFace", count(*) filter (where btrim("person"."name") != '') > 0 as "hasNamedPerson", count(*) filter (where btrim("person"."name") != '' and "person"."isHidden" is false) > 0 as "hasNamedVisiblePerson" from "asset_face" inner join "person" on "person"."personGroupId" = "asset_face"."personGroupId" where "asset_face"."assetId" = $1::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."personGroupId" is not null and not exists (select from "person_pet" where "person_pet"."personGroupId" = "person"."personGroupId")"#,
         vec![id.to_owned()],
     )
     .await?;

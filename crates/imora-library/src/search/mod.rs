@@ -18,6 +18,7 @@ use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
     http::RawJson,
     spaces::has_timeline_spaces,
     state::AppState,
@@ -81,7 +82,25 @@ pub async fn user_ids(
 
 /// `getTimelineSpaceIds`, which only matters when the caller has a space on their timeline.
 pub async fn timeline_spaces(db: &mut imora_core::db::Db, auth: &AuthContext, wanted: bool) -> ApiResult<()> {
-    if wanted && has_timeline_spaces(db, auth.user.id).await? {
+    scoped_spaces(db, auth, wanted, false).await
+}
+
+/// `timeline_spaces` of a search, which `favoriteScoped` widens to every space the caller belongs to.
+pub(crate) async fn scoped_spaces(
+    db: &mut imora_core::db::Db,
+    auth: &AuthContext,
+    wanted: bool,
+    favorite: bool,
+) -> ApiResult<()> {
+    if !wanted {
+        return Ok(());
+    }
+    let spaces = if favorite {
+        imora_core::spaces::has_space_membership(db, auth.user.id).await?
+    } else {
+        has_timeline_spaces(db, auth.user.id).await?
+    };
+    if spaces {
         return Err(unsupported("across shared spaces"));
     }
     Ok(())
@@ -237,6 +256,7 @@ fn options(s: &Search, auth: &AuthContext, people: &People) -> Options {
         with_people: s.with_people == Some(true),
         with_deleted: s.with_deleted == Some(true),
         viewing_user_id: Some(auth.user.id),
+        auth_user_id: auth.shared_link.is_none().then_some(auth.user.id),
         ..Default::default()
     }
 }
@@ -359,7 +379,9 @@ pub async fn metadata(db: &mut imora_core::db::Db, auth: &AuthContext, s: Search
     };
 
     let page = s.page.unwrap_or(1);
-    timeline_spaces(db, auth, s.with_shared_spaces == Some(true) || !album_ids.is_empty()).await?;
+    favorites::reject_shared_link_filter(auth.shared_link.is_some(), s.is_favorite)?;
+    let favorite = s.is_favorite == Some(true);
+    scoped_spaces(db, auth, s.with_shared_spaces == Some(true) || !album_ids.is_empty(), favorite).await?;
     let people = resolve_people(db, auth, s.person_ids.as_deref(), shared_scope(&s)).await?;
     let mut options = options(&s, auth, &people);
     options.user_ids = users;
@@ -393,7 +415,7 @@ pub async fn statistics(db: &mut imora_core::db::Db, auth: &AuthContext, s: Sear
     if s.visibility.as_deref() == Some("locked") {
         require_elevated(auth)?;
     }
-    timeline_spaces(db, auth, shared_scope(&s)).await?;
+    scoped_spaces(db, auth, shared_scope(&s), s.is_favorite == Some(true)).await?;
     let people = resolve_people(db, auth, s.person_ids.as_deref(), shared_scope(&s)).await?;
     let mut options = options(&s, auth, &people);
     options.user_ids = Some(users);
@@ -416,7 +438,7 @@ pub async fn random(db: &mut imora_core::db::Db, auth: &AuthContext, s: Search) 
     space_checks(db, auth, &s).await?;
 
     let users = user_ids(db, auth, s.visibility.as_deref()).await?;
-    timeline_spaces(db, auth, shared_scope(&s)).await?;
+    scoped_spaces(db, auth, shared_scope(&s), s.is_favorite == Some(true)).await?;
     let people = resolve_people(db, auth, s.person_ids.as_deref(), shared_scope(&s)).await?;
     let mut options = options(&s, auth, &people);
     options.user_ids = Some(users);
@@ -435,7 +457,7 @@ pub async fn large_assets(db: &mut imora_core::db::Db, auth: &AuthContext, s: Se
     space_checks(db, auth, &s).await?;
 
     let users = user_ids(db, auth, s.visibility.as_deref()).await?;
-    timeline_spaces(db, auth, shared_scope(&s)).await?;
+    scoped_spaces(db, auth, shared_scope(&s), s.is_favorite == Some(true)).await?;
     let people = resolve_people(db, auth, s.person_ids.as_deref(), shared_scope(&s)).await?;
     let mut options = options(&s, auth, &people);
     options.user_ids = Some(users);
@@ -515,7 +537,9 @@ pub async fn resolve_smart(
         return Err(ApiError::bad_request("Either `query` or `queryAssetId` must be set"));
     };
 
-    timeline_spaces(db, auth, s.with_shared_spaces == Some(true) || album_scoped).await?;
+    // the facets' favorites probe spans every space the caller belongs to, `withFavoriteSpaces`.
+    let favorite = s.is_favorite == Some(true) || (facets && s.with_shared_spaces == Some(true));
+    scoped_spaces(db, auth, s.with_shared_spaces == Some(true) || album_scoped, favorite).await?;
     let visibility = if facets { None } else { s.visibility.as_deref() };
     let users = if album_scoped { None } else { Some(user_ids(db, auth, visibility).await?) };
     let people = resolve_people(db, auth, s.person_ids.as_deref(), shared_scope(s)).await?;

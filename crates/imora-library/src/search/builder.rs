@@ -4,7 +4,7 @@
 
 use uuid::Uuid;
 
-use imora_core::db::raw::Sql;
+use imora_core::{db::raw::Sql, favorites, person_sidecar};
 
 /// the visibility modes the builder understands.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +64,8 @@ pub struct Options {
     pub with_people: bool,
     pub with_deleted: bool,
     pub viewing_user_id: Option<Uuid>,
+    /// `authUserId`, whose favorites the favorite filter reads, the owner's column without one.
+    pub auth_user_id: Option<Uuid>,
 }
 
 /// the pieces of the query, the caller adds its own selections and ordering.
@@ -124,7 +126,8 @@ pub fn faces_and_people(sql: &mut Sql, viewer: Option<Uuid>) -> String {
         None => r#"case when "person"."ownerId" = "asset"."ownerId" then 0 else 1 end"#.into(),
     };
     format!(
-        r#"(select coalesce(json_agg(agg), '[]') from (select "asset_face".*, "person" as "person" from "asset_face" left join lateral (select "person".* from "person" where "person"."personGroupId" = "asset_face"."personGroupId" order by {order} limit 1) as "person" on true where "asset_face"."assetId" = "asset"."id" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true) as agg) as "faces""#
+        r#"(select coalesce(json_agg(agg), '[]') from (select "asset_face".*, "person" as "person" from "asset_face" left join lateral (select "person".*, {sidecars} from "person" where "person"."personGroupId" = "asset_face"."personGroupId" order by {order} limit 1) as "person" on true where "asset_face"."assetId" = "asset"."id" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true) as agg) as "faces""#,
+        sidecars = person_sidecar::columns(r#""person""#),
     )
 }
 
@@ -336,8 +339,11 @@ pub fn build(sql: &mut Sql, options: &Options) -> Built {
         b.conditions.push(format!(r#""asset"."type" = {kind}"#));
     }
     if let Some(favorite) = o.is_favorite {
-        let favorite = typed(sql, favorite, "boolean");
-        b.conditions.push(format!(r#""asset"."isFavorite" = {favorite}"#));
+        let condition = match o.auth_user_id {
+            Some(user) => favorites::filter(sql, user, favorite),
+            None => format!(r#""asset"."isFavorite" = {}"#, typed(sql, favorite, "boolean")),
+        };
+        b.conditions.push(condition);
     }
     if let Some(offline) = o.is_offline {
         let offline = typed(sql, offline, "boolean");

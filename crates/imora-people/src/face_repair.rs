@@ -138,7 +138,10 @@ async fn person_tokens(state: &AppState, people: &[String]) -> anyhow::Result<Ha
     let ids = p.uuids(people);
     let rows = db::rows(
         state,
-        &format!(r#"select "personGroupId", "identityId" from "person" where "personGroupId" = any({ids})"#),
+        &format!(
+            r#"select "personGroupId", {} as "identityId" from "person" where "personGroupId" = any({ids})"#,
+            imora_core::person_sidecar::identity_id(r#""person""#)
+        ),
         p.0,
     )
     .await?;

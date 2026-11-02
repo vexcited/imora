@@ -9,6 +9,7 @@ use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
     http::{Dto, Validator},
 };
 
@@ -140,8 +141,7 @@ pub async fn markers(db: &mut imora_core::db::Db, auth: &AuthContext, dto: MapMa
         owners.extend(sharing_partners(db, me, false).await?);
     }
     let albums = if dto.with_shared_albums == Some(true) { album_ids(db, me).await? } else { Vec::new() };
-    let wants_spaces =
-        (dto.with_shared_spaces == Some(true) || dto.with_shared_albums == Some(true)) && dto.is_favorite != Some(true);
+    let wants_spaces = dto.with_shared_spaces == Some(true) || dto.with_shared_albums == Some(true);
     timeline_spaces(db, auth, wants_spaces).await?;
 
     let mut sql = Sql::default();
@@ -155,7 +155,7 @@ pub async fn markers(db: &mut imora_core::db::Db, auth: &AuthContext, dto: MapMa
         conditions.push(format!(r#""asset"."visibility" = {}::asset_visibility_enum"#, sql.param("timeline")));
     }
     if let Some(favorite) = dto.is_favorite {
-        conditions.push(format!(r#""isFavorite" = {}::bool"#, sql.param(favorite)));
+        conditions.push(favorites::filter(&mut sql, me, favorite));
     }
     if let Some(after) = date(&dto.file_created_after) {
         conditions.push(format!(r#""fileCreatedAt" >= {}::timestamptz"#, sql.param(after)));
@@ -198,7 +198,7 @@ pub async fn filtered(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Filt
         access::require(db, auth, Permission::AlbumRead, &[album]).await?;
     }
 
-    let widens = dto.with_shared_spaces == Some(true) && dto.is_favorite != Some(true);
+    let widens = dto.with_shared_spaces == Some(true);
     let tokens: Vec<String> =
         dto.person_ids.clone().unwrap_or_default().into_iter().filter(|t| !t.is_empty()).collect();
     let scoped = tokens.iter().any(|token| token.contains(':'));
@@ -221,6 +221,7 @@ pub async fn filtered(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Filt
     let options = Options {
         user_ids: dto.album_id.is_none().then(|| vec![auth.user.id]),
         album_access_is_boundary: dto.album_id.is_some(),
+        auth_user_id: Some(auth.user.id),
         person_ids,
         identity_ids,
         force_empty,

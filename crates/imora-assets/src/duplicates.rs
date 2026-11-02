@@ -11,6 +11,7 @@ use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
     http::{Dto, Validator},
     jobs::JobItem,
     state::AppState,
@@ -46,7 +47,7 @@ impl Dto for Resolve {
 }
 
 /// the asset of a duplicate group as `duplicateRepository.get` aggregates it.
-const GROUP_ASSETS: &str = r#"json_agg("asset2" order by "asset"."localDateTime" asc) as "assets" from "asset" inner join lateral (select "asset".*, to_json("asset_exif") as "exifInfo", (select coalesce(json_agg(agg), '[]') from (select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "tag_asset"."assetId" = "asset"."id") as agg) as "tags" from "asset_exif" where "asset_exif"."assetId" = "asset"."id") as "asset2" on true where "asset"."visibility" in ('archive', 'timeline')"#;
+const GROUP_ASSETS: &str = r#"json_agg("asset2" order by "asset"."localDateTime" asc) as "assets" from "asset" inner join lateral (select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration", to_json("asset_exif") as "exifInfo", (select coalesce(json_agg(agg), '[]') from (select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "tag_asset"."assetId" = "asset"."id") as agg) as "tags" from "asset_exif" where "asset_exif"."assetId" = "asset"."id") as "asset2" on true where "asset"."visibility" in ('archive', 'timeline')"#;
 
 /// javascript truthiness of a json value.
 fn truthy(value: &Value) -> bool {
@@ -196,6 +197,8 @@ async fn resolve_group(state: &AppState, auth: &AuthContext, group: &ResolveGrou
     }
 
     if keep.len() == 1 && !trash.is_empty() {
+        // other users' favorites of the trashed copies, the owner's rides on the keeper's column.
+        favorites::merge_onto(db, keep[0], &trash).await?;
         merge_into_keeper(state, db, auth, &assets, &in_group, &keep).await?;
     } else if !keep.is_empty() {
         set_assets(db, &keep, &[("duplicateId", None, "::uuid")]).await?;

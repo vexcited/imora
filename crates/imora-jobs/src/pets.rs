@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{JobItem, db, recognition, smart_search, worker::JobStatus};
-use imora_core::{db::raw::Sql, state::AppState};
+use imora_core::{db::raw::Sql, person_sidecar, state::AppState};
 use imora_js as js;
 
 fn flag(config: &Value, pointer: &str) -> bool {
@@ -34,8 +34,9 @@ async fn delete_all_pets(state: &AppState) -> anyhow::Result<()> {
     let mut tx = db.transaction().await?;
     for statement in [
         r#"delete from "asset_face" where "asset_face"."id" in (select "pet_search"."faceId" from "pet_search")"#,
-        r#"delete from "asset_face" where "asset_face"."personGroupId" in (select "person"."personGroupId" from "person" where "person"."type" = 'pet')"#,
-        r#"delete from "person" where "person"."type" = 'pet'"#,
+        r#"delete from "asset_face" where "asset_face"."personGroupId" in (select "person_pet"."personGroupId" from "person_pet")"#,
+        r#"delete from "person" where "person"."personGroupId" in (select "person_pet"."personGroupId" from "person_pet")"#,
+        r#"delete from "person_pet""#,
     ] {
         let mut sql = Sql::default();
         sql.push(statement);
@@ -59,7 +60,7 @@ pub async fn detect_queue_all(state: AppState, data: Value) -> anyhow::Result<Jo
     let sql = if force {
         r#"select "asset"."id" from "asset" where "asset"."deletedAt" is null and "asset"."visibility" != 'hidden'"#
     } else {
-        r#"select "asset"."id" from "asset" inner join "asset_job_status" on "asset_job_status"."assetId" = "asset"."id" where "asset_job_status"."petsDetectedAt" is null and "asset"."deletedAt" is null and "asset"."visibility" != 'hidden'"#
+        r#"select "asset"."id" from "asset" inner join "asset_job_status" on "asset_job_status"."assetId" = "asset"."id" left join "asset_job_status_gallery" on "asset_job_status_gallery"."assetId" = "asset"."id" where "asset_job_status_gallery"."petsDetectedAt" is null and "asset"."deletedAt" is null and "asset"."visibility" != 'hidden'"#
     };
     let rows = db::rows(&state, sql, vec![]).await?;
     for batch in rows.chunks(1000) {
@@ -69,10 +70,12 @@ pub async fn detect_queue_all(state: AppState, data: Value) -> anyhow::Result<Jo
     Ok(JobStatus::Success)
 }
 
-async fn create_person_with_group(
+/// `createWithGroup` for a pet: the person and its `person_pet` row are written together.
+async fn create_pet_with_group(
     state: &AppState,
     owner: &str,
-    columns: &[(&str, Option<&str>)],
+    name: &str,
+    species: Option<&str>,
 ) -> anyhow::Result<String> {
     let group = db::returning(
         state,
@@ -85,20 +88,20 @@ async fn create_person_with_group(
         .and_then(|g| g["id"].as_str())
         .map(str::to_string)
         .ok_or_else(|| anyhow::anyhow!("no person group"))?;
+    let mut db = state.db();
+    let mut tx = db.transaction().await?;
     let mut sql = Sql::default();
-    let mut names = vec![r#""ownerId""#.to_string()];
-    let mut values = vec![format!("{}::uuid", sql.param(owner))];
-    for (column, value) in columns {
-        names.push(format!("\"{column}\""));
-        values.push(match value {
-            Some(v) => sql.param(v),
-            None => "null".into(),
-        });
-    }
-    names.push(r#""personGroupId""#.into());
-    values.push(format!("{}::uuid", sql.param(&group)));
-    sql.push(&format!(r#"insert into "person" ({}) values ({})"#, names.join(", "), values.join(", ")));
-    sql.try_execute(&mut state.db()).await.map_err(|e| anyhow::anyhow!(e))?;
+    let (owner, name, group_param) = (sql.param(owner), sql.param(name), sql.param(&group));
+    sql.push(&format!(
+        r#"insert into "person" ("ownerId", "name", "personGroupId") values ({owner}::uuid, {name}, {group_param}::uuid)"#
+    ));
+    sql.try_execute(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
+    let mut sql = Sql::default();
+    let group_param = format!("{}::uuid", sql.param(&group));
+    let species = species.map(|species| sql.param(species)).unwrap_or_else(|| "NULL".into());
+    sql.push(&person_sidecar::set_pet(&group_param, Some(&species)));
+    sql.try_execute(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
+    tx.commit().await?;
     Ok(group)
 }
 
@@ -147,20 +150,13 @@ async fn write_buckets(
             None => {
                 let existing = db::rows(
                     state,
-                    r#"select "person".* from "person" where "person"."ownerId" = $1::uuid and "person"."type" = 'pet' and "person"."species" = $2"#,
+                    r#"select "person"."personGroupId" from "person" inner join "person_pet" on "person_pet"."personGroupId" = "person"."personGroupId" where "person"."ownerId" = $1::uuid and "person_pet"."species" = $2"#,
                     vec![owner.to_owned(), label.clone()],
                 )
                 .await?;
                 let group = match existing.first().and_then(|p| p["personGroupId"].as_str()) {
                     Some(group) => group.to_string(),
-                    None => {
-                        create_person_with_group(
-                            state,
-                            owner,
-                            &[("name", Some(&label)), ("type", Some("pet")), ("species", Some(&label))],
-                        )
-                        .await?
-                    }
+                    None => create_pet_with_group(state, owner, &label, Some(&label)).await?,
                 };
                 cache.push((label.clone(), group.clone()));
                 group
@@ -307,7 +303,7 @@ pub async fn detect(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         }
         db::execute(
             &state,
-            r#"insert into "asset_job_status" ("assetId", "petsDetectedAt") values ($1::uuid, $2::timestamptz) on conflict ("assetId") do update set "petsDetectedAt" = "excluded"."petsDetectedAt""#,
+            r#"insert into "asset_job_status_gallery" ("assetId", "petsDetectedAt") select "asset"."id", $2::timestamptz from "asset" where "asset"."id" = $1::uuid on conflict ("assetId") do update set "petsDetectedAt" = "excluded"."petsDetectedAt""#,
             vec![id.clone(), js::iso(jiff::Timestamp::now())],
         )
         .await?;
@@ -358,7 +354,7 @@ pub async fn recognize_queue_all(state: AppState, data: Value) -> anyhow::Result
         if data.get("nightly").and_then(Value::as_bool) == Some(true) {
             let latest = db::rows(
                 &state,
-                r#"select max("asset_job_status"."petsDetectedAt") as "latestDate" from "asset_job_status""#,
+                r#"select max("asset_job_status_gallery"."petsDetectedAt") as "latestDate" from "asset_job_status_gallery""#,
                 vec![],
             )
             .await?;
@@ -520,14 +516,7 @@ pub async fn recognize(state: AppState, data: Value) -> anyhow::Result<JobStatus
             .and_then(Value::as_str)
             .map(str::to_string)
             .or_else(|| face["petSearch"]["species"].as_str().map(str::to_string));
-        group = Some(
-            create_person_with_group(
-                &state,
-                &owner,
-                &[("type", Some("pet")), ("species", species.as_deref()), ("name", Some(""))],
-            )
-            .await?,
-        );
+        group = Some(create_pet_with_group(&state, &owner, "", species.as_deref()).await?);
     }
     let Some(group) = group else {
         return Ok(JobStatus::Skipped);
@@ -573,7 +562,7 @@ async fn purge_recognition_artifacts(state: &AppState) -> anyhow::Result<()> {
     .try_execute(&mut tx)
     .await
     .map_err(|e| anyhow::anyhow!(e))?;
-    let orphaned = run(r#"select "person"."personGroupId"::text, "person"."identityId"::text from "person" where "person"."type" = 'pet' and not exists (select 1 as "one" from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId")"#.into())
+    let orphaned = run(r#"select "person"."personGroupId"::text, (select "person_identity"."identityId" from "person_identity" where "person_identity"."personGroupId" = "person"."personGroupId")::text from "person" inner join "person_pet" on "person_pet"."personGroupId" = "person"."personGroupId" where not exists (select 1 as "one" from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId")"#.into())
         .try_text_rows(&mut tx)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;

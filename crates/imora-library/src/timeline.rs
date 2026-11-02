@@ -12,6 +12,7 @@ use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
     http::{Dto, Validator},
 };
 use imora_js as js;
@@ -155,12 +156,19 @@ struct Options {
     /// a person token the caller cannot reach empties the timeline instead of widening it.
     force_empty: bool,
     tag_ids: Vec<Uuid>,
+    /// `authUserId`, whose favorites the favorite filter reads.
+    auth_user: Uuid,
 }
 
 /// what gallery does with shared spaces is not implemented, so requests that
 /// would involve one fail instead of answering with a different asset set.
 fn unsupported(what: &str) -> ApiError {
     ApiError::unsupported(&format!("timeline {what}"))
+}
+
+/// `isFavoritesAcrossScope`: the favorites screen may leave the visibility unset on a widened browse.
+fn favorites_across_scope(dto: &TimeBucketQuery) -> bool {
+    dto.is_favorite == Some(true) && dto.visibility.is_none()
 }
 
 /// `timeBucketChecks`, which also fills in the default `userId`.
@@ -206,18 +214,17 @@ async fn checks(db: &mut imora_core::db::Db, auth: &AuthContext, dto: &mut TimeB
         dto.with_coordinates = Some(false);
     }
 
-    let archived = matches!(visibility, Some("archive") | None);
-    let favorite = dto.is_favorite.is_some();
+    favorites::reject_shared_link_filter(auth.shared_link.is_some(), dto.is_favorite)?;
+    // favorites are the caller's own, so they compose with partners and spaces.
+    let archived = visibility == Some("archive") || (visibility.is_none() && !favorites_across_scope(dto));
     let trashed = dto.is_trashed == Some(true);
-    if dto.with_partners == Some(true) && (visibility == Some("locked") || archived || favorite || trashed) {
+    if dto.with_partners == Some(true) && (visibility == Some("locked") || archived || trashed) {
         return Err(ApiError::bad_request(
-            "withPartners is only supported for non-archived, non-trashed, non-favorited, non-locked assets",
+            "withPartners is only supported for non-archived, non-trashed, non-locked assets",
         ));
     }
-    if dto.with_shared_spaces == Some(true) && (archived || favorite || trashed) {
-        return Err(ApiError::bad_request(
-            "withSharedSpaces is only supported for non-archived, non-trashed, non-favorited assets",
-        ));
+    if dto.with_shared_spaces == Some(true) && (archived || trashed) {
+        return Err(ApiError::bad_request("withSharedSpaces is only supported for non-archived, non-trashed assets"));
     }
 
     Ok(())
@@ -303,7 +310,7 @@ async fn options(db: &mut imora_core::db::Db, auth: &AuthContext, dto: TimeBucke
         }
     }
 
-    Ok(Options { query: dto, user_ids, person_ids, identity_ids, force_empty, tag_ids })
+    Ok(Options { query: dto, user_ids, person_ids, identity_ids, force_empty, tag_ids, auth_user: auth.user.id })
 }
 
 fn escape_like(value: &str) -> String {
@@ -414,6 +421,11 @@ fn filters<'a>(sql: &mut Sql, options: &'a Options, viewer: Option<Uuid>) -> Api
             conditions.push(format!(r#""asset"."visibility" = {}::asset_visibility_enum"#, sql.param(visibility)))
         }
     }
+    // `withOwnArchiveOnly`: an unset visibility on a widened browse admits only the caller's own archive.
+    if q.visibility.is_none() && (q.with_partners == Some(true) || q.with_shared_spaces == Some(true)) {
+        let user = sql.param(options.auth_user);
+        conditions.push(format!(r#"("asset"."visibility" != 'archive' or "asset"."ownerId" = {user}::uuid)"#));
+    }
 
     if let Some(owner_id) = q.owner_id {
         conditions.push(format!(r#""asset"."ownerId" = {}::uuid"#, sql.param(owner_id)));
@@ -473,7 +485,7 @@ fn filters<'a>(sql: &mut Sql, options: &'a Options, viewer: Option<Uuid>) -> Api
     }
 
     if let Some(favorite) = q.is_favorite {
-        conditions.push(format!(r#""asset"."isFavorite" = {}::boolean"#, sql.param(favorite)));
+        conditions.push(favorites::filter(sql, options.auth_user, favorite));
     }
     if let Some(asset_type) = &q.asset_type {
         conditions.push(format!(r#""asset"."type" = {}"#, sql.param(asset_type)));
@@ -591,8 +603,8 @@ pub async fn bucket(db: &mut imora_core::db::Db, auth: &AuthContext, query: Time
     sql.push(&format!(
         r#"with "filtered" as (select "asset"."id" from "asset"{joins} where {conditions}),
         "cte" as (
-          select "asset"."duration", "asset"."id", "asset"."visibility",
-            asset."isFavorite" and asset."ownerId" = {user}::uuid as "isFavorite",
+          select coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "duration", "asset"."id", "asset"."visibility",
+            {favorite} as "isFavorite",
             asset.type = 'IMAGE' as "isImage",
             asset."deletedAt" is not null as "isTrashed",
             "asset"."livePhotoVideoId",
@@ -629,6 +641,7 @@ pub async fn bucket(db: &mut imora_core::db::Db, auth: &AuthContext, query: Time
         )
         select to_json(agg)::text as "assets" from "agg""#,
         conditions = conditions.join(" and "),
+        favorite = favorites::exists_for(&format!("{user}::uuid"), r#""asset"."id""#),
         place_columns = if places { r#", "asset_exif"."city", "asset_exif"."country""# } else { "" },
         place_aggs = if places {
             r#", coalesce(array_agg("city"), '{}') as "city", coalesce(array_agg("country"), '{}') as "country""#

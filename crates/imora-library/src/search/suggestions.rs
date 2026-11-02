@@ -7,13 +7,14 @@ use uuid::Uuid;
 use super::{
     asset_filter::AssetFilter,
     builder::{self, SPACE_VISIBILITY_GATE, Visibility},
-    date, elevated, resolve_people, space_scope, timeline_spaces, user_ids,
+    date, elevated, resolve_people, scoped_spaces, space_scope, timeline_spaces, user_ids,
 };
 use imora_core::{
     access::{self, Permission},
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
 };
 
 use crate::search::dto::Suggestions;
@@ -41,6 +42,8 @@ struct Filters {
     is_favorite: Option<bool>,
     is_not_in_album: bool,
     is_in_album: bool,
+    /// whose favorites the favorite filter reads.
+    user: Uuid,
 }
 
 fn non_empty(value: &Option<String>) -> Option<&str> {
@@ -118,7 +121,7 @@ fn filtered_ids<'a>(sql: &mut Sql, users: &[Uuid], f: &'a Filters) -> String {
         conditions.push(format!(r#""asset"."type" = {}"#, sql.param(kind)));
     }
     if let Some(favorite) = f.is_favorite {
-        conditions.push(format!(r#""asset"."isFavorite" = {}::boolean"#, sql.param(favorite)));
+        conditions.push(favorites::filter(sql, f.user, favorite));
     }
     format!(r#"select "asset"."id" from "asset" {} where {}"#, joins.join(" "), conditions.join(" and "))
 }
@@ -158,11 +161,18 @@ async fn filters(db: &mut imora_core::db::Db, auth: &AuthContext, s: &Suggestion
         is_favorite: s.is_favorite,
         is_not_in_album: s.is_not_in_album == Some(true),
         is_in_album: s.is_in_album == Some(true),
+        user: auth.user.id,
     })
 }
 
 /// the scope checks `getSearchSuggestions` and `getFilterSuggestions` share.
-async fn checks(db: &mut imora_core::db::Db, auth: &AuthContext, s: &Suggestions) -> ApiResult<Vec<Uuid>> {
+/// `favorite_spaces`: the hasFavorites probe spans every space the caller belongs to, `withFavoriteSpaces`.
+async fn checks(
+    db: &mut imora_core::db::Db,
+    auth: &AuthContext,
+    s: &Suggestions,
+    favorite_spaces: bool,
+) -> ApiResult<Vec<Uuid>> {
     let with_shared = s.with_shared_spaces == Some(true);
     if s.album_id.is_some() && s.space_id.is_some() {
         return Err(ApiError::bad_request("Cannot use albumId with spaceId"));
@@ -179,13 +189,13 @@ async fn checks(db: &mut imora_core::db::Db, auth: &AuthContext, s: &Suggestions
         space_scope(db, auth, space).await?;
     }
     let users = user_ids(db, auth, None).await?;
-    timeline_spaces(db, auth, with_shared || s.album_id.is_some()).await?;
+    scoped_spaces(db, auth, with_shared || s.album_id.is_some(), favorite_spaces && with_shared).await?;
     Ok(users)
 }
 
 /// `getSearchSuggestions`.
 pub async fn search_suggestions(db: &mut imora_core::db::Db, auth: &AuthContext, s: Suggestions) -> ApiResult<Value> {
-    let users = checks(db, auth, &s).await?;
+    let users = checks(db, auth, &s, false).await?;
     let f = filters(db, auth, &s).await?;
     let without = |clear: &dyn Fn(&mut Filters)| {
         let mut f = f.clone();
@@ -297,9 +307,15 @@ async fn media_types(db: &mut imora_core::db::Db, users: &[Uuid], f: &Filters) -
     Ok(types.into())
 }
 
-async fn exists(db: &mut imora_core::db::Db, users: &[Uuid], f: &Filters, condition: &str) -> ApiResult<bool> {
+async fn exists(
+    db: &mut imora_core::db::Db,
+    users: &[Uuid],
+    f: &Filters,
+    condition: &(dyn Fn(&mut Sql) -> String + Sync),
+) -> ApiResult<bool> {
     let mut sql = Sql::default();
     let ids = filtered_ids(&mut sql, users, f);
+    let condition = condition(&mut sql);
     sql.push(&format!(
         r#"select "asset"."id"::text from "asset" where "asset"."id" in ({ids}) and {condition} limit 1"#
     ));
@@ -310,7 +326,7 @@ const IN_ALBUM: &str = r#"exists (select from "album_asset" where "album_asset".
 
 /// `getFilterSuggestions`, every list excluding its own filter.
 pub async fn filter_suggestions(db: &mut imora_core::db::Db, auth: &AuthContext, s: Suggestions) -> ApiResult<Value> {
-    let users = checks(db, auth, &s).await?;
+    let users = checks(db, auth, &s, true).await?;
     let f = filters(db, auth, &s).await?;
     let without = |clear: &dyn Fn(&mut Filters)| {
         let mut f = f.clone();
@@ -352,13 +368,13 @@ pub async fn filter_suggestions(db: &mut imora_core::db::Db, auth: &AuthContext,
     let ratings = ratings(db, &users, &without(&|f| f.rating = None)).await?;
     let media_types = media_types(db, &users, &without(&|f| f.media_type = None)).await?;
     let favorites = without(&|f| f.is_favorite = None);
-    let has_favorites = exists(db, &users, &favorites, r#""asset"."isFavorite" = true"#).await?;
+    let has_favorites = exists(db, &users, &favorites, &|sql| favorites::filter(sql, f.user, true)).await?;
     let albums = without(&|f| {
         f.is_in_album = false;
         f.is_not_in_album = false;
     });
-    let in_album = exists(db, &users, &albums, IN_ALBUM).await?;
-    let not_in_album = exists(db, &users, &albums, &format!("not {IN_ALBUM}")).await?;
+    let in_album = exists(db, &users, &albums, &|_| IN_ALBUM.into()).await?;
+    let not_in_album = exists(db, &users, &albums, &|_| format!("not {IN_ALBUM}")).await?;
 
     Ok(json!({
         "countries": countries,

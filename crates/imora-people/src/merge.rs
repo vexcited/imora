@@ -17,6 +17,7 @@ use imora_core::{
     error::{ApiError, ApiResult},
     http::{Dto, Validator},
     jobs::{JobItem, Jobs},
+    person_sidecar,
 };
 
 /// `MergePersonDto`.
@@ -96,13 +97,14 @@ async fn profiles(
     let mut sql = Sql::default();
     let filter = match people {
         Some(ids) => format!(r#""person"."personGroupId" = any({})"#, sql.uuids(ids)),
-        None => format!(r#""person"."identityId" = any({})"#, sql.uuids(identities)),
+        None => format!(r#""person_identity"."identityId" = any({})"#, sql.uuids(identities)),
     };
     sql.push(&format!(
-        r#"select json_build_object('id', "person"."personGroupId", 'owner', "person"."ownerId", 'identity', "person"."identityId",
+        r#"select json_build_object('id', "person"."personGroupId", 'owner', "person"."ownerId", 'identity', "person_identity"."identityId",
           'name', "person"."name", 'faceCount', (select count(*)::int as "faceCount" from "asset_face"
             where "asset_face"."personGroupId" = "person"."personGroupId"))::text
-        from "person" where {filter}"#
+        from "person" left join "person_identity" on "person_identity"."personGroupId" = "person"."personGroupId"
+        where {filter}"#
     ));
     let rows = sql.json_rows(tx).await?;
     if people.is_none() {
@@ -245,8 +247,9 @@ async fn merge_profile(
     let ids = sql.uuids(&[source, target]);
     sql.push(&format!(
         r#"select json_build_object('id', "personGroupId", 'name', "name", 'birthDate', to_char("birthDate", 'YYYY-MM-DD'),
-          'color', "color", 'species', "species", 'faceAssetId', "faceAssetId", 'thumbnailPath', "thumbnailPath")::text
-        from "person" where "personGroupId" = any({ids})"#
+          'color', "color", 'species', {}, 'faceAssetId', "faceAssetId", 'thumbnailPath', "thumbnailPath")::text
+        from "person" where "personGroupId" = any({ids})"#,
+        person_sidecar::species(r#""person""#)
     ));
     let rows = sql.json_rows(tx).await?;
     let row = |id: Uuid| rows.iter().find(|r| uuid_of(&r["id"]) == Some(id)).cloned();
@@ -256,7 +259,13 @@ async fn merge_profile(
     let blank = |value: &Value| value.as_str().is_none_or(|s| s.trim().is_empty());
 
     let mut sql = Sql::default();
-    let mut sets = vec![format!(r#""identityId" = {}::uuid"#, sql.param(identity))];
+    let (group, identity) = (sql.param(target), sql.param(identity));
+    sql.push(&person_sidecar::set_identity(&format!("{group}::uuid"), Some(&format!("{identity}::uuid"))));
+    sql.try_execute(tx).await.map_err(ApiError::internal)?;
+
+    let mut sql = Sql::default();
+    // the survivor is always touched, as when its identity lived on the row.
+    let mut sets = vec![r#""name" = "person"."name""#.to_string()];
     if blank(&target_row["name"]) && !blank(&source_row["name"]) {
         sets.push(format!(r#""name" = {}"#, sql.param(source_row["name"].as_str().unwrap_or_default())));
     }
@@ -266,14 +275,20 @@ async fn merge_profile(
             sql.param(source_row["birthDate"].as_str().unwrap_or_default())
         ));
     }
-    for key in ["color", "species"] {
-        if blank(&target_row[key]) && !blank(&source_row[key]) {
-            sets.push(format!(r#""{key}" = {}"#, sql.param(source_row[key].as_str().unwrap_or_default())));
-        }
+    if blank(&target_row["color"]) && !blank(&source_row["color"]) {
+        sets.push(format!(r#""color" = {}"#, sql.param(source_row["color"].as_str().unwrap_or_default())));
     }
     let target_param = sql.param(target);
     sql.push(&format!(r#"update "person" set {} where "personGroupId" = {target_param}::uuid"#, sets.join(", ")));
     sql.try_execute(tx).await.map_err(ApiError::internal)?;
+
+    // only lands when the survivor is a pet, its species lives on its `person_pet` row.
+    if blank(&target_row["species"]) && !blank(&source_row["species"]) {
+        let mut sql = Sql::default();
+        let (species, group) = (sql.param(source_row["species"].as_str().unwrap_or_default()), sql.param(target));
+        sql.push(&format!(r#"update "person_pet" set "species" = {species} where "personGroupId" = {group}::uuid"#));
+        sql.try_execute(tx).await.map_err(ApiError::internal)?;
+    }
 
     execute(
         tx,
@@ -434,28 +449,54 @@ async fn merge_identities(tx: &mut dyn imora_core::db::Executor, target: Uuid, s
     let (id, list) = (sql.param(target), sql.uuids(&sources));
     sql.push(&format!(
         r#"select "source_person"."personGroupId" from "person" as "source_person"
+        inner join "person_identity" as "source_identity" on "source_identity"."personGroupId" = "source_person"."personGroupId"
         inner join "person" as "target_person" on "target_person"."ownerId" = "source_person"."ownerId"
-          and "target_person"."identityId" = {id}::uuid
-        where "source_person"."identityId" = any({list})"#
+        inner join "person_identity" as "target_identity" on "target_identity"."personGroupId" = "target_person"."personGroupId"
+          and "target_identity"."identityId" = {id}::uuid
+        where "source_identity"."identityId" = any({list})"#
     ));
     if !sql.uuids_column(tx).await?.is_empty() {
         return Err(ApiError::internal("Cannot merge face identities with unresolved profile conflicts"));
     }
 
-    for table in ["face_identity_face", "person", "shared_space_person", "face_person_verdict"] {
+    let mut sql = Sql::default();
+    let mut all = sources.clone();
+    all.push(target);
+    let list = sql.uuids(&all);
+    sql.push(&person_sidecar::clear_orphan_identities(&list));
+    sql.try_execute(tx).await.map_err(ApiError::internal)?;
+    for table in ["face_identity_face", "person_identity", "shared_space_person", "face_person_verdict"] {
         let mut sql = Sql::default();
         let (id, list) = (sql.param(target), sql.uuids(&sources));
         sql.push(&format!(r#"update "{table}" set "identityId" = {id}::uuid where "identityId" = any({list})"#));
         sql.try_execute(tx).await.map_err(ApiError::internal)?;
         if table == "shared_space_person" {
-            for retype in ["person", "shared_space_person"] {
-                let mut sql = Sql::default();
-                let (kind_param, id) = (sql.param(&kind), sql.param(target));
-                sql.push(&format!(
-                    r#"update "{retype}" set "type" = {kind_param} where "identityId" = {id}::uuid and "type" != {kind_param}"#
-                ));
-                sql.try_execute(tx).await.map_err(ApiError::internal)?;
-            }
+            // a person's type is its `person_pet` row, the retyped people are touched so sync delivers them again.
+            let mut sql = Sql::default();
+            let id = sql.param(target);
+            let retype = if kind == "pet" {
+                format!(
+                    r#"insert into "person_pet" ("personGroupId") select "person_identity"."personGroupId" from "person_identity"
+                    inner join "person" on "person"."personGroupId" = "person_identity"."personGroupId"
+                    where "person_identity"."identityId" = {id}::uuid on conflict do nothing returning "personGroupId""#
+                )
+            } else {
+                format!(
+                    r#"delete from "person_pet" where "personGroupId" in (select "personGroupId" from "person_identity"
+                    where "identityId" = {id}::uuid) returning "personGroupId""#
+                )
+            };
+            sql.push(&format!(
+                r#"with "retyped" as ({retype})
+                update "person" set "name" = "person"."name" where "personGroupId" in (select "personGroupId" from "retyped")"#
+            ));
+            sql.try_execute(tx).await.map_err(ApiError::internal)?;
+            let mut sql = Sql::default();
+            let (kind_param, id) = (sql.param(&kind), sql.param(target));
+            sql.push(&format!(
+                r#"update "shared_space_person" set "type" = {kind_param} where "identityId" = {id}::uuid and "type" != {kind_param}"#
+            ));
+            sql.try_execute(tx).await.map_err(ApiError::internal)?;
         }
     }
 
@@ -463,7 +504,8 @@ async fn merge_identities(tx: &mut dyn imora_core::db::Executor, target: Uuid, s
     let list = sql.uuids(&sources);
     sql.push(&format!(
         r#"delete from "face_identity" where "id" in (select "face_identity"."id" from "face_identity"
-          left join "person" on "person"."identityId" = "face_identity"."id"
+          left join "person_identity" on "person_identity"."identityId" = "face_identity"."id"
+          left join "person" on "person"."personGroupId" = "person_identity"."personGroupId"
           left join "shared_space_person" on "shared_space_person"."identityId" = "face_identity"."id"
           left join "face_identity_face" on "face_identity_face"."identityId" = "face_identity"."id"
           where "face_identity"."id" = any({list}) and "person"."personGroupId" is null
@@ -511,7 +553,7 @@ async fn execute_plan(tx: &mut dyn imora_core::db::Executor, plan: &Plan) -> Api
     for person in &plan.repoints {
         let mut sql = Sql::default();
         let (identity, id) = (sql.param(plan.target_identity), sql.param(person));
-        sql.push(&format!(r#"update "person" set "identityId" = {identity}::uuid where "personGroupId" = {id}::uuid"#));
+        sql.push(&person_sidecar::set_identity(&format!("{id}::uuid"), Some(&format!("{identity}::uuid"))));
         sql.try_execute(tx).await.map_err(ApiError::internal)?;
     }
     merge_identities(tx, plan.target_identity, &plan.source_identities).await?;
@@ -713,9 +755,11 @@ pub async fn detach(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext
     let mut sql = Sql::default();
     let (id, user) = (sql.param(dto.profile.id), sql.param(actor));
     sql.push(&format!(
-        r#"select json_build_object('identityId', "person"."identityId", 'representativeFaceId', "person"."faceAssetId",
+        r#"select json_build_object('identityId', "person_identity"."identityId", 'representativeFaceId', "person"."faceAssetId",
           'identityType', "face_identity"."type")::text
-        from "person" inner join "face_identity" on "face_identity"."id" = "person"."identityId"
+        from "person"
+        inner join "person_identity" on "person_identity"."personGroupId" = "person"."personGroupId"
+        inner join "face_identity" on "face_identity"."id" = "person_identity"."identityId"
         where "person"."personGroupId" = {id}::uuid and "person"."ownerId" = {user}::uuid"#
     ));
     let profile = sql.json_row(db).await?.filter(|p| !p["identityId"].is_null()).ok_or_else(not_found)?;
@@ -764,9 +808,7 @@ pub async fn detach(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext
         sql.uuids_column(&mut tx).await?.into_iter().next().ok_or_else(|| ApiError::internal("no result"))?;
     let mut sql = Sql::default();
     let (identity_param, id) = (sql.param(identity), sql.param(dto.profile.id));
-    sql.push(&format!(
-        r#"update "person" set "identityId" = {identity_param}::uuid where "personGroupId" = {id}::uuid"#
-    ));
+    sql.push(&person_sidecar::set_identity(&format!("{id}::uuid"), Some(&format!("{identity_param}::uuid"))));
     sql.try_execute(&mut tx).await.map_err(ApiError::internal)?;
 
     let faces = face_ids(&mut tx, dto.profile.id).await?;

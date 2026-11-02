@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod bootstrap;
+mod migrations;
 pub mod models;
 mod pool;
 pub mod raw;

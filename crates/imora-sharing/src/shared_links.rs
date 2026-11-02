@@ -253,7 +253,7 @@ fn shared_assets(exif: bool, limit: Option<u32>) -> String {
     let limit = limit.map(|n| format!(" limit {n}")).unwrap_or_default();
     format!(
         r#"(select coalesce(json_agg(agg), '[]') from (
-          select "asset".*{column} from "shared_link_asset"
+          select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration"{column} from "shared_link_asset"
           inner join "asset" on "asset"."id" = "shared_link_asset"."assetId"{join}
           where "shared_link"."id" = "shared_link_asset"."sharedLinkId" and "asset"."deletedAt" is null
             and {SHARED_LINK_ASSET_SERVABLE}
@@ -270,6 +270,7 @@ fn get_sql(sql: &mut Sql, user: Uuid, id: Uuid) {
         r#"select row_to_json(t)::text from (
         select {columns}, {assets} as "assets", to_json("album") as "album"
         from "shared_link"
+        left join "shared_link_space" on "shared_link_space"."sharedLinkId" = "shared_link"."id"
         left join lateral (
           select "album".*, (
             select case when count(*) = 0 then null else json_build_object(
@@ -285,9 +286,9 @@ fn get_sql(sql: &mut Sql, user: Uuid, id: Uuid) {
                 and "shared_space_album"."spaceId" = "album_space_asset"."spaceId"
               inner join "asset" on "asset"."id" = "album_space_asset"."assetId"
               where "asset"."visibility" in ('archive', 'timeline') and "album_space_asset"."albumId" = "album"."id"
-                and "album_space_asset"."spaceId" = "shared_link"."spaceId"
+                and "album_space_asset"."spaceId" = "shared_link_space"."spaceId"
                 and exists (select 1 as "exists" from "shared_space_member"
-                  where "shared_space_member"."spaceId" = "shared_link"."spaceId" and "shared_space_member"."userId" = "shared_link"."userId"
+                  where "shared_space_member"."spaceId" = "shared_link_space"."spaceId" and "shared_space_member"."userId" = "shared_link"."userId"
                     and "shared_space_member"."role" in ('owner', 'editor'))
             ) as "album_members"
             inner join "asset" on "album_members"."assetId" = "asset"."id" and "asset"."deletedAt" is null
@@ -326,7 +327,7 @@ async fn saved(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Value> {
         from "shared_link"
         left join "shared_link_asset" on "shared_link_asset"."sharedLinkId" = "shared_link"."id"
         left join lateral (
-          select "asset".* from "asset" inner join lateral {EXIF} as "exifInfo" on true
+          select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration" from "asset" inner join lateral {EXIF} as "exifInfo" on true
           where "asset"."id" = "shared_link_asset"."assetId"
         ) as "assets" on true
         where "shared_link"."id" = {id}::uuid
@@ -354,6 +355,7 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Share
         r#"select row_to_json(t)::text from (
         select {columns}, {assets} as "assets", to_json("album") as "album"
         from "shared_link"
+        left join "shared_link_space" on "shared_link_space"."sharedLinkId" = "shared_link"."id"
         left join lateral (
           select "album".*, {ALBUM_OWNER} as "albumUsers"
           from "album"
@@ -508,11 +510,10 @@ pub async fn create(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Shared
         format!("{}::boolean", sql.param(allow_download)),
         format!("{}::boolean", sql.param(show_exif)),
         nullable(&mut sql, dto.slug.flatten().filter(|s| !s.is_empty()).as_deref()),
-        "null".into(),
     ];
     sql.push(&format!(
         r#"insert into "shared_link" ("key", "userId", "type", "albumId", "description", "password", "expiresAt",
-          "allowUpload", "allowDownload", "showExif", "slug", "spaceId") values ({}) returning "id""#,
+          "allowUpload", "allowDownload", "showExif", "slug") values ({}) returning "id""#,
         columns.join(", ")
     ));
     let mut rows = sql.try_text_rows(db).await.map_err(slug_error)?;

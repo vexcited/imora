@@ -1,6 +1,6 @@
 // the endpoints behind the asset viewer.
 
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { UserSummary } from "../albums/api";
 import { personThumbnail } from "../people/api";
 import type { ShareAuth } from "../sharing/api";
@@ -126,13 +126,25 @@ export const stacks = {
 export type Edit =
   | { action: "crop"; parameters: { x: number; y: number; width: number; height: number } }
   | { action: "rotate"; parameters: { angle: 0 | 90 | 180 | 270 } }
-  | { action: "mirror"; parameters: { axis: "horizontal" | "vertical" } }
-  | { action: "trim"; parameters: { startTime: number; endTime: number } };
+  | { action: "mirror"; parameters: { axis: "horizontal" | "vertical" } };
 
 export const edits = {
   get: (id: string) => api<{ assetId: string; edits: Edit[] }>("GET", `/assets/${id}/edits`),
   save: (id: string, list: Edit[]) => api<unknown>("PUT", `/assets/${id}/edits`, { edits: list }),
   remove: (id: string) => api<void>("DELETE", `/assets/${id}/edits`),
+};
+
+export type Trim = { startTime: number; endTime: number };
+
+/** `/assets/:id/trim`, the part of the original a video keeps, `null` when it is not trimmed. */
+export const trims = {
+  get: (id: string) =>
+    api<Trim & { originalDuration: number }>("GET", `/assets/${id}/trim`).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }),
+  save: (id: string, trim: Trim) => api<unknown>("PUT", `/assets/${id}/trim`, trim),
+  remove: (id: string) => api<void>("DELETE", `/assets/${id}/trim`),
 };
 
 /** the photo as uploaded, what the editor works from. */

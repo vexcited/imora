@@ -12,6 +12,7 @@ use imora_core::{
     db::raw::{Sql, iso_sql},
     error::{ApiError, ApiResult},
     http::{Dto, Validator},
+    person_sidecar,
     system_config::SystemConfig,
 };
 
@@ -68,8 +69,10 @@ pub async fn list(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, dto
     let mut sql = Sql::default();
     let group = sql.param(id);
     sql.push(&format!(
-        r#"select json_build_object('identityId', "person"."identityId")::text from "person"
-        where "person"."personGroupId" = {group}::uuid and BTRIM("person"."name") <> '' and "person"."isHidden" = false and "person"."type" = 'person'"#
+        r#"select json_build_object('identityId', {})::text from "person"
+        where "person"."personGroupId" = {group}::uuid and BTRIM("person"."name") <> '' and "person"."isHidden" = false and not {}"#,
+        person_sidecar::identity_id(r#""person""#),
+        person_sidecar::is_pet(r#""person""#),
     ));
     let Some(scannable) = sql.json_row(db).await? else {
         return Ok(empty);
@@ -149,7 +152,10 @@ pub async fn confirm(
     let mut tx = db.transaction().await?;
     let mut sql = Sql::default();
     let (group, face_param) = (sql.param(id), sql.param(face));
-    let negative = format!(r#""neg"."personGroupId" = {group}::uuid or "neg"."identityId" = "person"."identityId""#);
+    let negative = format!(
+        r#""neg"."personGroupId" = {group}::uuid or "neg"."identityId" = {}"#,
+        person_sidecar::identity_id(r#""person""#)
+    );
     let conditions = eligible(&mut sql, config.max_distance, config.suggestions.max_distance, &negative);
     sql.push(&format!(
         r#"delete from "face_person_verdict" where "id" in (select "fpv"."id" as "id" from "face_person_verdict" as "fpv"

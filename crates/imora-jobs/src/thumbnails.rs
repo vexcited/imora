@@ -914,8 +914,20 @@ pub async fn edit(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         .unwrap_or_default();
     let is_video = asset["type"] == "VIDEO";
 
-    if is_video && let Some(trim) = edits.iter().find(|e| e["action"] == "trim") {
-        return video_trim(&state, &asset, &config, trim, &original, &edited_files).await;
+    let trim = if is_video {
+        db::rows(
+            &state,
+            r#"select "asset_video_trim"."startTime", "asset_video_trim"."endTime" from "asset_video_trim" where "asset_video_trim"."assetId" = $1::uuid"#,
+            vec![id.clone()],
+        )
+        .await?
+        .into_iter()
+        .next()
+    } else {
+        None
+    };
+    if let Some(trim) = trim {
+        return video_trim(&state, &asset, &config, &trim, &original, &edited_files).await;
     }
 
     if is_video && edits.is_empty() {
@@ -978,8 +990,8 @@ async fn video_trim(
 ) -> anyhow::Result<JobStatus> {
     let id = asset["id"].as_str().unwrap_or_default().to_owned();
     let owner = asset["ownerId"].as_str().unwrap_or_default();
-    let start = trim["parameters"]["startTime"].as_f64().unwrap_or(0.0);
-    let end = trim["parameters"]["endTime"].as_f64().unwrap_or(0.0);
+    let start = trim["startTime"].as_f64().unwrap_or(0.0);
+    let end = trim["endTime"].as_f64().unwrap_or(0.0);
     let duration = end - start;
     let number = |n: f64| if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") };
 
@@ -1033,9 +1045,10 @@ async fn video_trim(
         }];
         files.extend(generated.files);
         sync_files(state, &id, edited_files, &files).await?;
+        // `setDuration`: the asset update bumps updateId, so clients sync the projected duration again.
         db::execute(
             state,
-            r#"update "asset" set "id" = $1::uuid, "duration" = $2::integer where "id" = $1::uuid"#,
+            r#"with "trim" as (update "asset_video_trim" set "duration" = $2::integer where "assetId" = $1::uuid returning "assetId") update "asset" set "isEdited" = true where "id" in (select "trim"."assetId" from "trim")"#,
             vec![id.clone(), new_duration.to_string()],
         )
         .await?;

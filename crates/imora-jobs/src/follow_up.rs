@@ -129,6 +129,9 @@ async fn upload_events(state: &AppState, id: &str) -> anyhow::Result<()> {
         ] {
             ready.insert(key.into(), asset[key].clone());
         }
+        if let Some(duration) = asset.get("projectedDuration") {
+            ready.insert("duration".into(), duration.clone());
+        }
         let date = |key: &str| {
             exif[key]
                 .as_str()
@@ -178,7 +181,7 @@ pub async fn after_edit(state: &AppState, data: &Value) -> anyhow::Result<()> {
     let rows = super::db::rows(
         state,
         &format!(
-            r#"select "id", "ownerId", "originalFileName", encode("thumbhash", 'base64') as "thumbhash", encode("checksum", 'base64') as "checksum", {} as "fileCreatedAt", {} as "fileModifiedAt", {} as "createdAt", {} as "localDateTime", "duration", "type", {} as "deletedAt", "isFavorite", "visibility", "livePhotoVideoId", "stackId", "libraryId", "width", "height", "isEdited" from "asset" where "asset"."id" = $1::uuid limit 1"#,
+            r#"select "id", "ownerId", "originalFileName", encode("thumbhash", 'base64') as "thumbhash", encode("checksum", 'base64') as "checksum", {} as "fileCreatedAt", {} as "fileModifiedAt", {} as "createdAt", {} as "localDateTime", coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "duration", "type", {} as "deletedAt", "isFavorite", "visibility", "livePhotoVideoId", "stackId", "libraryId", "width", "height", "isEdited" from "asset" where "asset"."id" = $1::uuid limit 1"#,
             iso(r#""fileCreatedAt""#),
             iso(r#""fileModifiedAt""#),
             iso(r#""createdAt""#),

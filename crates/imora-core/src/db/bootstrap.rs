@@ -1,11 +1,8 @@
-//! sets up an empty database the way gallery 5.7.0 does on its first start, so a fresh install
-//! needs no gallery. the sql is gallery's own database after its migrations, dumped once
-//! per vector extension. a database with tables is never touched.
-
-use std::collections::HashSet;
 use std::io::Read;
 
 use tokio_postgres::{Client, NoTls};
+
+use super::migrations;
 
 /// `DatabaseLock.Migrations`, held by gallery while it migrates.
 const MIGRATIONS_LOCK: i64 = 200;
@@ -38,8 +35,10 @@ pub fn configured_vector_extension() -> anyhow::Result<Option<&'static str>> {
     }
 }
 
-/// creates gallery's schema when the database at `url` has no tables yet. it runs under gallery's
-/// migration lock, so a gallery or another imora starting on the same database waits for it.
+/// brings the database at `url` to imora's schema, noodle gallery 5.10's with immich 3.4.0-rc.1's migrations:
+/// an empty database gets gallery 5.7.0's schema first, then the migrations gallery and immich have since
+/// run. it all runs under gallery's migration lock and in one transaction, so a gallery or another imora
+/// starting on the same database waits for it, and a failure leaves the database as it was.
 pub async fn bootstrap(url: &str) -> anyhow::Result<()> {
     let config: tokio_postgres::Config = url.parse()?;
     let (client, connection) = config.connect(NoTls).await?;
@@ -49,7 +48,7 @@ pub async fn bootstrap(url: &str) -> anyhow::Result<()> {
         }
     });
     let result = if std::env::var("DB_SKIP_MIGRATIONS").as_deref() == Ok("true") {
-        refuse_newer(&client).await
+        migrations::check(&client).await
     } else {
         locked(&client).await
     };
@@ -60,7 +59,7 @@ pub async fn bootstrap(url: &str) -> anyhow::Result<()> {
 
 async fn locked(client: &Client) -> anyhow::Result<()> {
     client.execute("select pg_advisory_lock($1)", &[&MIGRATIONS_LOCK]).await?;
-    let result = create_if_empty(client).await;
+    let result = prepare(client).await;
     if result.is_err() {
         let _ = client.batch_execute("rollback").await;
     }
@@ -68,61 +67,7 @@ async fn locked(client: &Client) -> anyhow::Result<()> {
     result
 }
 
-/// refuses a database a release newer than gallery 5.7.0 migrated: gallery 5.9 adds its own
-/// `gallery_migrations` ledger, and any release may add a `kysely_migrations` row the dumps lack.
-/// gallery 5.7.1 added no migration.
-async fn refuse_newer(client: &Client) -> anyhow::Result<()> {
-    let row = client
-        .query_one(
-            "select current_database()::text, to_regclass('public.gallery_migrations') is not null,
-               to_regclass('public.kysely_migrations') is not null",
-            &[],
-        )
-        .await?;
-    let (database, ledger, migrated): (String, bool, bool) = (row.get(0), row.get(1), row.get(2));
-    if ledger {
-        anyhow::bail!(
-            "database {database} was migrated by a Gallery newer than 5.7.0, it has a gallery_migrations table. Imora only runs on Gallery 5.7.0's schema."
-        );
-    }
-    if !migrated {
-        return Ok(());
-    }
-    let known = known_migrations()?;
-    let unknown: Vec<String> = client
-        .query("select name::text from kysely_migrations order by name", &[])
-        .await?
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .filter(|name| !known.contains(name))
-        .collect();
-    if !unknown.is_empty() {
-        anyhow::bail!(
-            "database {database} was migrated by a release newer than Gallery 5.7.0, it has the unknown migrations {}. Imora only runs on Gallery 5.7.0's schema.",
-            unknown.join(", ")
-        );
-    }
-    Ok(())
-}
-
-/// the migrations gallery 5.7.0 ran, read from the rows of the dumps.
-fn known_migrations() -> anyhow::Result<HashSet<String>> {
-    let mut known = HashSet::new();
-    for extension in &EXTENSIONS {
-        let mut sql = String::new();
-        flate2::read::GzDecoder::new(extension.sql).read_to_string(&mut sql)?;
-        known.extend(migration_names(&sql).map(str::to_owned));
-    }
-    Ok(known)
-}
-
-fn migration_names(sql: &str) -> impl Iterator<Item = &str> {
-    sql.lines()
-        .filter_map(|line| line.strip_prefix("INSERT INTO public.kysely_migrations VALUES ('"))
-        .filter_map(|rest| rest.split_once('\'').map(|(name, _)| name))
-}
-
-async fn create_if_empty(client: &Client) -> anyhow::Result<()> {
+async fn prepare(client: &Client) -> anyhow::Result<()> {
     let row = client
         .query_one(
             "select current_database()::text, to_regclass('public.kysely_migrations') is not null,
@@ -132,12 +77,7 @@ async fn create_if_empty(client: &Client) -> anyhow::Result<()> {
         .await?;
     let (database, migrated, tables, version): (String, bool, bool, i32) =
         (row.get(0), row.get(1), row.get(2), row.get(3));
-    if migrated {
-        refuse_newer(client).await?;
-        tracing::debug!("database {database} has gallery's schema");
-        return rename_upstream_function(client).await;
-    }
-    if tables {
+    if !migrated && tables {
         tracing::warn!("database {database} has tables but not gallery's schema, imora leaves it as it is");
         return Ok(());
     }
@@ -147,19 +87,51 @@ async fn create_if_empty(client: &Client) -> anyhow::Result<()> {
         );
     }
 
-    let extension = vector_extension(client).await?;
-    let mut sql = String::new();
-    flate2::read::GzDecoder::new(extension.sql).read_to_string(&mut sql)?;
-    tracing::info!("database {database} is empty, creating gallery 5.7.0's schema with {}", extension.label);
+    let extension = if migrated { chosen_extension(client).await? } else { vector_extension(client).await? };
     client.batch_execute("begin").await?;
-    client.batch_execute(&sql).await?;
+    if !migrated {
+        let mut sql = String::new();
+        flate2::read::GzDecoder::new(extension.sql).read_to_string(&mut sql)?;
+        tracing::info!("database {database} is empty, creating gallery 5.7.0's schema with {}", extension.label);
+        client.batch_execute(&sql).await?;
+        // the dump empties the search path for the session. `DisablePostgresJit` is one of its rows, but a role
+        // setting is no part of a schema dump.
+        client.batch_execute("reset all; alter role current_user set jit = off").await?;
+    }
+    rename_upstream_function(client).await?;
+    let context = migrations::Context { vector_extension: extension.name };
+    let count = migrations::migrate(client, &context).await?;
     client.batch_execute("commit").await?;
-    tracing::info!("created gallery 5.7.0's schema in database {database}");
+    if count > 0 {
+        tracing::info!("ran {count} migrations on database {database}");
+    } else {
+        tracing::debug!("database {database} is up to date");
+    }
     Ok(())
 }
 
-/// an immich or gallery database calls its uuid function `immich_uuid_v7`: renamed `imora_uuid_v7`,
-/// with the trigger functions and the schema tool's override that call it.
+/// the names of the migrations gallery 5.7.0 had run, the rows of the dumps.
+pub(super) fn dump_migrations() -> anyhow::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for extension in &EXTENSIONS {
+        let mut sql = String::new();
+        flate2::read::GzDecoder::new(extension.sql).read_to_string(&mut sql)?;
+        names.extend(migration_names(&sql).map(str::to_owned));
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+fn migration_names(sql: &str) -> impl Iterator<Item = &str> {
+    sql.lines()
+        .filter_map(|line| line.strip_prefix("INSERT INTO public.kysely_migrations VALUES ('"))
+        .filter_map(|rest| rest.split_once('\'').map(|(name, _)| name))
+}
+
+/// an immich or gallery database calls its uuid function `immich_uuid_v7`: renamed `imora_uuid_v7`, with the
+/// functions and the schema tool's overrides that call it. the migrations call it by imora's name. imora
+/// before its migrations renamed only the function's own override row.
 async fn rename_upstream_function(client: &Client) -> anyhow::Result<()> {
     let row = client
         .query_one(
@@ -169,31 +141,46 @@ async fn rename_upstream_function(client: &Client) -> anyhow::Result<()> {
         )
         .await?;
     let (upstream, ours): (bool, bool) = (row.get(0), row.get(1));
-    if !upstream || ours {
-        return Ok(());
+    if upstream && !ours {
+        client
+            .batch_execute(
+                "alter function immich_uuid_v7 rename to imora_uuid_v7;
+                do $$
+                declare f oid;
+                begin
+                  for f in select p.oid from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                    where n.nspname = 'public' and p.prosrc like '%immich_uuid_v7%' loop
+                    execute replace(pg_get_functiondef(f), 'immich_uuid_v7', 'imora_uuid_v7');
+                  end loop;
+                end $$;",
+            )
+            .await?;
+        tracing::info!("renamed the database function immich_uuid_v7 to imora_uuid_v7");
     }
-    client
-        .batch_execute(
-            "begin;
-            alter function immich_uuid_v7 rename to imora_uuid_v7;
-            do $$
-            declare f oid;
-            begin
-              for f in select p.oid from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-                where n.nspname = 'public' and p.prosrc like '%immich_uuid_v7%' loop
-                execute replace(pg_get_functiondef(f), 'immich_uuid_v7', 'imora_uuid_v7');
-              end loop;
-              if to_regclass('public.migration_overrides') is not null then
-                update migration_overrides set name = 'function_imora_uuid_v7',
+    if (upstream || ours) && migrations::table_exists(client, "migration_overrides").await? {
+        client
+            .batch_execute(
+                "update migration_overrides set name = replace(name, 'immich_uuid_v7', 'imora_uuid_v7'),
                   value = replace(value::text, 'immich_uuid_v7', 'imora_uuid_v7')::jsonb
-                  where name = 'function_immich_uuid_v7';
-              end if;
-            end $$;
-            commit;",
-        )
-        .await?;
-    tracing::info!("renamed the database function immich_uuid_v7 to imora_uuid_v7");
+                  where name like '%immich_uuid_v7%' or value::text like '%immich_uuid_v7%'",
+            )
+            .await?;
+    }
     Ok(())
+}
+
+/// `getVectorExtension`: `DB_VECTOR_EXTENSION`, else the first of gallery's extensions postgres has.
+async fn chosen_extension(client: &Client) -> anyhow::Result<&'static Extension> {
+    if let Some(name) = configured_vector_extension()? {
+        return Ok(EXTENSIONS.iter().find(|e| e.name == name).expect("a known extension"));
+    }
+    let rows =
+        client.query("select name::text from pg_available_extensions where name in ('vchord', 'vector')", &[]).await?;
+    let available: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    EXTENSIONS
+        .iter()
+        .find(|e| available.iter().any(|name| name == e.name))
+        .ok_or_else(|| anyhow::anyhow!("No vector extension found. Available extensions: vchord, vector"))
 }
 
 /// `getVectorExtension` and the version checks of `DatabaseService.onBootstrap`.
@@ -272,9 +259,9 @@ mod tests {
 
     #[test]
     fn known() {
-        let known = known_migrations().unwrap();
+        let known = dump_migrations().unwrap();
         assert_eq!(known.len(), 165);
-        assert!(known.contains("1744910873969-InitialMigration"));
-        assert!(known.contains("1793300000000-ClearPreOptionMFaceRepairScans"));
+        assert!(known.iter().any(|name| name == "1744910873969-InitialMigration"));
+        assert!(known.iter().any(|name| name == "1793300000000-ClearPreOptionMFaceRepairScans"));
     }
 }

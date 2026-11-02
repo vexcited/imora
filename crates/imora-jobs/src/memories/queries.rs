@@ -10,7 +10,7 @@ use super::{
     trip::Cluster,
 };
 use crate::db;
-use imora_core::{db::raw::Sql, state::AppState};
+use imora_core::{db::raw::Sql, favorites, state::AppState};
 use imora_js as js;
 
 /// `AssetFileType.Preview`: memories only hold assets that have a preview.
@@ -378,7 +378,7 @@ pub async fn assets_for_period(state: &AppState, owner: &str, period: Period<'_>
         filters.push_str(r#" and extract(day from (asset."localDateTime" at time zone 'UTC'))::int = $3::int"#);
     }
     if period.favorites_only {
-        filters.push_str(r#" and "asset"."isFavorite" = true"#);
+        filters.push_str(&format!(" and {}", favorites::exists_for("$1::uuid", r#""asset"."id""#)));
     }
     if period.videos_only {
         filters.push_str(r#" and "asset"."type" = 'VIDEO'"#);
@@ -386,8 +386,9 @@ pub async fn assets_for_period(state: &AppState, owner: &str, period: Period<'_>
     let rows = db::rows(
         state,
         &format!(
-            r#"select "asset"."id", "asset"."localDateTime", "asset"."isFavorite", "asset"."type", "asset"."duration", "asset_exif"."country" as "country", "asset_exif"."city" as "city", extract(year from (asset."localDateTime" at time zone 'UTC'))::int as "year" from "asset" left join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where "asset"."ownerId" = $1::uuid and "asset"."visibility" = 'timeline' and "asset"."deletedAt" is null and "asset"."localDateTime" <= $2::timestamptz and extract(month from (asset."localDateTime" at time zone 'UTC'))::int in ({}){filters} and {PREVIEWABLE} order by "asset"."localDateTime" asc"#,
-            months(period.months)
+            r#"select "asset"."id", "asset"."localDateTime", {favorite} as "isFavorite", "asset"."type", "asset"."duration", "asset_exif"."country" as "country", "asset_exif"."city" as "city", extract(year from (asset."localDateTime" at time zone 'UTC'))::int as "year" from "asset" left join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where "asset"."ownerId" = $1::uuid and "asset"."visibility" = 'timeline' and "asset"."deletedAt" is null and "asset"."localDateTime" <= $2::timestamptz and extract(month from (asset."localDateTime" at time zone 'UTC'))::int in ({}){filters} and {PREVIEWABLE} order by "asset"."localDateTime" asc"#,
+            months(period.months),
+            favorite = favorites::exists_for("$1::uuid", r#""asset"."id""#),
         ),
         params,
     )
@@ -492,7 +493,7 @@ pub async fn dormant_people(
     let rows = db::rows(
         state,
         &format!(
-            r#"select "person"."personGroupId" as "id", "person"."name" from "person" inner join "asset_face" on "asset_face"."personGroupId" = "person"."personGroupId" inner join "asset" on "asset"."id" = "asset_face"."assetId" where "person"."ownerId" = $1::uuid and "person"."type" = 'person' and "person"."name" != '' and "person"."isHidden" = false and "asset_face"."deletedAt" is null and "asset_face"."isVisible" = true and "asset"."ownerId" = $1::uuid and "asset"."visibility" = 'timeline' and "asset"."deletedAt" is null and {PREVIEWABLE} group by "person"."personGroupId", "person"."name" having max("asset"."localDateTime") < $2::timestamptz and count(distinct ("asset"."id")) >= $3::int8 order by count(distinct ("asset"."id")) desc, "person"."personGroupId" asc limit $4::int8"#
+            r#"select "person"."personGroupId" as "id", "person"."name" from "person" inner join "asset_face" on "asset_face"."personGroupId" = "person"."personGroupId" inner join "asset" on "asset"."id" = "asset_face"."assetId" where "person"."ownerId" = $1::uuid and not exists (select from "person_pet" where "person_pet"."personGroupId" = "person"."personGroupId") and "person"."name" != '' and "person"."isHidden" = false and "asset_face"."deletedAt" is null and "asset_face"."isVisible" = true and "asset"."ownerId" = $1::uuid and "asset"."visibility" = 'timeline' and "asset"."deletedAt" is null and {PREVIEWABLE} group by "person"."personGroupId", "person"."name" having max("asset"."localDateTime") < $2::timestamptz and count(distinct ("asset"."id")) >= $3::int8 order by count(distinct ("asset"."id")) desc, "person"."personGroupId" asc limit $4::int8"#
         ),
         vec![owner.to_owned(), js::iso(last_seen_before), min_assets.to_string(), limit.to_string()],
     )
@@ -526,7 +527,7 @@ pub async fn birthday_people(
     let rows = db::rows(
         state,
         &format!(
-            r#"select "person"."personGroupId", "person"."name", date_part('year', person."birthDate")::int as "birthYear", date_part('month', person."birthDate")::int as "birthMonth", date_part('day', person."birthDate")::int as "birthDay" from "person" where "person"."ownerId" = $1::uuid and "person"."isHidden" = false and "person"."type" = 'person' and "person"."name" != '' and "person"."birthDate" is not null and {born} and date_part('year', person."birthDate")::int < $4::int"#
+            r#"select "person"."personGroupId", "person"."name", date_part('year', person."birthDate")::int as "birthYear", date_part('month', person."birthDate")::int as "birthMonth", date_part('day', person."birthDate")::int as "birthDay" from "person" where "person"."ownerId" = $1::uuid and "person"."isHidden" = false and not exists (select from "person_pet" where "person_pet"."personGroupId" = "person"."personGroupId") and "person"."name" != '' and "person"."birthDate" is not null and {born} and date_part('year', person."birthDate")::int < $4::int"#
         ),
         vec![owner.to_owned(), month.to_string(), day.to_string(), year.to_string()],
     )

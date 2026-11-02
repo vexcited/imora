@@ -12,6 +12,7 @@ use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
 };
 
 /// the facet a list is for, whose own filter it ignores.
@@ -36,6 +37,8 @@ struct Facets<'a> {
     person_ids: Vec<Uuid>,
     identity_ids: Vec<Uuid>,
     force_empty: bool,
+    /// whose favorites the favorite filter and probe read.
+    user: Uuid,
 }
 
 impl<'a> Facets<'a> {
@@ -82,7 +85,7 @@ impl<'a> Facets<'a> {
         if exclude != Favorites
             && let Some(favorite) = s.is_favorite
         {
-            conditions.push(format!(r#""asset"."isFavorite" = {}::boolean"#, sql.param(favorite)));
+            conditions.push(favorites::filter(sql, self.user, favorite));
         }
         if exclude != Albums && s.is_not_in_album == Some(true) && !album_scoped {
             conditions
@@ -134,10 +137,11 @@ async fn probe(
     tx: &mut dyn imora_core::db::Executor,
     f: &Facets<'_>,
     exclude: Exclude,
-    condition: &str,
+    condition: &(dyn Fn(&mut Sql) -> String + Sync),
 ) -> ApiResult<bool> {
     let mut sql = Sql::default();
     let ids = f.filtered_ids(&mut sql, exclude);
+    let condition = condition(&mut sql);
     sql.push(&format!(
         r#"select "asset"."id"::text from "asset" where "asset"."id" in ({ids}) and {condition} limit 1"#
     ));
@@ -161,6 +165,7 @@ pub async fn smart_facets(
         person_ids: resolved.people.person_ids.clone(),
         identity_ids: resolved.people.identity_ids.clone(),
         force_empty: resolved.people.force_empty,
+        user: auth.user.id,
     };
 
     // `buildSmartFacetCandidateQuery`: the flat search without the filters the facets apply.
@@ -264,10 +269,10 @@ pub async fn smart_facets(
     sql.push(&format!(r#"select distinct "type" from "asset" where "id" in ({ids}) order by "type""#));
     let media_types = strings(&mut tx, sql).await?;
 
-    let has_favorites = probe(&mut tx, &f, Exclude::Favorites, r#""asset"."isFavorite" = true"#).await?;
+    let has_favorites = probe(&mut tx, &f, Exclude::Favorites, &|sql| favorites::filter(sql, f.user, true)).await?;
     let in_album = r#"exists (select from "album_asset" where "album_asset"."assetId" = "asset"."id")"#;
-    let has_in_album = probe(&mut tx, &f, Exclude::Albums, in_album).await?;
-    let has_not_in_album = probe(&mut tx, &f, Exclude::Albums, &format!("not {in_album}")).await?;
+    let has_in_album = probe(&mut tx, &f, Exclude::Albums, &|_| in_album.into()).await?;
+    let has_not_in_album = probe(&mut tx, &f, Exclude::Albums, &|_| format!("not {in_album}")).await?;
     tx.commit().await?;
 
     // the service sorts the people once more, with `localeCompare`.

@@ -18,6 +18,7 @@ use imora_core::{
     asset_response::map_person,
     db::raw::{Sql, iso_sql},
     error::{ApiError, ApiResult},
+    person_sidecar,
     spaces::has_space_membership,
 };
 
@@ -27,10 +28,13 @@ pub fn person_json(table: &str) -> String {
         r#"json_build_object('personGroupId', {t}."personGroupId", 'ownerId', {t}."ownerId", 'name', {t}.name,
           'birthDate', to_char({t}."birthDate", 'YYYY-MM-DD'), 'thumbnailPath', {t}."thumbnailPath",
           'isHidden', {t}."isHidden", 'isFavorite', {t}."isFavorite", 'color', {t}.color,
-          'updatedAt', {updated}, 'type', {t}.type, 'species', {t}.species,
-          'faceAssetId', {t}."faceAssetId", 'identityId', {t}."identityId")::text"#,
+          'updatedAt', {updated}, 'type', {kind}, 'species', {species},
+          'faceAssetId', {t}."faceAssetId", 'identityId', {identity})::text"#,
         t = table,
         updated = iso_sql(&format!(r#"{table}."updatedAt""#)),
+        kind = person_sidecar::kind(table),
+        species = person_sidecar::species(table),
+        identity = person_sidecar::identity_id(table),
     )
 }
 
@@ -111,8 +115,9 @@ pub async fn resolve_person_tokens(
         let mut sql = Sql::default();
         let (user, ids) = (sql.param(user), sql.uuids(&own));
         sql.push(&format!(
-            r#"select json_build_object('id', "personGroupId", 'identityId', "identityId")::text from "person"
-            where "ownerId" = {user}::uuid and "personGroupId" = any({ids})"#
+            r#"select json_build_object('id', "personGroupId", 'identityId', {})::text from "person"
+            where "ownerId" = {user}::uuid and "personGroupId" = any({ids})"#,
+            person_sidecar::identity_id(r#""person""#)
         ));
         let rows = sql.json_rows(db).await?;
         for id in own {

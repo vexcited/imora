@@ -167,7 +167,7 @@ fn assets_column(hide_hidden_people: bool) -> String {
     };
     format!(
         r#"(select coalesce(json_agg(agg), '[]') from (
-          select "asset".* from "asset" inner join "memory_asset" on "asset"."id" = "memory_asset"."assetId"
+          select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration" from "asset" inner join "memory_asset" on "asset"."id" = "memory_asset"."assetId"
           where "memory_asset"."memoriesId" = "memory"."id" and "asset"."visibility" = 'timeline'
             and "asset"."deletedAt" is null{people}
           order by "asset"."localDateTime" asc

@@ -1,0 +1,5 @@
+ALTER TABLE "user" ALTER COLUMN "oauthId" DROP NOT NULL;
+
+ALTER TABLE "user" ALTER COLUMN "oauthId" SET DEFAULT NULL;
+
+UPDATE "user" SET "oauthId" = NULL WHERE "oauthId" = '';

@@ -14,9 +14,11 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use imora_core::{
+    asset_response::PROJECTED_DURATION,
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
     state::AppState,
 };
 use imora_js as js;
@@ -25,7 +27,7 @@ const COMPLETE_ID: &str = "complete";
 const MAX_DAYS: i64 = 30;
 
 /// `SyncRequestType`, in gallery's declaration order.
-pub const REQUEST_TYPES: [&str; 45] = [
+pub const REQUEST_TYPES: [&str; 46] = [
     "AlbumsV1",
     "AlbumsV2",
     "AlbumUsersV1",
@@ -39,6 +41,7 @@ pub const REQUEST_TYPES: [&str; 45] = [
     "AssetEditsV1",
     "AssetMetadataV1",
     "AssetOcrV1",
+    "AssetFavoritesV1",
     "AuthUsersV1",
     "AuthUsersV2",
     "MemoriesV1",
@@ -74,7 +77,7 @@ pub const REQUEST_TYPES: [&str; 45] = [
 ];
 
 /// `SYNC_TYPES_ORDER`.
-const ORDER: [&str; 45] = [
+const ORDER: [&str; 46] = [
     "AuthUsersV1",
     "AuthUsersV2",
     "UsersV1",
@@ -118,12 +121,35 @@ const ORDER: [&str; 45] = [
     "SharedSpaceAlbumToAssetsV1",
     "SharedSpaceAlbumAssetsV1",
     "SharedSpaceAlbumAssetExifsV1",
+    "AssetFavoritesV1",
     "MemoriesV1",
     "MemoryToAssetsV1",
 ];
 
+/// gallery's own request types, which a stock immich app never asks for.
+const FORK_TYPES: [&str; 18] = [
+    "SharedSpacesV1",
+    "SharedSpaceMembersV1",
+    "SharedSpaceAssetsV1",
+    "SharedSpaceToAssetsV1",
+    "SharedSpaceAssetExifsV1",
+    "LibrariesV1",
+    "SharedSpaceLibrariesV1",
+    "LibraryAssetsV1",
+    "LibraryAssetExifsV1",
+    "SharedSpaceAlbumsV1",
+    "SharedSpaceAlbumFoldersV1",
+    "SharedSpaceAlbumLinksV1",
+    "SharedSpaceAlbumHiddensV1",
+    "SharedSpaceAlbumToAssetsV1",
+    "SharedSpaceAlbumAssetsV1",
+    "SharedSpaceAlbumAssetExifsV1",
+    "SharedSpaceStacksV1",
+    "AssetFavoritesV1",
+];
+
 /// `SyncEntityType`.
-pub const ENTITY_TYPES: [&str; 106] = [
+pub const ENTITY_TYPES: [&str; 108] = [
     "AuthUserV1",
     "AuthUserV2",
     "UserV1",
@@ -138,6 +164,8 @@ pub const ENTITY_TYPES: [&str; 106] = [
     "AssetMetadataDeleteV1",
     "AssetOcrV1",
     "AssetOcrDeleteV1",
+    "AssetFavoriteV1",
+    "AssetFavoriteDeleteV1",
     "PartnerV1",
     "PartnerDeleteV1",
     "PartnerAssetV1",
@@ -532,12 +560,12 @@ fn start_id<'a>(create_id: &str, checkpoint: Option<&'a Ack>) -> Option<&'a str>
 
 /// `columns.syncAsset` run through `mapSyncAssetV2`: checksum and thumbhash move to the end.
 fn asset_v2(favorite: &str, partner_order: bool) -> String {
-    asset_object(favorite, partner_order, plain(r#""asset"."duration""#))
+    asset_object(favorite, partner_order, plain(PROJECTED_DURATION))
 }
 
 /// `mapSyncAssetV1`: `asset_v2` with the duration written as `formatSecondsToDuration` does.
 fn asset_v1(favorite: &str) -> String {
-    asset_object(favorite, false, duration(r#""asset"."duration""#))
+    asset_object(favorite, false, duration(&format!("({PROJECTED_DURATION})")))
 }
 
 /// `formatSecondsToDuration` of milliseconds, `HH:MM:SS.ffffff` with at least two hour digits.
@@ -589,10 +617,9 @@ fn asset_object(favorite: &str, partner_order: bool, duration: String) -> String
     object(&fields)
 }
 
-/// the album asset favorite: only the viewer's own photos keep it.
-fn album_favorite(sql: &mut Sql, user: Uuid) -> String {
-    let user = sql.param(user);
-    format!(r#"case when "asset"."ownerId" = {user}::uuid then "asset"."isFavorite" else false end"#)
+/// the favorite of an asset the viewer may not own: the viewer's own `asset_favorite` row.
+fn viewer_favorite(sql: &mut Sql, user: Uuid) -> String {
+    favorites::exists_for(&format!("{}::uuid", sql.param(user)), r#""asset"."id""#)
 }
 
 /// `columns.syncSharedSpaceAsset`, `syncLibraryAsset` and `syncAlbumAsset`, which are the same.
@@ -736,8 +763,21 @@ async fn deletes(ctx: &Ctx<'_>, kind: &str, table: &str, fields: &[(&str, &str)]
 
 /// an upsert stream: `(updateId, data)` rows ordered by `updateId`.
 async fn upserts(ctx: &Ctx<'_>, kind: &str, from: &str, column: &str, data: &str, filter: &FilterSql<'_>) -> Flow {
+    upserts_with(ctx, kind, from, column, &|_| data.to_owned(), filter).await
+}
+
+/// `upserts` with a data object that binds parameters.
+async fn upserts_with(
+    ctx: &Ctx<'_>,
+    kind: &str,
+    from: &str,
+    column: &str,
+    data: &FilterSql<'_>,
+    filter: &FilterSql<'_>,
+) -> Flow {
     let q = ctx.query(kind);
     let mut sql = Sql::default();
+    let data = data(&mut sql);
     let window = window(&mut sql, column, &q);
     let filter = filter(&mut sql);
     sql.push(&format!(
@@ -912,15 +952,21 @@ async fn partner_assets(ctx: &Ctx<'_>) -> Flow {
     backfills(ctx, "PartnerAssetBackfillV2", "PartnerAssetV2", partners, &|sql, before, after, partner| {
         let window = backfill_window(sql, r#""asset"."updateId""#, &now, before, after);
         let partner = sql.param(partner);
+        let favorite = viewer_favorite(sql, user);
         format!(
             r#"select "asset"."updateId"::text, {} from "asset" as "asset" where {window} and "ownerId" = {partner}::uuid order by "asset"."updateId" asc"#,
-            asset_v2("false", true)
+            asset_v2(&favorite, true)
         )
     })
     .await?;
-    upserts(ctx, "PartnerAssetV2", r#""asset" as "asset""#, r#""asset"."updateId""#, &asset_v2("false", true), &|sql| {
-        format!(r#""ownerId" in {}"#, partner_owners(sql, user))
-    })
+    upserts_with(
+        ctx,
+        "PartnerAssetV2",
+        r#""asset" as "asset""#,
+        r#""asset"."updateId""#,
+        &|sql| asset_v2(&viewer_favorite(sql, user), true),
+        &|sql| format!(r#""ownerId" in {}"#, partner_owners(sql, user)),
+    )
     .await
 }
 
@@ -1000,7 +1046,7 @@ async fn album_assets(ctx: &Ctx<'_>) -> Flow {
         albums,
         create_gate(ctx, "AlbumAssetCreateV2"),
         &|sql, before, after, album| {
-            let favorite = album_favorite(sql, user);
+            let favorite = viewer_favorite(sql, user);
             let window = backfill_window(sql, r#""album_asset"."updateId""#, &now, before, after);
             let album = sql.param(album);
             format!(
@@ -1009,7 +1055,7 @@ async fn album_assets(ctx: &Ctx<'_>) -> Flow {
             )
         },
         &|sql, q, create| {
-            let favorite = album_favorite(sql, user);
+            let favorite = viewer_favorite(sql, user);
             let window = window(sql, r#""asset"."updateId""#, q);
             let (create, user) = (sql.param(create), sql.param(user));
             format!(
@@ -1019,7 +1065,7 @@ async fn album_assets(ctx: &Ctx<'_>) -> Flow {
         },
         &|sql, q| {
             let window = window(sql, r#""album_asset"."updateId""#, q);
-            let favorite = album_favorite(sql, user);
+            let favorite = viewer_favorite(sql, user);
             let user = sql.param(user);
             format!(
                 r#"select "album_asset"."updateId"::text, {} from "album_asset" as "album_asset" inner join "asset" on "asset"."id" = "album_asset"."assetId" inner join "album_user" on "album_user"."albumId" = "album_asset"."albumId" where {window} and "album_user"."userId" = {user}::uuid order by "album_asset"."updateId" asc"#,
@@ -1272,11 +1318,21 @@ async fn people(ctx: &Ctx<'_>) -> Flow {
         ("color", t("color")),
         ("faceAssetId", t("faceAssetId")),
     ]);
+    // stock clients do not know pets, a pet is a person whose group has a `person_pet` row.
+    let fork_aware = ctx.fork_aware;
     upserts(ctx, "PersonV1", r#""person" as "person""#, r#""person"."updateId""#, &data, &|sql| {
-        format!(r#""ownerId" = {}::uuid"#, sql.param(user))
+        let owner = format!(r#""ownerId" = {}::uuid"#, sql.param(user));
+        if fork_aware { owner } else { format!("{owner} and not {}", PERSON_IS_PET) }
     })
     .await
 }
+
+/// `personIsPet`.
+const PERSON_IS_PET: &str =
+    r#"exists (select from "person_pet" where "person_pet"."personGroupId" = "person"."personGroupId")"#;
+
+/// `petFacePredicate`: a face with a pet embedding or on a pet person.
+const PET_FACE: &str = r#"(exists (select 1 as "one" from "pet_search" where "pet_search"."faceId" = "asset_face"."id") or exists (select 1 as "one" from "person" inner join "person_pet" on "person_pet"."personGroupId" = "person"."personGroupId" where "person"."personGroupId" = "asset_face"."personGroupId"))"#;
 
 /// `AssetFacesV2` streams the faces of the user's own assets, `AssetFacesV3` those of every asset
 /// owned in the user's cluster group.
@@ -1330,7 +1386,12 @@ async fn asset_faces(ctx: &Ctx<'_>, kind: &str) -> Flow {
         ("deletedAt", ts(&t("deletedAt"))),
     ]);
     let from = format!(r#""asset_face" as "asset_face" {}"#, join("asset_face"));
-    upserts(ctx, kind, &from, r#""asset_face"."updateId""#, &data, &owner).await
+    let fork_aware = ctx.fork_aware;
+    upserts(ctx, kind, &from, r#""asset_face"."updateId""#, &data, &|sql| {
+        let owner = owner(sql);
+        if fork_aware { owner } else { format!("{owner} and not {PET_FACE}") }
+    })
+    .await
 }
 
 async fn user_metadata(ctx: &Ctx<'_>) -> Flow {
@@ -1414,6 +1475,25 @@ async fn asset_edits(ctx: &Ctx<'_>) -> Flow {
         r#""asset_edit"."updateId""#,
         &data,
         &|sql| format!(r#""asset"."ownerId" = {}::uuid"#, sql.param(user)),
+    )
+    .await
+}
+
+/// `syncAssetFavoritesV1`: the viewer's own favorites, which never touch the asset's `updateId`.
+async fn asset_favorites(ctx: &Ctx<'_>) -> Flow {
+    let user = ctx.user;
+    deletes(ctx, "AssetFavoriteDeleteV1", "asset_favorite_audit", &[("assetId", r#""assetId""#)], &|sql| {
+        format!(r#""userId" = {}::uuid"#, sql.param(user))
+    })
+    .await?;
+    let data = object(&[("assetId", plain(r#""asset_favorite"."assetId""#))]);
+    upserts(
+        ctx,
+        "AssetFavoriteV1",
+        r#""asset_favorite" as "asset_favorite""#,
+        r#""asset_favorite"."updateId""#,
+        &data,
+        &|sql| format!(r#""asset_favorite"."userId" = {}::uuid"#, sql.param(user)),
     )
     .await
 }
@@ -1654,7 +1734,7 @@ async fn shared_space_assets(ctx: &Ctx<'_>) -> Flow {
         spaces,
         create_gate(ctx, "SharedSpaceAssetCreateV1"),
         &|sql, before, after, space| {
-            let favorite = album_favorite(sql, user);
+            let favorite = viewer_favorite(sql, user);
             let window = backfill_window(sql, r#""shared_space_asset"."updateId""#, &now, before, after);
             let space = sql.param(space);
             format!(
@@ -1663,7 +1743,7 @@ async fn shared_space_assets(ctx: &Ctx<'_>) -> Flow {
             )
         },
         &|sql, q, gate| {
-            let favorite = album_favorite(sql, user);
+            let favorite = viewer_favorite(sql, user);
             let window = window(sql, r#""asset"."updateId""#, q);
             let gate = sql.param(gate);
             let spaces = accessible_spaces(sql, user);
@@ -1673,7 +1753,7 @@ async fn shared_space_assets(ctx: &Ctx<'_>) -> Flow {
             )
         },
         &|sql, q| {
-            let favorite = album_favorite(sql, user);
+            let favorite = viewer_favorite(sql, user);
             let window = window(sql, r#""shared_space_asset"."updateId""#, q);
             let spaces = accessible_spaces(sql, user);
             format!(
@@ -1795,7 +1875,7 @@ async fn library_assets(ctx: &Ctx<'_>) -> Flow {
 
     let libraries = library_entities(ctx, "LibraryAssetBackfillV1").await?;
     backfills(ctx, "LibraryAssetBackfillV1", "LibraryAssetCreateV1", libraries, &|sql, before, after, library| {
-        let favorite = album_favorite(sql, user);
+        let favorite = viewer_favorite(sql, user);
         let window = backfill_window(sql, r#""asset"."updateId""#, &now, before, after);
         let library = sql.param(library);
         let gate = library_owner_or(sql, user, &format!(r#"({SPACE_VISIBLE} and "asset"."deletedAt" is null)"#));
@@ -1807,7 +1887,7 @@ async fn library_assets(ctx: &Ctx<'_>) -> Flow {
     .await?;
     let q = ctx.query("LibraryAssetCreateV1");
     let mut sql = Sql::default();
-    let favorite = album_favorite(&mut sql, user);
+    let favorite = viewer_favorite(&mut sql, user);
     let window = window(&mut sql, r#""asset"."updateId""#, &q);
     let libraries = accessible_libraries(&mut sql, user);
     let gate = library_owner_or(&mut sql, user, SPACE_VISIBLE);
@@ -2069,7 +2149,7 @@ async fn shared_space_album_assets(ctx: &Ctx<'_>) -> Flow {
     let (now, user) = (ctx.now.clone(), ctx.user);
     // the arms select the raw columns, the union compares those, the outer query shapes them.
     let select = |sql: &mut Sql, key: &str| {
-        let favorite = album_favorite(sql, user);
+        let favorite = viewer_favorite(sql, user);
         format!(r#"{}, {favorite} as "isFavorite", {key}"#, columns("asset", &SHARED_ASSET_COLUMNS))
     };
     let wrap = |arms: Vec<String>| {
@@ -2260,6 +2340,7 @@ async fn run_types(ctx: &Ctx<'_>, types: &[String]) -> Flow {
             "SharedSpaceAlbumToAssetsV1" => shared_space_album_to_assets(ctx).await?,
             "SharedSpaceAlbumAssetsV1" => shared_space_album_assets(ctx).await?,
             "SharedSpaceAlbumAssetExifsV1" => shared_space_album_asset_exifs(ctx).await?,
+            "AssetFavoritesV1" => asset_favorites(ctx).await?,
             _ => {}
         }
     }
@@ -2325,7 +2406,7 @@ async fn run(state: AppState, out: Out, user: Uuid, session: Uuid, types: Vec<St
         user,
         session,
         checkpoints: &checkpoints,
-        fork_aware: types.iter().any(|t| t == "SharedSpacesV1"),
+        fork_aware: types.iter().any(|t| FORK_TYPES.contains(&t.as_str())),
     };
     run_types(&ctx, &types).await?;
     out.line("SyncCompleteV1", "{}", None, (&now, None)).await?;
