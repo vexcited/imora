@@ -305,6 +305,8 @@ async fn start(state: &AppState, queue: &Queue, force: Option<bool>) -> ApiResul
         "petDetection" => with_force("PetDetectionQueueAll"),
         "petRecognition" => with_force("PetRecognitionQueueAll"),
         "classification" => with_force("AssetClassifyQueueAll"),
+        "qualityAnalysis" => with_force("AssetAnalyzeQualityQueueAll"),
+        "spatialScene" => with_force("SpatialSceneQueueAll"),
         "peopleBackfill" => JobItem::new("FaceIdentityBackfill", json!({})),
         "storageBackendMigration" => {
             return Err(ApiError::bad_request("Use POST /storage-migration/start to begin a storage migration"));

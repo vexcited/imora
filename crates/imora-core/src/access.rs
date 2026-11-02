@@ -49,6 +49,12 @@ pub enum Permission {
     PersonDelete,
     PersonMerge,
     FaceDelete,
+    ClusterGroupRead,
+    ClusterGroupLeave,
+    ClusterGroupAdmin,
+    ClusterGroupRequestCreate,
+    ClusterGroupRequestRead,
+    ClusterGroupRequestDelete,
     MemoryRead,
     MemoryUpdate,
     MemoryDelete,
@@ -96,6 +102,12 @@ impl Permission {
             Self::PersonDelete => "person.delete",
             Self::PersonMerge => "person.merge",
             Self::FaceDelete => "face.delete",
+            Self::ClusterGroupRead => "clusterGroup.read",
+            Self::ClusterGroupLeave => "clusterGroup.leave",
+            Self::ClusterGroupAdmin => "clusterGroup.admin",
+            Self::ClusterGroupRequestCreate => "clusterGroupRequest.create",
+            Self::ClusterGroupRequestRead => "clusterGroupRequest.read",
+            Self::ClusterGroupRequestDelete => "clusterGroupRequest.delete",
             Self::MemoryRead => "memory.read",
             Self::MemoryUpdate => "memory.update",
             Self::MemoryDelete => "memory.delete",
@@ -169,6 +181,22 @@ pub async fn check(
             person_owner(db, user, ids).await?
         }
         Permission::PersonCreate | Permission::FaceDelete => face_owner(db, user, ids).await?,
+        Permission::ClusterGroupAdmin | Permission::ClusterGroupLeave | Permission::ClusterGroupRequestCreate => {
+            cluster_group_member(db, user, ids).await?
+        }
+        Permission::ClusterGroupRead => {
+            let mut granted = cluster_group_member(db, user, ids).await?;
+            let rest: HashSet<Uuid> = ids.difference(&granted).copied().collect();
+            granted.extend(cluster_group_invited(db, user, &rest).await?);
+            granted
+        }
+        Permission::ClusterGroupRequestRead => cluster_group_request(db, user, ids, false).await?,
+        Permission::ClusterGroupRequestDelete => {
+            let mut granted = cluster_group_request(db, user, ids, false).await?;
+            let rest: HashSet<Uuid> = ids.difference(&granted).copied().collect();
+            granted.extend(cluster_group_request(db, user, &rest, true).await?);
+            granted
+        }
         Permission::AssetFileRead | Permission::AssetFileDelete | Permission::AssetFileDownload => {
             let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
             let mut sql = Sql::default();
@@ -610,6 +638,116 @@ pub async fn person_owner(db: &mut crate::db::Db, user: Uuid, ids: &HashSet<Uuid
     Ok(sql.uuids_column(db).await?.into_iter().collect())
 }
 
+/// the `person_user` roles that grant a permission on another owner's person, upstream's `PERSON_*_ROLES`.
+fn person_roles(permission: Permission) -> &'static [&'static str] {
+    match permission {
+        Permission::PersonRead => &["read", "write", "admin"],
+        Permission::PersonUpdate => &["write", "admin"],
+        Permission::PersonDelete | Permission::PersonMerge => &["admin"],
+        _ => &[],
+    }
+}
+
+/// upstream's `checkPersonAccess`: the `(personGroupId, ownerId)` people the user may act on, their own or one
+/// another owner shared with them in a role that grants the permission. sharing a person never grants its photos.
+pub async fn check_person(
+    db: &mut crate::db::Db,
+    user: Uuid,
+    permission: Permission,
+    people: &[(Uuid, Uuid)],
+) -> ApiResult<HashSet<(Uuid, Uuid)>> {
+    let roles = person_roles(permission);
+    if people.is_empty() || roles.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let groups: Vec<Uuid> = people.iter().map(|(group, _)| *group).collect();
+    let owners: Vec<Uuid> = people.iter().map(|(_, owner)| *owner).collect();
+    let mut sql = Sql::default();
+    let (groups, owners, user, roles) =
+        (sql.uuids(&groups), sql.uuids(&owners), sql.param(user), sql.param(format!("{{{}}}", roles.join(","))));
+    sql.push(&format!(
+        r#"select json_build_object('group', "people"."personGroupId", 'owner', "people"."ownerId")::text
+        from unnest({groups}, {owners}) as "people"("personGroupId", "ownerId")
+        where exists (select from "person" where "person"."personGroupId" = "people"."personGroupId"
+            and "person"."ownerId" = "people"."ownerId" and "person"."ownerId" = {user}::uuid)
+          or exists (select from "person_user" where "person_user"."personGroupId" = "people"."personGroupId"
+            and "person_user"."sharedById" = "people"."ownerId" and "person_user"."sharedWithId" = {user}::uuid
+            and "person_user"."role" = any({roles}::person_user_role_enum[]))"#
+    ));
+    Ok(sql
+        .json_rows(db)
+        .await?
+        .iter()
+        .filter_map(|row| Some((row["group"].as_str()?.parse().ok()?, row["owner"].as_str()?.parse().ok()?)))
+        .collect())
+}
+
+/// upstream's `requirePersonAccess`.
+pub async fn require_person(
+    db: &mut crate::db::Db,
+    auth: &AuthContext,
+    permission: Permission,
+    people: &[(Uuid, Uuid)],
+) -> ApiResult<()> {
+    let requested: HashSet<(Uuid, Uuid)> = people.iter().copied().collect();
+    let granted = check_person(db, auth.user.id, permission, people).await?;
+    if requested == granted {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(format!("Not found or no {} access", permission.name())))
+    }
+}
+
+/// `clusterGroup.checkOwnerAccess`: the user's own cluster group.
+async fn cluster_group_member(db: &mut crate::db::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    sql.push(&format!(
+        r#"select "user"."clusterGroupId" from "user" where "user"."clusterGroupId" = any({ids}) and "user"."id" = {user}::uuid"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
+/// `clusterGroup.checkInviteAccess`: cluster groups that invited the user.
+async fn cluster_group_invited(db: &mut crate::db::Db, user: Uuid, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    sql.push(&format!(
+        r#"select "cluster_group_request"."clusterGroupId" from "cluster_group_request"
+        where "cluster_group_request"."clusterGroupId" = any({ids}) and "cluster_group_request"."userId" = {user}::uuid"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
+/// `clusterGroupRequest.checkOwnerAccess`, requests for the user, or with `group` `checkGroupAccess`, requests
+/// the user's own cluster group sent.
+async fn cluster_group_request(
+    db: &mut crate::db::Db,
+    user: Uuid,
+    ids: &HashSet<Uuid>,
+    group: bool,
+) -> ApiResult<HashSet<Uuid>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut sql = Sql::default();
+    let (ids, user) = (sql.uuids(&list(ids)), sql.param(user));
+    let filter = if group {
+        format!(
+            r#""cluster_group_request"."clusterGroupId" = (select "user"."clusterGroupId" from "user" where "user"."id" = {user}::uuid)"#
+        )
+    } else {
+        format!(r#""cluster_group_request"."userId" = {user}::uuid"#)
+    };
+    sql.push(&format!(
+        r#"select "cluster_group_request"."id" from "cluster_group_request" where "cluster_group_request"."id" = any({ids}) and {filter}"#
+    ));
+    Ok(sql.uuids_column(db).await?.into_iter().collect())
+}
+
 /// `person.checkSharedSpaceAccess`, or `checkSharedSpaceEditAccess` for owners and editors.
 pub async fn person_space(
     db: &mut crate::db::Db,
@@ -656,20 +794,19 @@ pub async fn person_space(
     Ok(sql.uuids_column(db).await?.into_iter().collect())
 }
 
-/// `person.checkUnlockedThumbnailAccess`: the representative face is not in the locked folder.
-pub async fn person_unlocked_thumbnail(db: &mut crate::db::Db, ids: &HashSet<Uuid>) -> ApiResult<HashSet<Uuid>> {
-    if ids.is_empty() {
-        return Ok(HashSet::new());
-    }
+/// `person.checkUnlockedThumbnailAccess`: the representative face of the owner's person is not in the locked
+/// folder.
+pub async fn person_unlocked_thumbnail(db: &mut crate::db::Db, owner: Uuid, id: Uuid) -> ApiResult<bool> {
     let mut sql = Sql::default();
-    let ids = sql.uuids(&list(ids));
+    let (owner, id) = (sql.param(owner), sql.param(id));
     sql.push(&format!(
         r#"select "person"."personGroupId" from "person"
         left join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
         left join "asset" on "asset"."id" = "asset_face"."assetId"
-        where "person"."personGroupId" = any({ids}) and ("asset"."visibility" is null or "asset"."visibility" != 'locked')"#
+        where "person"."personGroupId" = {id}::uuid and "person"."ownerId" = {owner}::uuid
+          and ("asset"."visibility" is null or "asset"."visibility" != 'locked')"#
     ));
-    Ok(sql.uuids_column(db).await?.into_iter().collect())
+    Ok(!sql.uuids_column(db).await?.is_empty())
 }
 
 /// `person.checkFaceOwnerAccess`: faces on the user's own live assets.

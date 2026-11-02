@@ -7,9 +7,11 @@ import IconFlipHorizontal from "~icons/tabler/flip-horizontal";
 import IconRestore from "~icons/tabler/restore";
 import IconPlayerPlay from "~icons/tabler/player-play";
 import IconPlayerPause from "~icons/tabler/player-pause";
+import IconAdjustments from "~icons/tabler/adjustments-horizontal";
+import IconCrop from "~icons/tabler/crop";
 import { on } from "../realtime";
 import { toast } from "../components/Toast";
-import { type Asset, type Edit, edits, originalPreviewUrl, type Trim, trims } from "./api";
+import { type Adjust, adjusts, type Asset, type Edit, edits, originalPreviewUrl, type Trim, trims } from "./api";
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Handle = "move" | "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
@@ -61,6 +63,27 @@ function mapRect(rect: Rect, map: (x: number, y: number) => number[]): Rect {
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
+const NEUTRAL: Adjust = { exposure: 0, contrast: 0, saturation: 0, invert: false };
+const SLIDERS = [
+  { key: "exposure", label: "Exposure" },
+  { key: "contrast", label: "Contrast" },
+  { key: "saturation", label: "Saturation" },
+] as const;
+
+const sameAdjust = (a: Adjust, b: Adjust) =>
+  a.exposure === b.exposure && a.contrast === b.contrast && a.saturation === b.saturation && a.invert === b.invert;
+
+/** gallery's `imageAdjustFilter`: the server renders the saved files with the same functions in this order. */
+const adjustFilter = ({ exposure, contrast, saturation, invert }: Adjust) =>
+  [
+    saturation === 0 ? "" : `saturate(${1 + saturation / 100})`,
+    invert ? "invert(1)" : "",
+    exposure === 0 ? "" : `brightness(${1 + exposure / 100})`,
+    contrast === 0 ? "" : `contrast(${1 + contrast / 100})`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
 /** gallery's editor: crop, turn and mirror a photo, or trim a video, saved as non destructive edits. */
 export default function Editor(props: { asset: Asset; onClose: () => void; onSaved: () => void }) {
   // the asset is fixed for the editor's lifetime.
@@ -79,6 +102,10 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
   const [loaded, setLoaded] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [changed, setChanged] = createSignal(false);
+  const [mode, setMode] = createSignal<"adjust" | "crop">("adjust");
+  const [adjust, setAdjust] = createSignal<Adjust>(NEUTRAL);
+  const [savedAdjust, setSavedAdjust] = createSignal<Adjust>(NEUTRAL);
+  const adjusted = () => !sameAdjust(adjust(), savedAdjust());
   const [box, setBox] = createSignal({ width: 0, height: 0 });
   let image!: HTMLImageElement;
   let canvas!: HTMLCanvasElement;
@@ -126,6 +153,13 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
           if (cropped) setCrop(mapRect(cropped, (x, y) => toDisplay(x, y, r, h, v)));
         })
         .catch(() => toast("This photo's edits could not be loaded"));
+      void adjusts
+        .get(props.asset.id)
+        .then((value) => {
+          setAdjust(value);
+          setSavedAdjust(value);
+        })
+        .catch(() => toast("This photo's adjustments could not be loaded"));
     }
     const resize = () => setBox({ width: stage.clientWidth, height: stage.clientHeight });
     resize();
@@ -227,6 +261,7 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
     setCrop(FULL);
     setStart(0);
     setEnd(duration());
+    setAdjust(NEUTRAL);
   };
 
   // dragging the crop box or one of its handles.
@@ -331,22 +366,35 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
   const save = async () => {
     const range = video ? trimmed() : undefined;
     const list = video ? [] : build();
-    if (!range && list.length === 0 && !had()) {
+    const colours = !video && adjusted();
+    // like gallery, crop, rotate and mirror save whenever the adjustment did not change.
+    const geometry = !colours || changed();
+    if (!colours && !range && list.length === 0 && !had()) {
       props.onClose();
       return;
     }
     setSaving(true);
     try {
-      const waiting = ready(video ? 30_000 : 10_000);
       const id = props.asset.id;
-      await (video
-        ? range
-          ? trims.save(id, range)
-          : trims.remove(id)
-        : list.length === 0
-          ? edits.remove(id)
-          : edits.save(id, list));
-      await waiting;
+      if (colours) {
+        // one edit job at a time, so the next save waits for this one's files.
+        const waiting = ready(10_000);
+        const value = adjust();
+        await (sameAdjust(value, NEUTRAL) ? adjusts.remove(id) : adjusts.save(id, value));
+        setSavedAdjust(value);
+        await waiting;
+      }
+      if (geometry) {
+        const waiting = ready(video ? 30_000 : 10_000);
+        await (video
+          ? range
+            ? trims.save(id, range)
+            : trims.remove(id)
+          : list.length === 0
+            ? edits.remove(id)
+            : edits.save(id, list));
+        await waiting;
+      }
       toast("Edits applied");
       props.onSaved();
     } catch (error) {
@@ -357,7 +405,7 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
   };
 
   const close = () => {
-    if (changed() && !confirm("Discard your edits?")) return;
+    if ((changed() || adjusted()) && !confirm("Discard your edits?")) return;
     props.onClose();
   };
 
@@ -386,6 +434,73 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
     const s = Math.max(0, seconds);
     return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}.${Math.floor((s % 1) * 10)}`;
   };
+
+  const cropPanel = () => (
+    <>
+      <button class={tool} aria-label="Rotate left" title="Rotate left" onClick={() => turn(false)}>
+        <IconRotate class="size-5" />
+      </button>
+      <button class={tool} aria-label="Rotate right" title="Rotate right" onClick={() => turn(true)}>
+        <IconRotateClockwise class="size-5" />
+      </button>
+      <button class={tool} aria-label="Flip horizontally" title="Flip horizontally" onClick={() => flip("horizontal")}>
+        <IconFlipVertical class="size-5" />
+      </button>
+      <button class={tool} aria-label="Flip vertically" title="Flip vertically" onClick={() => flip("vertical")}>
+        <IconFlipHorizontal class="size-5" />
+      </button>
+      <span class="mx-1 h-6 w-px bg-white/20" />
+      <For each={RATIOS}>
+        {(option) => (
+          <button
+            class={[
+              "rounded-full px-3 py-1 text-xs",
+              ratio() === option.value ? "bg-white text-black" : "bg-white/10 text-white/80 hover:bg-white/20",
+            ]}
+            onClick={() => chooseRatio(option.value)}
+          >
+            {option.label}
+          </button>
+        )}
+      </For>
+    </>
+  );
+
+  const adjustPanel = () => (
+    <div class="flex w-full max-w-md flex-col gap-1.5">
+      <For each={SLIDERS}>
+        {(slider) => (
+          <label class="flex items-center gap-3 text-xs text-white/60">
+            <span class="w-18">{slider.label}</span>
+            <input
+              class="flex-1 accent-lavender-400"
+              type="range"
+              min="-100"
+              max="100"
+              step="1"
+              value={adjust()[slider.key]}
+              title="Double click to reset"
+              onInput={(event) => setAdjust((a) => ({ ...a, [slider.key]: Number(event.currentTarget.value) }))}
+              onDblClick={() => setAdjust((a) => ({ ...a, [slider.key]: 0 }))}
+            />
+            <span class="w-8 text-right tabular-nums text-white/80">{adjust()[slider.key]}</span>
+          </label>
+        )}
+      </For>
+      <div class="flex justify-center pt-1">
+        <button
+          class={[
+            "rounded-full px-3 py-1 text-xs",
+            adjust().invert ? "bg-white text-black" : "bg-white/10 text-white/80 hover:bg-white/20",
+          ]}
+          aria-pressed={adjust().invert ? "true" : "false"}
+          onClick={() => setAdjust((a) => ({ ...a, invert: !a.invert }))}
+        >
+          Invert (film negative)
+        </button>
+      </div>
+    </div>
+  );
 
   // the viewer is already a fixed layer over the page, and events do not cross nested portals.
   return (
@@ -445,9 +560,9 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
             <canvas
               ref={canvas}
               class="size-full"
-              style={{ width: `${fitted().width}px`, height: `${fitted().height}px` }}
+              style={{ width: `${fitted().width}px`, height: `${fitted().height}px`, filter: adjustFilter(adjust()) }}
             />
-            <Show when={loaded()}>
+            <Show when={loaded() && mode() === "crop"}>
               <div
                 class="absolute cursor-move border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]"
                 style={{
@@ -529,37 +644,29 @@ export default function Editor(props: { asset: Asset; onClose: () => void; onSav
             </div>
           }
         >
-          <button class={tool} aria-label="Rotate left" title="Rotate left" onClick={() => turn(false)}>
-            <IconRotate class="size-5" />
-          </button>
-          <button class={tool} aria-label="Rotate right" title="Rotate right" onClick={() => turn(true)}>
-            <IconRotateClockwise class="size-5" />
-          </button>
-          <button
-            class={tool}
-            aria-label="Flip horizontally"
-            title="Flip horizontally"
-            onClick={() => flip("horizontal")}
-          >
-            <IconFlipVertical class="size-5" />
-          </button>
-          <button class={tool} aria-label="Flip vertically" title="Flip vertically" onClick={() => flip("vertical")}>
-            <IconFlipHorizontal class="size-5" />
-          </button>
-          <span class="mx-1 h-6 w-px bg-white/20" />
-          <For each={RATIOS}>
-            {(option) => (
-              <button
-                class={[
-                  "rounded-full px-3 py-1 text-xs",
-                  ratio() === option.value ? "bg-white text-black" : "bg-white/10 text-white/80 hover:bg-white/20",
-                ]}
-                onClick={() => chooseRatio(option.value)}
-              >
-                {option.label}
-              </button>
-            )}
-          </For>
+          <div class="flex w-full justify-center">
+            <div class="flex rounded-full bg-white/10 p-0.5 text-xs" role="tablist">
+              <For each={["adjust", "crop"] as const}>
+                {(option) => (
+                  <button
+                    role="tab"
+                    aria-selected={mode() === option ? "true" : "false"}
+                    class={[
+                      "inline-flex items-center gap-1.5 rounded-full px-3 py-1",
+                      mode() === option ? "bg-white text-black" : "text-white/80 hover:text-white",
+                    ]}
+                    onClick={() => setMode(option)}
+                  >
+                    {option === "adjust" ? <IconAdjustments class="size-4" /> : <IconCrop class="size-4" />}
+                    {option === "adjust" ? "Adjust" : "Crop"}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+          <Show when={mode() === "crop"} fallback={adjustPanel()}>
+            {cropPanel()}
+          </Show>
         </Show>
       </footer>
     </div>

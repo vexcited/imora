@@ -5,7 +5,15 @@ use imora_js as js;
 
 use serde_json::Value;
 
-/// filters of `searchFaces` beyond the owner, the embedding and the distance.
+/// whose assets `searchFaces` looks through.
+#[derive(Clone, Copy)]
+pub enum FaceScope<'a> {
+    Owner(&'a str),
+    /// every member of the cluster group, as upstream's recognition pools them.
+    Cluster(&'a str),
+}
+
+/// filters of `searchFaces` beyond the scope, the embedding and the distance.
 #[derive(Default)]
 pub struct FaceSearch<'a> {
     /// `Some(true)` only faces with a person, `Some(false)` only faces without.
@@ -14,10 +22,10 @@ pub struct FaceSearch<'a> {
     pub visibility: Option<&'a [&'a str]>,
 }
 
-/// `searchRepository.searchFaces`, owner scoped, under the face index probes.
+/// `searchRepository.searchFaces`, under the face index probes.
 pub async fn search_faces(
     state: &AppState,
-    owner: &str,
+    scope: FaceScope<'_>,
     embedding: &str,
     max_distance: f64,
     results: i64,
@@ -35,7 +43,14 @@ pub async fn search_faces(
     set.push(&format!("set local vchordrq.probes = {probes}"));
     set.try_execute(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
     let mut sql = Sql::default();
-    let (embedding, owners) = (sql.param(embedding), sql.param(format!("{{{owner}}}")));
+    let embedding = sql.param(embedding);
+    let scope = match scope {
+        FaceScope::Owner(owner) => format!(r#""asset"."ownerId" = any({}::uuid[])"#, sql.param(format!("{{{owner}}}"))),
+        FaceScope::Cluster(cluster) => format!(
+            r#""asset"."ownerId" in (select "user"."id" from "user" where "user"."clusterGroupId" = {}::uuid)"#,
+            sql.param(cluster)
+        ),
+    };
     let visibility = match filters.visibility {
         Some(list) => {
             let values: Vec<String> = list.iter().map(|v| format!("{}::asset_visibility_enum", sql.param(v))).collect();
@@ -57,7 +72,7 @@ pub async fn search_faces(
     };
     let (limit, distance) = (sql.param(results), sql.param(js::number_to_string(max_distance)));
     sql.push(&format!(
-        r#"select coalesce(json_agg(t), '[]')::text from (with "cte" as (select "asset_face"."id", "asset_face"."personGroupId", face_search.embedding <=> {embedding}::vector as "distance" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_search" on "face_search"."faceId" = "asset_face"."id" left join "person" on "person"."personGroupId" = "asset_face"."personGroupId" where "asset"."ownerId" = any({owners}::uuid[]) and "asset"."deletedAt" is null{visibility} and "asset_face"."deletedAt" is null{person}{birth} order by "distance" limit {limit}::int8) select * from "cte" where "cte"."distance" <= {distance}::float8) t"#
+        r#"select coalesce(json_agg(t), '[]')::text from (with "cte" as (select "asset_face"."id", "asset_face"."personGroupId", face_search.embedding <=> {embedding}::vector as "distance" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_search" on "face_search"."faceId" = "asset_face"."id" where {scope} and "asset"."deletedAt" is null{visibility} and "asset_face"."deletedAt" is null{person}{birth} order by "distance" limit {limit}::int8) select * from "cte" where "cte"."distance" <= {distance}::float8) t"#
     ));
     let rows = sql.try_text_rows(&mut tx).await.map_err(|e| anyhow::anyhow!(e))?;
     tx.commit().await?;

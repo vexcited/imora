@@ -27,23 +27,15 @@ pub fn columns(alias: &str) -> String {
     format!(r#"{} AS "identityId", {} AS "type", {} AS "species""#, identity_id(alias), kind(alias), species(alias))
 }
 
-/// `setPersonIdentity`: links the person of a group to an identity, or unlinks it on `None`. a
-/// link left by a person deleted ahead of its group still holds the owner and identity key, so it
-/// is cleared first. the arguments are sql expressions.
+/// `setPersonIdentity`: links a group to an identity, or unlinks it on `None`. the link is the group's, every
+/// owner's person in the group shares it. the arguments are sql expressions.
 pub fn set_identity(group: &str, identity: Option<&str>) -> String {
     let Some(identity) = identity else {
         return format!(r#"DELETE FROM "person_identity" WHERE "personGroupId" = {group}"#);
     };
     format!(
-        r#"WITH "target" AS (SELECT "personGroupId", "ownerId" FROM "person" WHERE "personGroupId" = {group}),
-        "cleared" AS (
-          DELETE FROM "person_identity" USING "target"
-          WHERE "person_identity"."identityId" = {identity} AND "person_identity"."ownerId" = "target"."ownerId"
-            AND NOT EXISTS (SELECT FROM "person" WHERE "person"."personGroupId" = "person_identity"."personGroupId")
-          RETURNING 1
-        )
-        INSERT INTO "person_identity" ("personGroupId", "ownerId", "identityId")
-        SELECT "personGroupId", "ownerId", {identity} FROM "target" WHERE (SELECT count(*) FROM "cleared") >= 0
+        r#"INSERT INTO "person_identity" ("personGroupId", "identityId")
+        SELECT {group}, {identity} WHERE EXISTS (SELECT FROM "person" WHERE "person"."personGroupId" = {group})
         ON CONFLICT ("personGroupId") DO UPDATE SET "identityId" = "excluded"."identityId""#
     )
 }

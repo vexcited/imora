@@ -245,6 +245,7 @@ export default function Search() {
               open={filtering()}
               terms={terms()}
               filters={filters()}
+              language={language()}
               onChange={(next) => {
                 rememberSearch(next);
                 update(next);

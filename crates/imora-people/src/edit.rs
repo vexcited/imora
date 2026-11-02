@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{find_or_fail, list, map, person_json, uuid_of};
+use super::{find_or_fail, find_shared, list, map, person_json, uuid_of};
 use imora_core::{
     access::{self, Permission},
     auth::AuthContext,
@@ -48,11 +48,34 @@ impl Dto for PersonCreate {
 pub struct PersonUpdate {
     fields: PersonFields,
     feature_face_asset_id: Option<Uuid>,
+    user_id: Option<Uuid>,
 }
 
 fn person_update(v: &mut Validator) -> PersonUpdate {
     let fields = person_fields(v);
-    PersonUpdate { fields, feature_face_asset_id: v.optional_uuid("featureFaceAssetId") }
+    let feature_face_asset_id = v.optional_uuid("featureFaceAssetId");
+    let user_id = v.optional_uuid("userId");
+    let any = ["name", "birthDate", "isHidden", "isFavorite", "color", "featureFaceAssetId"]
+        .iter()
+        .any(|key| v.raw(key).is_some_and(|value| !value.is_null() || *key == "birthDate" || *key == "color"));
+    v.refine_root(
+        any,
+        "At least one of the following fields is required: name, birthDate, isHidden, isFavorite, color, featureFaceAssetId",
+    );
+    PersonUpdate { fields, feature_face_asset_id, user_id }
+}
+
+impl PersonUpdate {
+    fn has_shared(&self) -> bool {
+        self.fields.name.is_some() || self.fields.birth_date.is_some()
+    }
+
+    fn has_personal(&self) -> bool {
+        self.fields.is_hidden.is_some()
+            || self.fields.is_favorite.is_some()
+            || self.fields.color.is_some()
+            || self.feature_face_asset_id.is_some()
+    }
 }
 
 impl Dto for PersonUpdate {
@@ -80,13 +103,38 @@ impl Dto for PeopleUpdate {
 
 /// `AssetFaceUpdateDto`.
 pub struct FaceUpdate {
-    data: Vec<(Uuid, Uuid)>,
+    data: Vec<(Uuid, Uuid, Option<Uuid>)>,
 }
 
 impl Dto for FaceUpdate {
     fn validate(v: &mut Validator) -> Self {
-        let data = v.object_list("data", false, 0, |v| (v.uuid("personId"), v.uuid("assetId"))).unwrap_or_default();
+        let data = v
+            .object_list("data", false, 0, |v| (v.uuid("personId"), v.uuid("assetId"), v.optional_uuid("userId")))
+            .unwrap_or_default();
         Self { data }
+    }
+}
+
+/// `PeopleDeleteDto`: the people, whose `userId`'s rows go, the caller's by default.
+pub struct PeopleDelete {
+    pub ids: Vec<Uuid>,
+    pub user_id: Option<String>,
+}
+
+impl Dto for PeopleDelete {
+    fn validate(v: &mut Validator) -> Self {
+        Self { ids: v.uuid_list("ids", false).unwrap_or_default(), user_id: v.optional_string("userId") }
+    }
+}
+
+/// `PersonDeleteDto`, which defaults to `{}`.
+pub struct PersonDelete {
+    pub user_id: Option<String>,
+}
+
+impl Dto for PersonDelete {
+    fn validate(v: &mut Validator) -> Self {
+        Self { user_id: v.optional_string("userId") }
     }
 }
 
@@ -244,7 +292,9 @@ pub async fn create(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Person
     Ok(map(&person))
 }
 
-/// `PersonService.update`.
+/// `PersonService.update`. a name or birth date change without `userId` also reaches every owner who gave the
+/// caller write access to the person, upstream's `updateForWritableOwners`. with `userId`, only that owner's
+/// person changes, and only its name and birth date when it is not the caller's.
 pub async fn update(
     db: &mut imora_core::db::Db,
     jobs: &Jobs,
@@ -252,8 +302,16 @@ pub async fn update(
     id: Uuid,
     dto: PersonUpdate,
 ) -> ApiResult<Value> {
-    access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
-    let person = find_or_fail(db, id).await?;
+    let me = auth.user.id;
+    let target = dto.user_id.unwrap_or(me);
+    if target != me && dto.has_personal() {
+        return Err(ApiError::bad_request("Only name and birthDate can be updated for other users"));
+    }
+    access::require_person(db, auth, Permission::PersonUpdate, &[(id, target)]).await?;
+    let person = find_or_fail(db, target, id).await?;
+    if dto.user_id.is_none() && dto.has_shared() {
+        update_writable_owners(db, me, id, &dto.fields).await?;
+    }
     let mut face = None;
     if let Some(asset) = dto.feature_face_asset_id {
         access::require(db, auth, Permission::AssetRead, &[asset]).await?;
@@ -277,7 +335,7 @@ pub async fn update(
         queue(jobs, vec![thumbnail_job(&person["ownerId"], id)]).await?;
     }
     if let Some(identity) = uuid_of(&updated["identityId"])
-        && (dto.fields.name.is_some() || dto.fields.birth_date.is_some())
+        && dto.has_shared()
     {
         let job = JobItem::new("SharedSpacePersonMetadataBackfill", json!({ "identityId": identity }));
         queue(jobs, vec![job]).await?;
@@ -288,9 +346,43 @@ pub async fn update(
         && updated["isHidden"] != json!(true)
         && updated["type"] == json!("person");
     if recognition.suggestions_enabled() && scannable && person["name"] != updated["name"] {
-        queue(jobs, vec![JobItem::new("PersonSuggestionScan", json!({ "id": id }))]).await?;
+        queue(jobs, vec![JobItem::new("PersonSuggestionScan", json!({ "id": id, "ownerId": person["ownerId"] }))])
+            .await?;
     }
-    Ok(map(&updated))
+    // upstream answers the updated row with its owner's sharing.
+    Ok(map(&find_shared(db, target, id).await?.unwrap_or(updated)))
+}
+
+/// `updateForWritableOwners`: the name and birth date of the owners who shared the person with `user` in the
+/// write or admin role.
+async fn update_writable_owners(
+    db: &mut imora_core::db::Db,
+    user: Uuid,
+    group: Uuid,
+    fields: &PersonFields,
+) -> ApiResult<()> {
+    let mut sql = Sql::default();
+    let mut sets = Vec::new();
+    if let Some(name) = &fields.name {
+        sets.push(format!(r#""name" = {}"#, sql.param(name)));
+    }
+    match &fields.birth_date {
+        Some(Some(date)) => sets.push(format!(r#""birthDate" = {}::date"#, sql.param(date))),
+        Some(None) => sets.push(r#""birthDate" = null"#.into()),
+        None => {}
+    }
+    if sets.is_empty() {
+        return Ok(());
+    }
+    let (group, user) = (sql.param(group), sql.param(user));
+    sql.push(&format!(
+        r#"update "person" set {} where "person"."personGroupId" = {group}::uuid and "person"."ownerId" in (
+          select "person_user"."sharedById" from "person_user" where "person_user"."personGroupId" = {group}::uuid
+            and "person_user"."sharedWithId" = {user}::uuid and "person_user"."role" in ('write', 'admin'))"#,
+        sets.join(", ")
+    ));
+    sql.try_execute(db).await.map_err(ApiError::internal)?;
+    Ok(())
 }
 
 /// `PersonService.updateAll`, which reports each failure as unknown.
@@ -304,11 +396,13 @@ pub async fn update_all(
     for (id, person) in dto.people {
         // the bulk path leaves `color` out.
         let fields = PersonFields { color: None, ..person.fields };
-        let update = PersonUpdate { fields, feature_face_asset_id: person.feature_face_asset_id };
+        let update = PersonUpdate { fields, ..person };
         match self::update(db, jobs, auth, id, update).await {
             Ok(_) => results.push(json!({ "id": id, "success": true })),
             Err(error) => {
-                tracing::error!("Unable to update {id} : {}", error.message);
+                if error.status.is_server_error() {
+                    tracing::error!("Unable to update {id} : {}", error.message);
+                }
                 results.push(json!({ "id": id, "success": false, "error": "unknown" }));
             }
         }
@@ -316,22 +410,41 @@ pub async fn update_all(
     Ok(Value::Array(results))
 }
 
-/// `PersonService.deleteAll`.
-pub async fn delete_all(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext, ids: Vec<Uuid>) -> ApiResult<()> {
-    access::require(db, auth, Permission::PersonDelete, &ids).await?;
-    if ids.is_empty() {
+/// `PersonService.deleteAll`: the owner's people go, the caller's by default, other owners' people in the same
+/// groups stay.
+pub async fn delete_all(
+    db: &mut imora_core::db::Db,
+    jobs: &Jobs,
+    auth: &AuthContext,
+    dto: PeopleDelete,
+) -> ApiResult<()> {
+    // a `userId` that is no user id matches no person, like upstream's access check on it.
+    let owner = match &dto.user_id {
+        None => auth.user.id,
+        Some(id) => id.parse().map_err(|_| ApiError::bad_request("Not found or no person.delete access"))?,
+    };
+    let people: Vec<(Uuid, Uuid)> = dto.ids.iter().map(|id| (*id, owner)).collect();
+    access::require_person(db, auth, Permission::PersonDelete, &people).await?;
+    if dto.ids.is_empty() {
         return Ok(());
     }
     // `removeAllPersonGroups`: the thumbnails go through a `FileDelete` job.
     let mut sql = Sql::default();
-    let (owner, list) = (sql.param(auth.user.id), sql.uuids(&ids));
+    let (owner, list) = (sql.param(owner), sql.uuids(&dto.ids));
     sql.push(&format!(
         r#"delete from "person" where "ownerId" = {owner}::uuid and "person"."personGroupId" = any({list})
         returning "thumbnailPath""#
     ));
-    let files: Vec<String> =
-        sql.text_rows(db).await?.into_iter().map(|row| row.into_iter().next().flatten().unwrap_or_default()).collect();
-    queue(jobs, vec![JobItem::new("FileDelete", json!({ "files": files }))]).await?;
+    let files: Vec<String> = sql
+        .text_rows(db)
+        .await?
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .filter(|path| !path.is_empty())
+        .collect();
+    if !files.is_empty() {
+        queue(jobs, vec![JobItem::new("FileDelete", json!({ "files": files }))]).await?;
+    }
     delete_empty_groups(db).await?;
     queue(jobs, vec![JobItem::new("SharedSpacePersonMetadataBackfill", json!({}))]).await
 }
@@ -351,7 +464,7 @@ pub async fn ensure_identity(db: &mut dyn imora_core::db::Executor, person: Uuid
     let id = sql.param(person);
     sql.push(&format!(
         r#"select json_build_object('identityId', {}, 'type', {}, 'faceAssetId', "faceAssetId")::text
-        from "person" where "personGroupId" = {id}::uuid"#,
+        from "person" where "personGroupId" = {id}::uuid order by "faceAssetId" is null, "createdAt", "ownerId" limit 1"#,
         person_sidecar::identity_id(r#""person""#),
         person_sidecar::kind(r#""person""#),
     ));
@@ -440,10 +553,11 @@ pub async fn new_feature_photo(
     let mut jobs = Vec::new();
     for (owner, group) in people {
         let mut sql = Sql::default();
-        let id = sql.param(group);
+        let (id, own) = (sql.param(group), sql.param(owner.as_str().unwrap_or_default()));
         sql.push(&format!(
             r#"select "asset_face"."id" from "asset_face" where "asset_face"."personGroupId" = {id}::uuid
-            and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true"#
+            and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true
+            order by "asset_face"."ownerId" = {own}::uuid desc limit 1"#
         ));
         if let Some(face) = sql.uuids_column(db).await?.into_iter().next() {
             update_row(db, owner, *group, Some(face), &PersonFields::default()).await?;
@@ -463,17 +577,19 @@ pub async fn queue(jobs: &Jobs, items: Vec<JobItem>) -> ApiResult<()> {
     jobs.queue_all(items).await.map_err(ApiError::internal)
 }
 
-/// `getFaces` and `getFacesByIds`, the face row with the person gallery picks for the viewer.
+/// `getFaces` and `getFacesByIds`, the face row with the viewer's person, else the face owner's.
 /// gallery's own statement runs inside, so faces tied on the sort keep its order.
 fn faces_with_person(sql: &mut Sql, viewer: Uuid, filter: &str) -> String {
     let viewer = sql.param(viewer);
     format!(
         r#"select json_build_object('face', to_jsonb(q) - 'person', 'person', q."person")::text from (
-          select "asset_face".*, (select to_json(obj) from (select "person".*, {sidecars} from "person"
+          select "asset_face".*, (select to_json(obj) from (select "person".*, {sidecars}, {sharing} from "person"
             where "person"."personGroupId" = "asset_face"."personGroupId"
+              and ("person"."ownerId" = {viewer}::uuid or "person"."ownerId" = "asset_face"."ownerId")
             order by case when "person"."ownerId" = {viewer}::uuid then 0 else 1 end limit 1) as obj) as "person"
           from "asset_face" {filter}) as q"#,
         sidecars = person_sidecar::columns(r#""person""#),
+        sharing = super::sharing::sharing_columns(r#""person""#, &viewer),
     )
 }
 
@@ -485,8 +601,11 @@ pub async fn reassign(
     id: Uuid,
     dto: FaceUpdate,
 ) -> ApiResult<Value> {
-    access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
-    let person = find_or_fail(db, id).await?;
+    let me = auth.user.id;
+    let mut people = vec![(id, me)];
+    people.extend(dto.data.iter().map(|(person, _, user)| (*person, user.unwrap_or(me))));
+    access::require_person(db, auth, Permission::PersonUpdate, &people).await?;
+    let person = find_or_fail(db, me, id).await?;
     let mut result = Vec::new();
     let mut faces = Vec::new();
     let mut feature: Vec<(String, (Value, Uuid))> = Vec::new();
@@ -497,7 +616,7 @@ pub async fn reassign(
         }
     };
 
-    for (person_id, asset_id) in dto.data {
+    for (person_id, asset_id, _) in dto.data {
         let mut sql = Sql::default();
         let (asset, group) = (sql.param(asset_id), sql.param(person_id));
         let filter = format!(
@@ -545,7 +664,7 @@ pub async fn reassign_by_id(
     id: Uuid,
     dto: FaceId,
 ) -> ApiResult<Value> {
-    access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
+    access::require_person(db, auth, Permission::PersonUpdate, &[(id, auth.user.id)]).await?;
     access::require(db, auth, Permission::PersonCreate, &[dto.id]).await?;
     let mut sql = Sql::default();
     let face_id = sql.param(dto.id);
@@ -553,7 +672,7 @@ pub async fn reassign_by_id(
     let select = faces_with_person(&mut sql, auth.user.id, &filter);
     sql.push(&select);
     let row = sql.json_row(db).await?.ok_or_else(|| ApiError::internal("no result"))?;
-    let person = find_or_fail(db, id).await?;
+    let person = find_or_fail(db, auth.user.id, id).await?;
 
     let mut tx = db.transaction().await?;
     assign_faces(&mut tx, id, &[dto.id], false).await?;
@@ -570,7 +689,7 @@ pub async fn reassign_by_id(
         let items = new_feature_photo(db, &[(other["ownerId"].clone(), group)]).await?;
         queue(jobs, items).await?;
     }
-    Ok(map(&find_or_fail(db, id).await?))
+    Ok(map(&find_shared(db, auth.user.id, id).await?.ok_or_else(|| ApiError::bad_request("Person not found"))?))
 }
 
 /// `PersonService.getFacesById`, the faces of one asset.
@@ -629,11 +748,21 @@ pub async fn asset_faces(db: &mut imora_core::db::Db, auth: &AuthContext, asset:
         let Some(group) = uuid_of(&face["person"]["id"]) else { continue };
         let identity = identities.iter().find(|(g, _)| *g == group).map(|(_, i)| *i);
         if let Some((_, person)) = identity.and_then(|i| resolved.iter().find(|(id, _)| *id == i)) {
-            face["person"]["name"] = person["name"].clone();
-            face["person"]["birthDate"] = person["birthDate"].clone();
+            overlay(&mut face["person"], person);
         }
     }
     Ok(Value::Array(faces))
+}
+
+/// gallery's identity name and birth date over a person of the viewer that has none of its own. a name the owner
+/// gave stays, another person of theirs on the identity may be named otherwise.
+pub fn overlay(person: &mut Value, resolved: &Value) {
+    if person["name"].as_str().is_none_or(str::is_empty) {
+        person["name"] = resolved["name"].clone();
+    }
+    if person["birthDate"].is_null() {
+        person["birthDate"] = resolved["birthDate"].clone();
+    }
 }
 
 /// `mapFaces` for an asset without edits.
@@ -665,7 +794,10 @@ pub async fn create_face(
         r#"select json_build_object('width', "asset"."width", 'height', "asset"."height", 'exifWidth', "asset_exif"."exifImageWidth", 'exifHeight', "asset_exif"."exifImageHeight", 'orientation', "asset_exif"."orientation", 'edits', (select coalesce(json_agg(agg), '[]') from (select "asset_edit"."action", "asset_edit"."parameters" from "asset_edit" where "asset_edit"."assetId" = "asset"."id") as agg))::text from "asset" left join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where "asset"."id" = {id}::uuid"#
     ));
     let asset = sql.text(db).await?;
-    let person = find_or_fail(db, dto.person_id).await?;
+    let person = match super::find(db, auth.user.id, dto.person_id).await? {
+        Some(person) => person,
+        None => face_owner_row(db, dto.person_id).await?,
+    };
     let Some(asset) = asset else {
         return Err(ApiError::not_found_message("Asset not found"));
     };
@@ -725,6 +857,19 @@ pub async fn create_face(
     Ok(())
 }
 
+/// the person of a group for a viewer without their own row, the row of an owner with faces in it.
+async fn face_owner_row(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Value> {
+    let mut sql = Sql::default();
+    let id = sql.param(id);
+    sql.push(&format!(
+        r#"select {} from "person" where "person"."personGroupId" = {id}::uuid
+        order by exists (select from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId"
+          and "asset_face"."ownerId" = "person"."ownerId") desc, "person"."createdAt", "person"."ownerId" limit 1"#,
+        person_json(r#""person""#)
+    ));
+    sql.json_row(db).await?.ok_or_else(|| ApiError::bad_request("Person not found"))
+}
+
 /// `PersonService.deleteFace`.
 pub async fn delete_face(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, dto: FaceDelete) -> ApiResult<()> {
     access::require(db, auth, Permission::FaceDelete, &[id]).await?;
@@ -756,16 +901,16 @@ pub async fn representative_face(
     dto: RepresentativeFace,
 ) -> ApiResult<Value> {
     access::require(db, auth, Permission::PersonRead, &[id]).await?;
-    let current = find_or_fail(db, id).await?;
-    let ids = HashSet::from([id]);
-    if !access::person_owner(db, auth.user.id, &ids).await?.contains(&id)
-        && !access::person_space(db, auth.user.id, &ids, true).await?.contains(&id)
-    {
+    let Some(current) = super::find(db, auth.user.id, id).await? else {
+        let ids = HashSet::from([id]);
+        if access::person_space(db, auth.user.id, &ids, true).await?.contains(&id) {
+            return Err(ApiError::unsupported("representative faces of people of shared spaces"));
+        }
         return Err(ApiError::forbidden("Not authorized to change this person"));
-    }
+    };
 
     let mut sql = Sql::default();
-    let from = list::representative_faces_sql(&mut sql, id, true, Some(dto.asset_face_id));
+    let from = list::representative_faces_sql(&mut sql, id, auth.user.id, true, Some(dto.asset_face_id));
     sql.push(&format!(
         r#"select json_build_object('id', "asset_face"."id", 'assetId', "asset_face"."assetId")::text {from}"#
     ));

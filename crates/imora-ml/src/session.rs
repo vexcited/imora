@@ -577,17 +577,28 @@ pub struct Session {
 impl Session {
     /// `OrtSession(model_path, policy, threads=threads)` with immich's default providers and options.
     pub fn open(path: &Path, policy: Policy, threads: usize, settings: &Settings) -> anyhow::Result<Self> {
+        Self::build(path, policy, threads, settings, false)
+    }
+
+    /// a model of gallery's own with the shapes it feeds, run as it is: gallery prepares only immich's
+    /// exports for a provider, so these stay fp32 and unrewritten, pinned to each shape where that applies.
+    pub fn open_as_is(path: &Path, policy: Policy, settings: &Settings) -> anyhow::Result<Self> {
+        Self::build(path, policy, 2, settings, true)
+    }
+
+    fn build(path: &Path, policy: Policy, threads: usize, settings: &Settings, as_is: bool) -> anyhow::Result<Self> {
         init(settings)?;
         let providers = providers(settings);
         // no shapes at all is the fork's pet models, one graph that takes any shape on every provider.
         let free = policy.dims.is_empty();
+        let as_is = as_is || free;
         let policy = if free { Policy::default() } else { policy };
         let dynamic = free || is_dynamic(providers[0]);
         let shapes = if dynamic { vec![policy.pinned()] } else { policy.dims.clone() };
         // the v2 exports go fp16 everywhere but the cpu, then through the provider's rewrites.
-        // gallery's pet models, the ones without shapes, are not immich's exports and run as they are.
-        let half = !free && providers[0] != "CPUExecutionProvider";
-        let source = if free {
+        // gallery's own models are not immich's exports and run as they are.
+        let half = !as_is && providers[0] != "CPUExecutionProvider";
+        let source = if as_is {
             path.to_path_buf()
         } else {
             let label = providers[0].trim_end_matches("ExecutionProvider").to_ascii_lowercase();

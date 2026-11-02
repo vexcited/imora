@@ -41,6 +41,11 @@ export const QUEUE_INFO: Partial<Record<QueueName, QueueInfo>> = {
   petDetection: { title: "Pet detection", description: "Detect cats and dogs in photos." },
   petRecognition: { title: "Pet recognition", description: "Recognize and group individual pets across photos." },
   classification: { title: "Auto-classification", description: "Automatically classify and tag photos." },
+  qualityAnalysis: {
+    title: "Quality analysis",
+    description: "Score photos for sharpness and exposure, and detect screenshots, for Library Cleanup",
+  },
+  spatialScene: { title: "Spatial Scene", description: "Compute a depth map for each photo, used by Spatial Scene." },
   videoConversion: {
     title: "Transcode videos",
     description: "Transcode videos for wider compatibility with browsers and devices.",
@@ -110,6 +115,8 @@ export const VISIBLE_QUEUES: [QueueName, QueueButtons][] = [
     },
   ],
   ["classification", { all: "All", missing: "Missing" }],
+  ["qualityAnalysis", { all: "All", missing: "Missing" }],
+  ["spatialScene", { all: "All", missing: "Missing" }],
   ["videoConversion", { all: "All", missing: "Missing" }],
   ["storageTemplateMigration", { missing: "Start" }],
   ["migration", { missing: "Start" }],

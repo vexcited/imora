@@ -1,9 +1,29 @@
 use uuid::Uuid;
 
 use crate::{
+    auth::AuthContext,
     db::{Db, raw::Sql},
     error::{ApiError, ApiResult},
 };
+
+/// `isFavoriteForUser`, the only key `mapAsset` reads the favorite from.
+pub const KEY: &str = "isFavoriteForUser";
+
+/// `favoriteViewerId`: a link session's user is the link owner, whose favorites stay private.
+pub fn viewer(auth: &AuthContext) -> Option<Uuid> {
+    auth.shared_link.is_none().then_some(auth.user.id)
+}
+
+/// `favoriteExistsFor(eb, viewer).as('isFavoriteForUser')` over `"asset"`, false without a viewer like a
+/// query that leaves it out.
+pub fn column(sql: &mut Sql, viewer: Option<Uuid>) -> String {
+    match viewer {
+        Some(viewer) => {
+            format!(r#"{} as "{KEY}""#, exists_for(&format!("{}::uuid", sql.param(viewer)), r#""asset"."id""#))
+        }
+        None => format!(r#"false as "{KEY}""#),
+    }
+}
 
 /// `favoriteExistsFor`: whether `user` favorited the asset `asset`. both are sql expressions, `user`
 /// a uuid one.

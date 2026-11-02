@@ -123,13 +123,14 @@ pub async fn get(state: &AppState, id: uuid::Uuid) -> ApiResult<Value> {
     rows.into_iter().next().ok_or_else(|| ApiError::internal("no result"))
 }
 
-/// `getTrackedPaths`: which of `paths` an asset, asset file or person thumbnail references.
+/// `getTrackedPaths`: which of `paths` an asset, asset file, person thumbnail or depth map references.
 async fn tracked_paths(state: &AppState, paths: &[String]) -> anyhow::Result<Vec<String>> {
     let rows = db::rows(
         state,
         r#"select "asset"."originalPath" as "path" from "asset" where "asset"."originalPath" = any($1::text[])
            union select "asset_file"."path" as "path" from "asset_file" where "asset_file"."path" = any($1::text[])
-           union select "person"."thumbnailPath" as "path" from "person" where "person"."thumbnailPath" = any($1::text[])"#,
+           union select "person"."thumbnailPath" as "path" from "person" where "person"."thumbnailPath" = any($1::text[])
+           union select "asset_spatial_scene"."path" as "path" from "asset_spatial_scene" where "asset_spatial_scene"."path" = any($1::text[])"#,
         vec![text_array(paths)],
     )
     .await?;
@@ -367,10 +368,14 @@ pub async fn untracked(state: AppState, data: Value) -> anyhow::Result<JobStatus
     let people = db::rows(
         &state,
         r#"select "person"."thumbnailPath" as "path" from "person" where "person"."thumbnailPath" = any($1::text[])"#,
-        vec![array],
+        vec![array.clone()],
     )
     .await?;
     tracked.extend(people.iter().filter_map(|r| r["path"].as_str().map(nfc)));
+    let depth_maps =
+        db::rows(&state, r#"select "path" from "asset_spatial_scene" where "path" = any($1::text[])"#, vec![array])
+            .await?;
+    tracked.extend(depth_maps.iter().filter_map(|r| r["path"].as_str().map(nfc)));
 
     let mut seen = HashSet::new();
     let untracked: Vec<Value> = paths

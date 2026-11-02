@@ -252,7 +252,7 @@ pub async fn delete_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: No
 }
 
 /// `notificationRepository.create`, answered like `mapNotification`.
-async fn insert(
+pub async fn insert(
     db: &mut imora_core::db::Db,
     user: Uuid,
     kind: &str,

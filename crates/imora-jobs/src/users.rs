@@ -96,3 +96,12 @@ pub async fn delete(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     state.socket.broadcast("on_user_delete", vec![Value::from(id)]);
     Ok(JobStatus::Success)
 }
+
+/// `AuthChallengeCleanup`: the passkey challenges nobody answered in time.
+pub async fn auth_challenge_cleanup(state: AppState, _data: Value) -> anyhow::Result<JobStatus> {
+    let count = imora_core::passkeys::delete_expired_challenges(&mut state.db()).await?;
+    if count > 0 {
+        tracing::info!("Deleted {count} expired auth challenges");
+    }
+    Ok(JobStatus::Success)
+}

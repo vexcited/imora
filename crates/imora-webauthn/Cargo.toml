@@ -1,0 +1,32 @@
+[package]
+name = "imora-webauthn"
+description = "the webauthn ceremonies immich runs through @simplewebauthn/server, ported"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# a software authenticator for tests of the ceremonies.
+soft = []
+
+[dependencies]
+base64.workspace = true
+ciborium = "0.2.2"
+ed25519-dalek = "2.2"
+ml-dsa = "0.1.2"
+p256 = { version = "0.13", features = ["ecdsa"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+rand.workspace = true
+rsa = "0.9"
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+x509-cert = "0.2"
+
+[dev-dependencies]
+imora-webauthn = { path = ".", features = ["soft"] }
+reqwest.workspace = true
+tokio.workspace = true

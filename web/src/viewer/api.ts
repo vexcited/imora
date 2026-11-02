@@ -67,6 +67,8 @@ export type Asset = {
   hasMetadata: boolean;
   width: number | null;
   height: number | null;
+  /** the server offers the spatial scene, only on single asset reads. */
+  spatialScene?: boolean;
 };
 
 export type OcrBox = {
@@ -100,6 +102,8 @@ const query = (share?: ShareAuth, extra: Record<string, string> = {}) => {
 export const assets = {
   get: (id: string, share?: ShareAuth) => api<Asset>("GET", `/assets/${id}${query(share)}`),
   update: (id: string, changes: AssetChanges) => api<Asset>("PUT", `/assets/${id}`, changes),
+  /** the caller's own favorites, any photo they can see. */
+  favorite: (ids: string[], isFavorite: boolean) => api<void>("PUT", "/assets/favorites", { ids, isFavorite }),
   trash: (ids: string[]) => api<void>("DELETE", "/assets", { ids }),
   /** skips the trash, gallery deletes locked photos this way. */
   remove: (ids: string[]) => api<void>("DELETE", "/assets", { ids, force: true }),
@@ -134,6 +138,15 @@ export const edits = {
   remove: (id: string) => api<void>("DELETE", `/assets/${id}/edits`),
 };
 
+export type Adjust = { exposure: number; contrast: number; saturation: number; invert: boolean };
+
+/** `/assets/:id/adjust`, gallery's colour adjustment kept beside the edits. */
+export const adjusts = {
+  get: (id: string) => api<Adjust>("GET", `/assets/${id}/adjust`),
+  save: (id: string, adjust: Adjust) => api<Adjust>("PUT", `/assets/${id}/adjust`, adjust),
+  remove: (id: string) => api<void>("DELETE", `/assets/${id}/adjust`),
+};
+
 export type Trim = { startTime: number; endTime: number };
 
 /** `/assets/:id/trim`, the part of the original a video keeps, `null` when it is not trimmed. */
@@ -157,6 +170,10 @@ export const mediaUrl = (
   share?: ShareAuth,
   cache?: string | null,
 ) => `/api/assets/${id}/thumbnail${query(share, { size, edited: "true", ...(cache ? { c: cache } : {}) })}`;
+
+/** the greyscale depth map of the spatial scene, brighter is nearer. */
+export const depthUrl = (id: string, share?: ShareAuth, cache?: string | null) =>
+  `/api/assets/${id}/depth${query(share, cache ? { c: cache } : {})}`;
 
 export const playbackUrl = (id: string, share?: ShareAuth) => `/api/assets/${id}/video/playback${query(share)}`;
 

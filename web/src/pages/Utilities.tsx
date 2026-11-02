@@ -2,11 +2,13 @@
 
 import { Title } from "@solidjs/meta";
 import { For } from "solid-js";
+import IconCleanup from "~icons/tabler/brush";
 import IconDuplicate from "~icons/tabler/copy";
 import IconLocation from "~icons/tabler/current-location";
 import IconLarge from "~icons/tabler/photo-scan";
 
 const LINKS = [
+  { href: "/utilities/cleanup", icon: IconCleanup, label: "Cleanup" },
   { href: "/utilities/duplicates", icon: IconDuplicate, label: "Review duplicates" },
   { href: "/utilities/large-files", icon: IconLarge, label: "Review large files" },
   { href: "/utilities/geolocation", icon: IconLocation, label: "Manage location" },

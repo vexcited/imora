@@ -1,11 +1,13 @@
 import { revalidate, useNavigate, useSearchParams } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, Loading, Show } from "solid-js";
+import IconFingerprint from "~icons/tabler/fingerprint";
 import IconKey from "~icons/tabler/key";
 
 import { ApiError, auth, continueUrl, type LoginResponse } from "../api";
 import Alert from "../components/Alert";
 import AuthPage from "../components/AuthPage";
 import Spinner from "../components/Spinner";
+import { getPublicConfig, isCancelled, passkeys, supportsPasskeys } from "../passkeys";
 import { getFeatures, getMe, getServerConfig } from "../queries";
 
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
@@ -16,6 +18,8 @@ function LoginOptions() {
   const config = createMemo(() => getServerConfig());
   const features = createMemo(() => getFeatures());
   const me = createMemo(() => getMe());
+  const publicConfig = createMemo(() => getPublicConfig());
+  const passkeyEnabled = () => !!publicConfig().passkey?.enabled && supportsPasskeys();
 
   const [email, setEmail] = createSignal("");
   const [password, setPassword] = createSignal("");
@@ -102,6 +106,23 @@ function LoginOptions() {
     }
   };
 
+  const passkeyLogin = async () => {
+    setBusy(true);
+    setError(void 0);
+    try {
+      enterApp(await passkeys.login());
+    } catch (error) {
+      if (!isCancelled(error)) setError(message(error));
+      setBusy(false);
+    }
+  };
+
+  const divider = () => (
+    <div class="flex items-center gap-4 text-[13px] faint before:(h-px flex-1 bg-hairline content-[''] dark:bg-hairline-dark) after:(h-px flex-1 bg-hairline content-[''] dark:bg-hairline-dark)">
+      or
+    </div>
+  );
+
   const oauthButton = () => (
     <button
       class={features().passwordLogin ? "btn-secondary w-full" : "btn-primary w-full"}
@@ -155,16 +176,24 @@ function LoginOptions() {
         </form>
       </Show>
 
+      <Show when={passkeyEnabled()}>
+        <Show when={features().passwordLogin}>{divider()}</Show>
+        <button
+          class={features().passwordLogin ? "btn-secondary w-full" : "btn-primary w-full"}
+          onClick={passkeyLogin}
+          disabled={busy()}
+        >
+          <IconFingerprint class="size-4.5" />
+          Sign in with a passkey
+        </button>
+      </Show>
+
       <Show when={features().oauth}>
-        <Show when={features().passwordLogin}>
-          <div class="flex items-center gap-4 text-[13px] faint before:(h-px flex-1 bg-hairline content-[''] dark:bg-hairline-dark) after:(h-px flex-1 bg-hairline content-[''] dark:bg-hairline-dark)">
-            or
-          </div>
-        </Show>
+        <Show when={features().passwordLogin || passkeyEnabled()}>{divider()}</Show>
         {oauthButton()}
       </Show>
 
-      <Show when={!features().oauth && !features().passwordLogin}>
+      <Show when={!features().oauth && !features().passwordLogin && !passkeyEnabled()}>
         <p class="text-center muted">Signing in has been turned off on this server.</p>
       </Show>
     </div>

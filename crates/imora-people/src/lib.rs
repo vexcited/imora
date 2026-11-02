@@ -10,6 +10,9 @@ pub mod merge;
 pub mod suggestions;
 pub mod thumbnail;
 
+pub mod cluster_groups;
+pub mod sharing;
+
 pub mod face_repair;
 use serde_json::Value;
 use uuid::Uuid;
@@ -24,12 +27,21 @@ use imora_core::{
 
 /// a person row as json, with its dates written the way gallery's driver hands them over.
 pub fn person_json(table: &str) -> String {
+    person_json_with(table, "")
+}
+
+/// [`person_json`] with upstream's `withSharing` for the `viewer`, an sql expression.
+pub fn person_json_shared(table: &str, viewer: &str) -> String {
+    person_json_with(table, &format!(", {}", sharing::sharing_fields(table, viewer)))
+}
+
+fn person_json_with(table: &str, extra: &str) -> String {
     format!(
         r#"json_build_object('personGroupId', {t}."personGroupId", 'ownerId', {t}."ownerId", 'name', {t}.name,
           'birthDate', to_char({t}."birthDate", 'YYYY-MM-DD'), 'thumbnailPath', {t}."thumbnailPath",
           'isHidden', {t}."isHidden", 'isFavorite', {t}."isFavorite", 'color', {t}.color,
           'updatedAt', {updated}, 'type', {kind}, 'species', {species},
-          'faceAssetId', {t}."faceAssetId", 'identityId', {identity})::text"#,
+          'faceAssetId', {t}."faceAssetId", 'identityId', {identity}{extra})::text"#,
         t = table,
         updated = iso_sql(&format!(r#"{table}."updatedAt""#)),
         kind = person_sidecar::kind(table),
@@ -38,20 +50,32 @@ pub fn person_json(table: &str) -> String {
     )
 }
 
-/// `getByGroupIdOnly`.
-pub async fn find(db: &mut dyn imora_core::db::Executor, id: Uuid) -> ApiResult<Option<Value>> {
+/// `getByGroupId` with the sharing arrays, the viewer's own person.
+pub async fn find_shared(db: &mut dyn imora_core::db::Executor, viewer: Uuid, id: Uuid) -> ApiResult<Option<Value>> {
     let mut sql = Sql::default();
-    let id = sql.param(id);
+    let (viewer, id) = (sql.param(viewer), sql.param(id));
     sql.push(&format!(
-        r#"select {} from "person" where "person"."personGroupId" = {id}::uuid"#,
+        r#"select {} from "person" where "person"."personGroupId" = {id}::uuid and "person"."ownerId" = {viewer}::uuid"#,
+        person_json_shared(r#""person""#, &viewer)
+    ));
+    sql.json_row(db).await
+}
+
+/// `getByGroupId`: the owner's person in the group. a group holds one person per owner who has it, its own
+/// library's or one shared with them.
+pub async fn find(db: &mut dyn imora_core::db::Executor, owner: Uuid, id: Uuid) -> ApiResult<Option<Value>> {
+    let mut sql = Sql::default();
+    let (owner, id) = (sql.param(owner), sql.param(id));
+    sql.push(&format!(
+        r#"select {} from "person" where "person"."personGroupId" = {id}::uuid and "person"."ownerId" = {owner}::uuid"#,
         person_json(r#""person""#)
     ));
     sql.json_row(db).await
 }
 
 /// `findOrFail(..., 'Person')`.
-pub async fn find_or_fail(db: &mut dyn imora_core::db::Executor, id: Uuid) -> ApiResult<Value> {
-    find(db, id).await?.ok_or_else(|| ApiError::bad_request("Person not found"))
+pub async fn find_or_fail(db: &mut dyn imora_core::db::Executor, owner: Uuid, id: Uuid) -> ApiResult<Value> {
+    find(db, owner, id).await?.ok_or_else(|| ApiError::bad_request("Person not found"))
 }
 
 pub fn uuid_of(value: &Value) -> Option<Uuid> {
@@ -60,12 +84,38 @@ pub fn uuid_of(value: &Value) -> Option<Uuid> {
 
 /// `mapPerson`.
 pub fn map(person: &Value) -> Value {
-    map_person(person)
+    let mut mapped = map_person(person);
+    sharing::map_sharing(&mut mapped);
+    mapped
 }
 
 /// `accessibleTimelineAssetPredicate` for a viewer without timeline spaces, the only form imora answers.
 pub fn own_asset(user: &str) -> String {
     format!(r#"asset."ownerId" = {user}::uuid"#)
+}
+
+/// the faces a viewer counts on people, upstream's `visibleFaces` on their own photos, their partners' and those
+/// of albums shared with them. `user` is an sql expression.
+pub fn visible_face(user: &str) -> String {
+    format!(
+        r#""asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."assetVisibility" = 'timeline'
+        and "asset_face"."assetDeletedAt" is null and {}"#,
+        viewer_face(user)
+    )
+}
+
+/// a face on the viewer's photo, their partner's, or one of an album shared with them, by the face's owner.
+pub fn viewer_face(user: &str) -> String {
+    format!(
+        r#"("asset_face"."ownerId" = {user}::uuid
+          or "asset_face"."ownerId" in (select "partner"."sharedById" from "partner"
+            inner join "user" on "user"."id" = "partner"."sharedById" and "user"."deletedAt" is null
+            where "partner"."sharedWithId" = {user}::uuid)
+          or exists (select 1 from "album_asset"
+            inner join "album" on "album"."id" = "album_asset"."albumId" and "album"."deletedAt" is null
+            inner join "album_user" on "album_user"."albumId" = "album"."id" and "album_user"."userId" = {user}::uuid
+            where "album_asset"."assetId" = "asset_face"."assetId"))"#
+    )
 }
 
 /// `resolveMinimumFaceCount`: the user's people preference, which defaults to three.

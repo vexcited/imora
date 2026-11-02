@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::{JobItem, db, worker::JobStatus};
 use imora_core::{config::process_invalid_images, state::AppState, storage::nested_path};
 use imora_media::{
+    adjust::Adjust,
     exiftool,
     ffmpeg::{self, FfmpegConfig, Target, VideoFormat, VideoStream},
     sharp::{self, Colorspace, Crop, Format, Input, Options, Raw},
@@ -184,7 +185,7 @@ pub async fn generate(state: AppState, data: Value) -> anyhow::Result<JobStatus>
     let mut generated = if kind == "VIDEO" || is_gif {
         video_thumbnails(&state, &asset, &config, &original).await?
     } else if kind == "IMAGE" {
-        image_thumbnails(&state, &asset, &config, false, &original).await?
+        image_thumbnails(&state, &asset, &config, false, None, &original).await?
     } else {
         tracing::warn!("Skipping thumbnail generation for asset {id}: {kind} is not an image or video");
         return Ok(JobStatus::Skipped);
@@ -312,6 +313,7 @@ async fn image_thumbnails(
     asset: &Value,
     config: &Value,
     use_edits: bool,
+    adjust: Option<Adjust>,
     original: &Path,
 ) -> anyhow::Result<Generated> {
     let image = &config["image"];
@@ -342,6 +344,7 @@ async fn image_thumbnails(
         size: (!convert_fullsize).then_some(preview_size),
         crop: None,
         affine: None,
+        adjust: None,
     };
     let is_transparent_input = extracted.is_none() && can_be_transparent(original_path);
     let raw = {
@@ -396,6 +399,7 @@ async fn image_thumbnails(
         size: None,
         crop: applied.as_ref().and_then(|e| e.crop),
         affine: applied.as_ref().and_then(|e| e.affine),
+        adjust: if use_edits { adjust } else { None },
     };
     let quality = |section: &str| image[section]["quality"].as_i64().unwrap_or(80) as i32;
     let size = |section: &str| image[section]["size"].as_i64().map(|s| s as i32);
@@ -564,6 +568,34 @@ async fn video_thumbnails(
     Ok(Generated { files: vec![preview, thumbnail], thumbhash })
 }
 
+/// `ImageAdjustRepository.getForRender`: the colour adjustment, setting `isEdited` back when the
+/// trigger on `asset_edit` cleared it with the last crop, rotate or mirror.
+async fn adjust_for_render(state: &AppState, asset: &Value) -> anyhow::Result<Option<Adjust>> {
+    let id = asset["id"].as_str().unwrap_or_default().to_owned();
+    let rows = db::rows(
+        state,
+        r#"select "exposure", "contrast", "saturation", "invert" from "asset_image_adjust" where "assetId" = $1::uuid"#,
+        vec![id.clone()],
+    )
+    .await?;
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    db::execute(
+        state,
+        r#"update "asset" set "isEdited" = true where "id" = $1::uuid and "isEdited" = false"#,
+        vec![id],
+    )
+    .await?;
+    let amount = |key: &str| row[key].as_f64().unwrap_or(0.0);
+    Ok(Some(Adjust {
+        exposure: amount("exposure"),
+        contrast: amount("contrast"),
+        saturation: amount("saturation"),
+        invert: row["invert"].as_bool() == Some(true),
+    }))
+}
+
 /// `generateEditedThumbnails`: edited files for images with edits, and face and text visibility.
 async fn edited_thumbnails(
     state: &AppState,
@@ -573,11 +605,15 @@ async fn edited_thumbnails(
 ) -> anyhow::Result<Option<Generated>> {
     let files = asset["files"].as_array().map_or(0, Vec::len);
     let edit_list = asset["edits"].as_array().map_or(0, Vec::len);
-    if asset["type"] != "IMAGE" || (files == 0 && edit_list == 0) {
+    let adjust = if asset["type"] == "IMAGE" { adjust_for_render(state, asset).await? } else { None };
+    if asset["type"] != "IMAGE" || (files == 0 && edit_list == 0 && adjust.is_none()) {
         return Ok(None);
     }
-    let generated =
-        if edit_list > 0 { Some(image_thumbnails(state, asset, config, true, original).await?) } else { None };
+    let generated = if edit_list > 0 || adjust.is_some() {
+        Some(image_thumbnails(state, asset, config, true, adjust, original).await?)
+    } else {
+        None
+    };
     let crop_box = edits(asset).and_then(|e| e.crop).map(|c| (c.x, c.y, c.x + c.width, c.y + c.height));
 
     let exif = &asset["exifInfo"];
@@ -824,6 +860,7 @@ pub async fn person(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
             size: Some(FACE_THUMBNAIL_SIZE),
             crop: Some(crop),
             affine: None,
+            adjust: None,
         };
         sharp::thumbnail(&raw, &options, Format::Jpeg, quality, false, sharp::THUMBNAIL_DECODING_TIER, &output)
     })
@@ -864,6 +901,7 @@ async fn original_thumbhash(asset: &Value, config: &Value, original: &Path) -> a
         size: (!convert_fullsize).then_some(preview_size),
         crop: None,
         affine: None,
+        adjust: None,
     };
     let base = Options {
         colorspace: Some(colorspace),
@@ -872,6 +910,7 @@ async fn original_thumbhash(asset: &Value, config: &Value, original: &Path) -> a
         size: None,
         crop: None,
         affine: None,
+        adjust: None,
     };
     let original = original.to_path_buf();
     tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
@@ -1033,7 +1072,7 @@ async fn video_trim(
         imora_media::ffmpeg::transcode(&output, &frame, &extract).await?;
         let mut from_frame = asset.clone();
         from_frame["originalPath"] = json!(frame.to_string_lossy());
-        let generated = image_thumbnails(state, &from_frame, config, true, &frame).await?;
+        let generated = image_thumbnails(state, &from_frame, config, true, None, &frame).await?;
         let _ = tokio::fs::remove_file(&frame).await;
 
         let mut files = vec![NewFile {

@@ -868,11 +868,11 @@ async fn metadata_extracted(state: &AppState, id: &str, owner: &str, source: Opt
     state.jobs.queue(JobItem::new("StorageTemplateMigrationSingle", data)).await?;
     if source == Some("sidecar-write")
         && let (Ok(uuid), Ok(owner_id)) = (id.parse(), owner.parse())
-        && let Some(asset) =
-            imora_assets::find_full(&mut state.db(), uuid, owner_id).await.map_err(|e| anyhow::anyhow!("{e:?}"))?
+        && let Some(asset) = imora_assets::find_full(&mut state.db(), uuid, owner_id, Some(owner_id))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?
     {
-        let options = imora_core::asset_response::MapOptions { viewer: Some(owner_id), ..Default::default() };
-        let mapped = imora_core::asset_response::map_asset(&asset, &options);
+        let mapped = imora_core::asset_response::map_asset(&asset, &Default::default());
         state.socket.send("on_asset_update", owner, vec![mapped]);
     }
     Ok(())

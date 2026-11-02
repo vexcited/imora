@@ -46,7 +46,7 @@ pub fn defaults() -> Value {
         "albums": { "defaultAssetOrder": "desc" },
         "folders": { "enabled": false, "sidebarWeb": false },
         "memories": { "enabled": true, "duration": 5, "types": types, "sidebarWeb": true },
-        "people": { "enabled": true, "sidebarWeb": false, "minimumFaces": 3 },
+        "people": { "enabled": true, "sidebarWeb": false, "minimumFaces": 3, "updateStrategy": "everyone" },
         "sharedLinks": { "enabled": true, "sidebarWeb": false },
         "ratings": { "enabled": false },
         "tags": { "enabled": false, "sidebarWeb": false },

@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/uploads", post(create_upload).get(get_one).put(update).patch(update))
         .route("/uploads/{id}", axum::routing::patch(append_upload).delete(cancel_upload))
         .route("/statistics", get(statistics))
+        .route("/favorites", put(update_favorites).get(get_one).patch(update))
         // gallery's `:id` routes answer the other methods of these paths, with a uuid error.
         .route("/jobs", post(run_jobs).get(get_one).put(update).patch(update))
         .route("/copy", put(copy).get(get_one).patch(update))
@@ -46,8 +47,10 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/metadata", get(metadata).put(upsert_metadata))
         .route("/{id}/edits", get(edits_get).put(edits_create).delete(edits_remove))
         .route("/{id}/trim", get(trim_get).put(trim_set).delete(trim_remove))
+        .route("/{id}/adjust", get(adjust_get).put(adjust_set).delete(adjust_remove))
         .route("/{id}/metadata/{key}", get(metadata_key).delete(delete_metadata_key))
         .route("/{id}/ocr", get(ocr))
+        .route("/{id}/depth", get(depth))
         .route("/{id}/original", get(original))
         .route("/{id}/thumbnail", get(thumbnail))
         .route("/{id}/video/stream/main.m3u8", get(hls_main).delete(hls_end_main))
@@ -68,6 +71,15 @@ async fn get_one(
         url::form_urlencoded::parse(q.as_bytes()).find(|(key, _)| key == "spaceId").map(|(_, value)| value.into_owned())
     });
     Ok(Json(assets::get(&mut state.db(), &auth, id, space.as_deref()).await?))
+}
+
+async fn update_favorites(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetRead>,
+    Body(dto): Body<imora_assets::FavoriteUpdate>,
+) -> ApiResult<StatusCode> {
+    assets::update_favorites(&mut state.db(), &auth, &dto.ids, dto.is_favorite).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn update(
@@ -100,6 +112,23 @@ async fn delete_all(
 async fn ocr(State(state): State<AppState>, auth: Auth<perm::AssetRead>, Id(id): Id) -> ApiResult<Response> {
     let body = assets::ocr(&mut state.db(), &auth, id).await?;
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+/// `viewAssetDepth`: the spatial scene depth map, through shared links too.
+async fn depth(
+    State(state): State<AppState>,
+    auth: Auth<Shared<perm::AssetView>>,
+    Id(id): Id,
+    request: Request,
+) -> ApiResult<Response> {
+    let path = assets::spatial_scene::depth_map(&mut state.db(), &auth, id).await?;
+    let options = SendFile {
+        content_type: Some("image/png"),
+        cache_control: PRIVATE_WITH_CACHE,
+        file_name: None,
+        disposition: "inline",
+    };
+    send_file(std::path::Path::new(&path), request, options).await
 }
 
 /// `playbackVideo`: the transcoded video when there is one, the original otherwise.
@@ -529,6 +558,32 @@ async fn trim_remove(
     Id(id): Id,
 ) -> ApiResult<StatusCode> {
     imora_assets::trim::remove(&state, &auth, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn adjust_get(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditGet>,
+    Id(id): Id,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(imora_assets::adjust::get(&mut state.db(), &auth, id).await?))
+}
+
+async fn adjust_set(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditCreate>,
+    Id(id): Id,
+    Body(dto): Body<imora_assets::adjust::AdjustUpdate>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(imora_assets::adjust::set(&state, &auth, id, dto).await?))
+}
+
+async fn adjust_remove(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetEditDelete>,
+    Id(id): Id,
+) -> ApiResult<StatusCode> {
+    imora_assets::adjust::remove(&state, &auth, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

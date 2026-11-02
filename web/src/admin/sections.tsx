@@ -39,6 +39,15 @@ const PET_RECOGNITION_MODELS: [string, string][] = [
   ["pet-recognition-base", "pet-recognition-base (balanced, recommended)"],
   ["pet-recognition-large", "pet-recognition-large (slow, most accurate)"],
 ];
+const SPATIAL_SCENE_MODELS: [string, string][] = [
+  ["depth-anything-v2-small", "depth-anything-v2-small (any CPU, recommended)"],
+  ["distill-any-depth-small", "distill-any-depth-small (any CPU)"],
+  ["distill-any-depth-large", "distill-any-depth-large (GPU, sharpest)"],
+];
+const SPATIAL_SCENE_OFFERS: [string, string][] = [
+  ["suitable", "Suitable photos"],
+  ["all", "All photos"],
+];
 
 function MachineLearning(props: { c: SystemConfig; set: Set }) {
   const ml = () => props.c.machineLearning;
@@ -271,6 +280,31 @@ function MachineLearning(props: { c: SystemConfig; set: Set }) {
           max={1000}
           value={ml().petRecognition.minFaces}
           onChange={(v) => props.set("machineLearning.petRecognition.minFaces", v)}
+        />
+      </Group>
+
+      <Group
+        title="Spatial Scene"
+        description="Make photos look three-dimensional, using a depth map computed for each photo."
+      >
+        <Toggle
+          label="Enabled"
+          hint="Compute a depth map for each newly uploaded photo. This is the most demanding machine learning task. Run the Spatial Scene job to process existing photos."
+          checked={ml().spatialScene.enabled}
+          disabled={off()}
+          onChange={(v) => props.set("machineLearning.spatialScene.enabled", v)}
+        />
+        <Select
+          label="Depth model"
+          value={ml().spatialScene.modelName}
+          options={SPATIAL_SCENE_MODELS}
+          onChange={(v) => props.set("machineLearning.spatialScene.modelName", v)}
+        />
+        <Select
+          label="Offer it on"
+          value={ml().spatialScene.offer}
+          options={SPATIAL_SCENE_OFFERS}
+          onChange={(v) => props.set("machineLearning.spatialScene.offer", v)}
         />
       </Group>
     </>

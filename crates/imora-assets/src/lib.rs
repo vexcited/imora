@@ -2,14 +2,17 @@
 //! and delete, `trash.service.ts` restore, the ocr and stack reads, on top of the
 //! sql kysely builds for them. background work is queued on gallery's workers.
 
+pub mod adjust;
 pub mod asset_files;
 pub mod asset_metadata;
+pub mod cleanup;
 pub mod download;
 pub mod duplicates;
 pub mod edits;
 pub mod geodata;
 pub mod hls;
 pub mod profile_image;
+pub mod spatial_scene;
 pub mod stacks;
 pub mod trim;
 use std::collections::{HashMap, HashSet};
@@ -113,6 +116,21 @@ impl Dto for BulkUpdate {
     }
 }
 
+/// `AssetFavoriteUpdateDto`.
+pub struct FavoriteUpdate {
+    pub ids: Vec<Uuid>,
+    pub is_favorite: bool,
+}
+
+impl Dto for FavoriteUpdate {
+    fn validate(v: &mut Validator) -> Self {
+        let ids = v.uuid_list("ids", false).unwrap_or_default();
+        v.refine_min_items("ids", 1);
+        v.refine_max_items("ids", 1000);
+        Self { ids, is_favorite: v.bool("isFavorite") }
+    }
+}
+
 pub struct BulkDelete {
     pub ids: Vec<Uuid>,
     pub force: Option<bool>,
@@ -150,18 +168,26 @@ pub fn use_iso_dates(asset: &mut Value) {
     }
 }
 
-/// `getById` with exif, owner, faces with people, stack with its assets, tags and edits.
-pub async fn find_full(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> ApiResult<Option<Value>> {
+/// `getById` with exif, owner, faces with people, stack with its assets, tags and edits, the faces resolved
+/// for `viewer` and the favorite for `favorite`.
+pub async fn find_full(
+    db: &mut imora_core::db::Db,
+    id: Uuid,
+    viewer: Uuid,
+    favorite: Option<Uuid>,
+) -> ApiResult<Option<Value>> {
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, favorite);
     let (viewer, id) = (sql.param(viewer), sql.param(id));
     sql.push(&format!(
         r#"select row_to_json(t)::text from (
-        select {columns}, to_json("asset_exif") as "exifInfo",
+        select {columns}, {favorite}, to_json("asset_exif") as "exifInfo",
           (select coalesce(json_agg(agg), '[]') from (
             select "asset_face".*, "person" as "person" from "asset_face"
             left join lateral (
               select "person".*, {sidecars} from "person" where "person"."personGroupId" = "asset_face"."personGroupId"
-              order by case when "person"."ownerId" = {viewer}::uuid then 0 when "person"."ownerId" = "asset"."ownerId" then 1 else 2 end
+                and "person"."ownerId" in ({viewer}::uuid, "asset_face"."ownerId")
+              order by case when "person"."ownerId" = {viewer}::uuid then 0 else 1 end
               limit 1
             ) as "person" on true
             where "asset_face"."assetId" = "asset"."id" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true
@@ -199,8 +225,14 @@ pub async fn find_full(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> A
 
 /// the asset rows with javascript dates, with their exif when asked: `getByIds`, or what
 /// `assetRepository.update` returns, whose faces and edits never reach `mapAsset`'s output.
-async fn find_rows(db: &mut imora_core::db::Db, ids: &[Uuid], exif: bool) -> ApiResult<Vec<Value>> {
+async fn find_rows(
+    db: &mut imora_core::db::Db,
+    ids: &[Uuid],
+    exif: bool,
+    favorite: Option<Uuid>,
+) -> ApiResult<Vec<Value>> {
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, favorite);
     let list = sql.uuids(ids);
     let (column, join) = if exif {
         (
@@ -211,7 +243,7 @@ async fn find_rows(db: &mut imora_core::db::Db, ids: &[Uuid], exif: bool) -> Api
         ("", "")
     };
     sql.push(&format!(
-        r#"select row_to_json(t)::text from (select {}{column} from "asset"{join} where "asset"."id" = any({list})) as t"#,
+        r#"select row_to_json(t)::text from (select {}, {favorite}{column} from "asset"{join} where "asset"."id" = any({list})) as t"#,
         asset_columns()
     ));
     let mut rows = sql.json_rows(db).await?;
@@ -260,9 +292,15 @@ async fn space_for_asset(db: &mut imora_core::db::Db, asset: Uuid, user: Uuid) -
 /// `AssetService.get`, `space` is the raw `spaceId` query value.
 pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, space: Option<&str>) -> ApiResult<Value> {
     access::require(db, auth, Permission::AssetRead, &[id]).await?;
-    let asset = find_full(db, id, auth.user.id).await?.ok_or_else(|| ApiError::bad_request("Asset not found"))?;
+    let asset = find_full(db, id, auth.user.id, favorites::viewer(auth))
+        .await?
+        .ok_or_else(|| ApiError::bad_request("Asset not found"))?;
 
     let mut data = map_asset(&asset, &MapOptions { with_stack: true, ..MapOptions::for_auth(auth) });
+    // gallery leaves its overlay out for a link that hides the metadata.
+    if auth.shows_metadata() {
+        data["spatialScene"] = spatial_scene::offered(db, id, &asset["faces"]).await?.into();
+    }
 
     if auth.shared_link.is_some() {
         return Ok(data);
@@ -582,7 +620,6 @@ async fn owns_all(db: &mut imora_core::db::Db, auth: &AuthContext, ids: &[Uuid])
     Ok(owned.len() == requested.len())
 }
 
-/// `AssetService.update`.
 /// `updateAssetFavorites`: the caller's own favorites, never the owner's on their behalf.
 pub async fn update_favorites(
     db: &mut imora_core::db::Db,
@@ -597,6 +634,7 @@ pub async fn update_favorites(
     favorites::set(db, auth.user.id, ids, favorite).await
 }
 
+/// `AssetService.update`.
 pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateAsset) -> ApiResult<Value> {
     let db = &mut state.db();
     access::require(db, auth, Permission::AssetUpdate, &[id]).await?;
@@ -658,7 +696,7 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
     }
     set_assets(db, &[id], &sets).await?;
 
-    let asset = find_rows(db, &[id], true).await?.into_iter().next();
+    let asset = find_rows(db, &[id], true, favorites::viewer(auth)).await?.into_iter().next();
     if let (Some(motion), Some(asset)) = (previous_motion, &asset) {
         let visibility = asset["visibility"].as_str().unwrap_or("timeline").to_string();
         set_assets(db, &[motion], &[("visibility", Some(visibility), "::asset_visibility_enum")]).await?;
@@ -675,7 +713,7 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: UpdateA
     }
 
     if !wrote_metadata {
-        let mapped = map_asset(&asset, &MapOptions { viewer: Some(user), ..Default::default() });
+        let mapped = map_asset(&asset, &MapOptions::default());
         state.socket.send("on_asset_update", &user.to_string(), vec![mapped]);
     }
 
@@ -773,8 +811,8 @@ pub async fn update_all(state: &AppState, auth: &AuthContext, dto: BulkUpdate) -
         return Ok(());
     }
     let user = auth.user.id;
-    for asset in find_rows(db, &ids, false).await? {
-        let mapped = map_asset(&asset, &MapOptions { viewer: Some(user), ..Default::default() });
+    for asset in find_rows(db, &ids, false, favorites::viewer(auth)).await? {
+        let mapped = map_asset(&asset, &MapOptions::default());
         state.socket.send("on_asset_update", &user.to_string(), vec![mapped]);
     }
     Ok(())

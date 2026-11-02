@@ -92,6 +92,29 @@ pub async fn cleanup(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `cleanup` for a cluster member's forced recognition: only the members' people without visible
+/// faces and the cluster's empty groups.
+pub async fn cleanup_cluster(state: &AppState, cluster: &str) -> anyhow::Result<()> {
+    let people = db::returning(
+        state,
+        r#"delete from "person" where "person"."ownerId" in (select "user"."id" from "user" where "user"."clusterGroupId" = $1::uuid) and not exists (select "asset_face"."id" from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."deletedAt" is null and ("asset_face"."isVisible" is null or "asset_face"."isVisible" = true)) returning "personGroupId", "ownerId", "thumbnailPath""#,
+        vec![cluster.to_owned()],
+    )
+    .await?;
+    let files: Vec<Value> = people.iter().map(|p| p["thumbnailPath"].clone()).collect();
+    state.jobs.queue(JobItem::new("FileDelete", json!({ "files": files }))).await?;
+    db::execute(
+        state,
+        r#"delete from "person_group" where "person_group"."clusterGroupId" = $1::uuid and not exists (select "person"."personGroupId" from "person" where "person"."personGroupId" = "person_group"."id")"#,
+        vec![cluster.to_owned()],
+    )
+    .await?;
+    if !people.is_empty() {
+        state.jobs.queue(JobItem::new("SharedSpacePersonMetadataBackfill", json!({}))).await?;
+    }
+    Ok(())
+}
+
 /// `AssetDetectFacesQueueAll`.
 pub async fn detect_queue_all(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     let config = db::config(&state).await?;

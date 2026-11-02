@@ -24,6 +24,7 @@ fn nightly_jobs(config: &Value) -> Vec<JobItem> {
             "PersonCleanup",
             "MemoryCleanup",
             "SessionCleanup",
+            "AuthChallengeCleanup",
             "HlsSessionCleanup",
             "AuditTableCleanup",
             "SharedSpaceAlbumGrantReconcileSweep",

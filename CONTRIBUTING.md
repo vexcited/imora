@@ -35,7 +35,9 @@ runs the migrations the database lacks like Gallery's runner, under Gallery's mi
 upstream rows in `kysely_migrations`, fork rows in `gallery_migrations`, both in one name order
 (`crates/imora-core/src/db/migrations.rs`). The upstream migrations after Immich 3.2 and every fork migration are
 ported in `crates/imora-core/src/db/migrations/`, as the sql Gallery runs, or as rust where Gallery's migration has
-logic. A database with tables but no `kysely_migrations` is left as it is. `cargo test -p imora-core --test
+logic. Imora's own migrations come after both, in `imora_migrations` with its own lock table: they build Gallery's
+design for adopting upstream's person groups ahead of Gallery, each named after the slice of the design it
+implements, with the sql that undoes it for `imora hand-back` next to it. A database with tables but no `kysely_migrations` is left as it is. `cargo test -p imora-core --test
 migrations -- --ignored` runs the bootstrap alone on the database in `IMORA_MIGRATE_URL`.
 
 Queries go through tokio-postgres with a `deadpool-postgres` pool, each statement prepared once per connection. The

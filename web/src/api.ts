@@ -51,11 +51,14 @@ export type ServerFeatures = {
   duplicateDetection: boolean;
   facialRecognition: boolean;
   ocr: boolean;
+  spatialScene?: boolean;
   trash: boolean;
   email: boolean;
   map: boolean;
   reverseGeocoding: boolean;
   realtimeTranscoding?: boolean;
+  /** `POST /search/options` answers, with a count per filter option. */
+  searchOptions?: boolean;
 };
 
 export type User = {
@@ -75,6 +78,8 @@ export type User = {
   quotaSizeInBytes: number | null;
   quotaUsageInBytes: number | null;
   status: "active" | "removing" | "deleted";
+  /** the group whose members' faces are recognised together, only `/users/me` has it. */
+  clusterGroupId?: string;
 };
 
 export type LoginResponse = {

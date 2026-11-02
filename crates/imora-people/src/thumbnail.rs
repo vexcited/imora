@@ -111,7 +111,7 @@ fn tempfile_dir() -> anyhow::Result<std::path::PathBuf> {
 pub async fn face(db: &mut imora_core::db::Db, auth: &AuthContext, person: Uuid, face: Uuid) -> ApiResult<Response> {
     access::require(db, auth, Permission::PersonRead, &[person]).await?;
     let mut sql = Sql::default();
-    let from = list::representative_faces_sql(&mut sql, person, true, Some(face));
+    let from = list::representative_faces_sql(&mut sql, person, auth.user.id, true, Some(face));
     sql.push(&format!(
         r#"select json_build_object('assetId', "asset_face"."assetId", 'imageWidth', "asset_face"."imageWidth",
           'imageHeight', "asset_face"."imageHeight", 'x1', "asset_face"."boundingBoxX1", 'y1', "asset_face"."boundingBoxY1",

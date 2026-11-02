@@ -4,7 +4,7 @@
 
 use imora_core::state::AppState;
 use imora_js as js;
-use imora_people::faces::{FaceSearch, search_faces};
+use imora_people::faces::{FaceScope, FaceSearch, search_faces};
 
 use std::collections::HashSet;
 
@@ -33,8 +33,10 @@ pub async fn queue_all(state: AppState, _data: Value) -> anyhow::Result<JobStatu
     )
     .await?;
     for batch in people.chunks(1000) {
-        let jobs =
-            batch.iter().map(|p| JobItem::new("PersonSuggestionScan", json!({ "id": p["personGroupId"] }))).collect();
+        let jobs = batch
+            .iter()
+            .map(|p| JobItem::new("PersonSuggestionScan", json!({ "id": p["personGroupId"], "ownerId": p["ownerId"] })))
+            .collect();
         state.jobs.queue_all(jobs).await?;
     }
     Ok(JobStatus::Success)
@@ -85,16 +87,31 @@ pub async fn scan(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     let max_distance = recognition["maxDistance"].as_f64().unwrap_or(0.5);
     let suggestion_distance = recognition["suggestions"]["maxDistance"].as_f64().unwrap_or(0.7);
     let id = data["id"].as_str().unwrap_or_default();
+    // a scan queued with the group alone, as gallery did, takes the group's oldest person.
+    let (filter, params) = match data.get("ownerId").and_then(Value::as_str) {
+        Some(owner) => (r#" and "person"."ownerId" = $2::uuid"#, vec![id.to_owned(), owner.to_owned()]),
+        None => (r#" order by "person"."createdAt", "person"."ownerId" limit 1"#, vec![id.to_owned()]),
+    };
     let people = db::rows(
         &state,
         &format!(
-            r#"select "person".*, {} from "person" where "person"."personGroupId" = $1::uuid"#,
+            r#"select "person".*, {} from "person" where "person"."personGroupId" = $1::uuid{filter}"#,
             imora_core::person_sidecar::columns(r#""person""#)
         ),
-        vec![id.to_owned()],
+        params,
     )
     .await?;
     let Some(person) = people.into_iter().next() else { return Ok(JobStatus::Skipped) };
+    scan_person(&state, id, &person, max_distance, suggestion_distance).await
+}
+
+async fn scan_person(
+    state: &AppState,
+    id: &str,
+    person: &Value,
+    max_distance: f64,
+    suggestion_distance: f64,
+) -> anyhow::Result<JobStatus> {
     if person["name"].as_str().unwrap_or_default().trim().is_empty()
         || person["isHidden"] == true
         || person["type"] != "person"
@@ -102,7 +119,7 @@ pub async fn scan(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         return Ok(JobStatus::Skipped);
     }
     let embeddings = db::rows(
-        &state,
+        state,
         &format!(
             r#"select "face_search"."embedding"::text as "embedding" from "asset_face" inner join "face_search" on "face_search"."faceId" = "asset_face"."id" where "asset_face"."personGroupId" = $1::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true order by "asset_face"."id" asc limit {EMBEDDING_SAMPLE}"#
         ),
@@ -119,7 +136,8 @@ pub async fn scan(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         let embedding = row["embedding"].as_str().unwrap_or_default();
         let filters =
             FaceSearch { has_person: Some(false), visibility: Some(&["archive", "timeline"]), ..Default::default() };
-        let matches = search_faces(&state, &owner, embedding, suggestion_distance, NUM_RESULTS, filters).await?;
+        let matches =
+            search_faces(state, FaceScope::Owner(&owner), embedding, suggestion_distance, NUM_RESULTS, filters).await?;
         for m in matches {
             let distance = m["distance"].as_f64().unwrap_or(f64::NAN);
             if distance <= max_distance {
@@ -139,7 +157,7 @@ pub async fn scan(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         targets.insert(format!("identity:{identity}"));
     }
     let candidates: Vec<String> = best.iter().map(|(f, _)| f.clone()).collect();
-    let excluded = settled(&state, &candidates, &targets).await?;
+    let excluded = settled(state, &candidates, &targets).await?;
     best.retain(|(face, _)| !excluded.contains(face));
     if best.is_empty() {
         return Ok(JobStatus::Success);

@@ -26,6 +26,9 @@ async fn main() -> anyhow::Result<()> {
     imora_core::config::warn_immich_variables();
 
     let config = Config::from_env()?;
+    if std::env::args().nth(1).as_deref() == Some("hand-back") {
+        return db::bootstrap::hand_back(&config.database_url).await;
+    }
     db::bootstrap::bootstrap(&config.database_url).await?;
     let db = db::connect(&config.database_url).await?;
 
@@ -70,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
         imora_admin::integrity::start(state.clone());
         imora_jobs::config_events::init(state.clone());
         imora_jobs::version::start(state.clone());
+        imora_jobs::quality::start(state.clone());
         ml::start_checks(state.clone());
         imora_assets::hls::start(state.clone());
         Router::new().nest("/api", imora_api::api()).merge(imora_api::root())

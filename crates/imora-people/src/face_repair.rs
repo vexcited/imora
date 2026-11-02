@@ -341,7 +341,7 @@ async fn build_plan(
                 let person = face["personGroupId"].as_str().unwrap_or_default().to_owned();
                 let matches = crate::faces::search_faces(
                     state,
-                    &owner,
+                    crate::faces::FaceScope::Owner(&owner),
                     face["embedding"].as_str().unwrap_or_default(),
                     options.max_distance,
                     options.vote_window,
@@ -472,17 +472,21 @@ fn summarize(plan: &Plan) -> Value {
 
 // moving faces, `executeRepair`.
 
-/// `personRepository.getByGroupIdOnly`.
-async fn person_row(state: &AppState, group: &str) -> anyhow::Result<Option<Value>> {
-    Ok(db::rows(
+/// a person of the group exists, whoever owns it.
+async fn group_exists(state: &AppState, group: &str) -> anyhow::Result<bool> {
+    let rows = db::rows(
         state,
-        r#"select "person".* from "person" where "person"."personGroupId" = $1::uuid"#,
+        r#"select 1 as "one" from "person" where "person"."personGroupId" = $1::uuid limit 1"#,
         vec![group.into()],
     )
-    .await?
-    .into_iter()
-    .next())
+    .await?;
+    Ok(!rows.is_empty())
 }
+
+/// the people the admin pages show for groups: a group of several owners shows its oldest person, the one the
+/// group was made for, since the scan and its declines are kept per group.
+const GROUP_PEOPLE: &str = r#"select distinct on ("person"."personGroupId") "person"."personGroupId" as "id", "person"."ownerId", "person"."name", "person"."faceAssetId" from "person""#;
+const GROUP_PEOPLE_ORDER: &str = r#" order by "person"."personGroupId", "person"."createdAt", "person"."ownerId""#;
 
 struct Execution {
     moved: usize,
@@ -498,22 +502,7 @@ async fn execute(state: &AppState, plan: &Plan) -> anyhow::Result<Execution> {
     }
     let (mut moved, mut skipped, mut moved_ids) = (0, 0, Vec::new());
     let mut affected: IndexSet<String> = IndexSet::new();
-    let mut owners: HashMap<String, Option<String>> = HashMap::new();
     for ((from, to, lock), faces) in routes {
-        for id in [&to, &from] {
-            if !owners.contains_key(id) {
-                let owner = person_row(state, id).await?.and_then(|p| p["ownerId"].as_str().map(str::to_owned));
-                owners.insert(id.clone(), owner);
-            }
-        }
-        let Some(to_owner) = owners[&to].clone() else {
-            skipped += faces.len();
-            continue;
-        };
-        if owners[&from].as_deref() != Some(to_owner.as_str()) {
-            skipped += faces.len();
-            continue;
-        }
         let ids = reattribute(state, &from, &to, &faces, if lock { "manual" } else { "owner-person" }).await?;
         skipped += faces.len() - ids.len();
         if ids.is_empty() {
@@ -530,7 +519,8 @@ async fn execute(state: &AppState, plan: &Plan) -> anyhow::Result<Execution> {
     Ok(Execution { moved, skipped, moved_ids })
 }
 
-/// the move and its identity bookkeeping in one transaction, like gallery.
+/// the move and its identity bookkeeping in one transaction, like gallery. a face only moves when the owner of
+/// its asset has a person in both groups, so one owner's faces never land on another owner's person.
 async fn reattribute(
     state: &AppState,
     from: &str,
@@ -546,7 +536,7 @@ async fn reattribute(
         let (to_param, ids, from_param) =
             (sql.param(to), sql.param(format!("{{{}}}", chunk.join(","))), sql.param(from));
         sql.push(&format!(
-            r#"update "asset_face" set "personGroupId" = {to_param}::uuid where "id" = any({ids}::uuid[]) and "personGroupId" = {from_param}::uuid and "sourceType" = 'machine-learning' and "deletedAt" is null and "isVisible" = true returning "id""#
+            r#"update "asset_face" set "personGroupId" = {to_param}::uuid where "id" = any({ids}::uuid[]) and "personGroupId" = {from_param}::uuid and "sourceType" = 'machine-learning' and "deletedAt" is null and "isVisible" = true and exists (select from "person" where "person"."personGroupId" = {from_param}::uuid and "person"."ownerId" = "asset_face"."ownerId") and exists (select from "person" where "person"."personGroupId" = {to_param}::uuid and "person"."ownerId" = "asset_face"."ownerId") returning "id""#
         ));
         moved.extend(
             sql.uuids_column(&mut tx).await.map_err(|e| anyhow::anyhow!("{e:?}"))?.into_iter().map(|id| id.to_string()),
@@ -643,7 +633,7 @@ async fn repoint(state: &AppState, people: &[String]) -> anyhow::Result<()> {
     let mut p = Params::default();
     let ids = p.uuids(people);
     let statement = format!(
-        r#"update "person" set "faceAssetId" = (select "remaining"."id" from "asset_face" as "remaining" inner join "asset" on "asset"."id" = "remaining"."assetId" where "remaining"."personGroupId" = "person"."personGroupId" and "remaining"."deletedAt" is null and "remaining"."isVisible" = true and "asset"."deletedAt" is null limit 1) where "person"."personGroupId" = any({ids}) and ("person"."faceAssetId" is null or not exists (select 1 as "one" from "asset_face" as "current" where "current"."id" = "person"."faceAssetId" and "current"."personGroupId" = "person"."personGroupId")) and ("person"."faceAssetId" is not null or exists (select 1 as "one" from "asset_face" as "candidate" inner join "asset" on "asset"."id" = "candidate"."assetId" where "candidate"."personGroupId" = "person"."personGroupId" and "candidate"."deletedAt" is null and "candidate"."isVisible" = true and "asset"."deletedAt" is null)) returning "person"."personGroupId" as "id", "person"."ownerId" as "ownerId""#
+        r#"update "person" set "faceAssetId" = (select "remaining"."id" from "asset_face" as "remaining" inner join "asset" on "asset"."id" = "remaining"."assetId" where "remaining"."personGroupId" = "person"."personGroupId" and "remaining"."deletedAt" is null and "remaining"."isVisible" = true and "asset"."deletedAt" is null order by "remaining"."ownerId" = "person"."ownerId" desc limit 1) where "person"."personGroupId" = any({ids}) and ("person"."faceAssetId" is null or not exists (select 1 as "one" from "asset_face" as "current" where "current"."id" = "person"."faceAssetId" and "current"."personGroupId" = "person"."personGroupId")) and ("person"."faceAssetId" is not null or exists (select 1 as "one" from "asset_face" as "candidate" inner join "asset" on "asset"."id" = "candidate"."assetId" where "candidate"."personGroupId" = "person"."personGroupId" and "candidate"."deletedAt" is null and "candidate"."isVisible" = true and "asset"."deletedAt" is null)) returning "person"."personGroupId" as "id", "person"."ownerId" as "ownerId""#
     );
     let rows = db::returning(state, &statement, p.0).await?;
     let jobs: Vec<JobItem> = rows
@@ -886,7 +876,9 @@ async fn enrich(
     }
     let mut p = Params::default();
     let list = p.uuids(&ids);
-    let people = db::rows(state, &format!(r#"select "personGroupId" as "id", "ownerId", "name", "faceAssetId" from "person" where "personGroupId" = any({list})"#), p.0).await?;
+    let people =
+        db::rows(state, &format!(r#"{GROUP_PEOPLE} where "personGroupId" = any({list}){GROUP_PEOPLE_ORDER}"#), p.0)
+            .await?;
     let by_id: HashMap<&str, &Value> = people.iter().map(|p| (p["id"].as_str().unwrap_or_default(), p)).collect();
     let name = |id: &str| by_id.get(id).and_then(|p| p["name"].as_str()).filter(|n| !n.is_empty()).map(str::to_owned);
     let thumb = |id: &str| by_id.get(id).map(|p| p["faceAssetId"].clone()).unwrap_or(Value::Null);
@@ -985,7 +977,7 @@ async fn with_current_names(state: &AppState, persons: Vec<Value>) -> anyhow::Re
     let rows = db::rows(
         state,
         &format!(
-            r#"select "person"."personGroupId" as "id", "person"."name" as "name", "person"."faceAssetId" as "faceAssetId", count("asset_face"."id") as "faceCount" from "person" left join "asset_face" on "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" = true where "person"."personGroupId" = any({list}) group by "person"."ownerId", "person"."personGroupId""#
+            r#"select distinct on ("person"."personGroupId") "person"."personGroupId" as "id", "person"."name" as "name", "person"."faceAssetId" as "faceAssetId", (select count("asset_face"."id") from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" = true) as "faceCount" from "person" where "person"."personGroupId" = any({list}){GROUP_PEOPLE_ORDER}"#
         ),
         p.0,
     )
@@ -1303,7 +1295,7 @@ pub async fn person_metadata(state: &AppState, person: Uuid) -> ApiResult<Value>
     let rows = db::rows(
         state,
         &format!(
-            r#"select "person"."personGroupId" as "id", "person"."name" as "name", "person"."ownerId" as "ownerId", "person"."faceAssetId" as "thumbnailFaceId", count("asset_face"."id") as "faceCount" {PERSON_WITH_COUNT} where "person"."personGroupId" = $1::uuid group by "person"."ownerId", "person"."personGroupId""#
+            r#"select "person"."personGroupId" as "id", "person"."name" as "name", "person"."ownerId" as "ownerId", "person"."faceAssetId" as "thumbnailFaceId", count("asset_face"."id") as "faceCount" {PERSON_WITH_COUNT} where "person"."personGroupId" = $1::uuid group by "person"."ownerId", "person"."personGroupId" order by min("person"."createdAt"), "person"."ownerId" limit 1"#
         ),
         vec![person.to_string()],
     )
@@ -1372,7 +1364,7 @@ pub async fn list_declines(state: &AppState) -> ApiResult<Value> {
     let people = if ids.is_empty() {
         Vec::new()
     } else {
-        db::rows(state, &format!(r#"select "personGroupId" as "id", "name", "faceAssetId" from "person" where "personGroupId" = any({list})"#), p.0)
+        db::rows(state, &format!(r#"{GROUP_PEOPLE} where "personGroupId" = any({list}){GROUP_PEOPLE_ORDER}"#), p.0)
             .await
             .map_err(internal)?
     };
@@ -1439,7 +1431,7 @@ pub async fn list_resolutions(state: &AppState, page: i64, size: i64) -> ApiResu
     let items = db::rows(
         state,
         &format!(
-            r#"select "fpv"."id" as "id", "fpv"."assetFaceId" as "assetFaceId", "fpv"."status" as "status", "fpv"."source" as "source", {} as "createdAt", "fpv"."personGroupId" as "personId", "person"."name" as "personName", "person"."faceAssetId" as "personThumbnailFaceId", "fpv"."spacePersonId" as "spacePersonId", "ssp"."name" as "spacePersonName", "ssp"."representativeFaceId" as "spacePersonThumbnailFaceId", "shared_space"."name" as "spaceName", "fpv"."actorId" as "actorId", "actor"."name" as "actorName" from "face_person_verdict" as "fpv" left join "person" on "person"."personGroupId" = "fpv"."personGroupId" left join "shared_space_person" as "ssp" on "ssp"."id" = "fpv"."spacePersonId" left join "shared_space" on "shared_space"."id" = "ssp"."spaceId" left join "user" as "actor" on "actor"."id" = "fpv"."actorId" where "fpv"."status" in ('rejected', 'ignored') order by "fpv"."createdAt" desc, "fpv"."id" desc limit {size} offset {offset}"#,
+            r#"select "fpv"."id" as "id", "fpv"."assetFaceId" as "assetFaceId", "fpv"."status" as "status", "fpv"."source" as "source", {} as "createdAt", "fpv"."personGroupId" as "personId", "person"."name" as "personName", "person"."faceAssetId" as "personThumbnailFaceId", "fpv"."spacePersonId" as "spacePersonId", "ssp"."name" as "spacePersonName", "ssp"."representativeFaceId" as "spacePersonThumbnailFaceId", "shared_space"."name" as "spaceName", "fpv"."actorId" as "actorId", "actor"."name" as "actorName" from "face_person_verdict" as "fpv" left join "asset_face" on "asset_face"."id" = "fpv"."assetFaceId" left join "person" on "person"."personGroupId" = "fpv"."personGroupId" and "person"."ownerId" = "asset_face"."ownerId" left join "shared_space_person" as "ssp" on "ssp"."id" = "fpv"."spacePersonId" left join "shared_space" on "shared_space"."id" = "ssp"."spaceId" left join "user" as "actor" on "actor"."id" = "fpv"."actorId" where "fpv"."status" in ('rejected', 'ignored') order by "fpv"."createdAt" desc, "fpv"."id" desc limit {size} offset {offset}"#,
             iso_sql(r#""fpv"."createdAt""#)
         ),
         vec![],
@@ -1502,7 +1494,7 @@ pub async fn owner_people(state: &AppState, owner: Uuid, query: Option<String>, 
     let rows = db::rows(
         state,
         &format!(
-            r#"select "person"."personGroupId" as "id", "person"."name" as "name", "person"."faceAssetId" as "thumbnailFaceId", count("asset_face"."id") as "faceCount" {PERSON_WITH_COUNT} where "person"."ownerId" = $1::uuid{filter} group by "person"."ownerId", "person"."personGroupId" order by NULLIF(BTRIM(person.name), '') is null asc, "person"."name" asc, "person"."personGroupId" asc limit {} offset {}"#,
+            r#"select "person"."personGroupId" as "id", "person"."name" as "name", "person"."faceAssetId" as "thumbnailFaceId", count("asset_face"."id") as "faceCount" {PERSON_WITH_COUNT} and "asset_face"."ownerId" = "person"."ownerId" where "person"."ownerId" = $1::uuid{filter} group by "person"."ownerId", "person"."personGroupId" order by NULLIF(BTRIM(person.name), '') is null asc, "person"."name" asc, "person"."personGroupId" asc limit {} offset {}"#,
             size + 1,
             page * size
         ),
@@ -1559,6 +1551,28 @@ async fn delete_person(state: &AppState, group: &str) -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// the people of an emptied group nobody named, each owner's on its own.
+async fn delete_unnamed(state: &AppState, group: &str) -> anyhow::Result<()> {
+    db::execute(
+        state,
+        r#"delete from "person" where "person"."personGroupId" = $1::uuid and "person"."name" ~ '^[[:space:]]*$'"#,
+        vec![group.into()],
+    )
+    .await?;
+    Ok(())
+}
+
+/// some owner has a person in both groups.
+async fn share_owner(state: &AppState, group: &str, other: &str) -> anyhow::Result<bool> {
+    let rows = db::rows(
+        state,
+        r#"select 1 as "one" from "person" inner join "person" as "other" on "other"."ownerId" = "person"."ownerId" where "person"."personGroupId" = $1::uuid and "other"."personGroupId" = $2::uuid limit 1"#,
+        vec![group.into(), other.into()],
+    )
+    .await?;
+    Ok(!rows.is_empty())
 }
 
 async fn count_all_faces(state: &AppState, group: &str) -> anyhow::Result<i64> {
@@ -1633,18 +1647,18 @@ pub async fn resolve(state: &AppState, input: Resolve, actor: Uuid) -> ApiResult
     }
 
     if !input.move_to.is_empty() || input.entire_cluster.is_some() {
-        let Some(reviewed) = person_row(state, &person).await.map_err(internal)? else {
+        if !group_exists(state, &person).await.map_err(internal)? {
             return Err(coded("Reviewed person not found", PERSON_NOT_FOUND));
-        };
+        }
         let mut destinations: IndexSet<String> = input.move_to.iter().map(|(d, _, _)| d.to_string()).collect();
         if let Some(entire) = input.entire_cluster {
             destinations.insert(entire.to_string());
         }
         for destination in destinations {
-            let Some(row) = person_row(state, &destination).await.map_err(internal)? else {
+            if !group_exists(state, &destination).await.map_err(internal)? {
                 return Err(coded(format!("Destination person {destination} does not exist"), DESTINATION_MISSING));
-            };
-            if row["ownerId"] != reviewed["ownerId"] {
+            }
+            if !share_owner(state, &person, &destination).await.map_err(internal)? {
                 return Err(ApiError::bad_request(format!(
                     "Destination person {destination} is owned by a different user"
                 )));
@@ -1741,7 +1755,7 @@ pub async fn resolve(state: &AppState, input: Resolve, actor: Uuid) -> ApiResult
     if !stay.is_empty() {
         let mut live_owners: IndexSet<String> = IndexSet::new();
         for owner in stay.iter().map(|id| snapshot_owner[id].clone()).collect::<IndexSet<_>>() {
-            if person_row(state, &owner).await.map_err(internal)?.is_some() {
+            if group_exists(state, &owner).await.map_err(internal)? {
                 live_owners.insert(owner);
             }
         }
@@ -1825,40 +1839,53 @@ pub async fn resolve(state: &AppState, input: Resolve, actor: Uuid) -> ApiResult
 
     let (mut parked, mut parked_skipped) = (0, 0);
     if !unknown.is_empty() {
-        let Some(reviewed) = person_row(state, &person).await.map_err(internal)? else {
+        if !group_exists(state, &person).await.map_err(internal)? {
             return Err(coded("Reviewed person not found", PERSON_NOT_FOUND));
-        };
-        let cluster =
-            create_person(state, reviewed["ownerId"].as_str().unwrap_or_default(), None).await.map_err(internal)?;
+        }
+        // each owner's faces are parked on a new person of their own.
+        let mut p = Params::default();
+        let (ids, group) = (p.uuids(&unknown), p.push(&person));
+        let faces = db::rows(
+            state,
+            &format!(r#"select "asset_face"."id", "asset_face"."ownerId" from "asset_face" where "asset_face"."id" = any({ids}) and "asset_face"."personGroupId" = {group}::uuid"#),
+            p.0,
+        )
+        .await
+        .map_err(internal)?;
+        let owner_of: HashMap<&str, &str> =
+            faces.iter().filter_map(|f| Some((f["id"].as_str()?, f["ownerId"].as_str()?))).collect();
+        let mut clusters: IndexMap<String, String> = IndexMap::new();
+        for owner in unknown.iter().filter_map(|face| owner_of.get(face.as_str())) {
+            if !clusters.contains_key(*owner) {
+                let cluster = create_person(state, owner, None).await.map_err(internal)?;
+                clusters.insert((*owner).to_owned(), cluster);
+            }
+        }
+        parked_skipped += unknown.iter().filter(|face| !owner_of.contains_key(face.as_str())).count();
         let plan = Plan::repair(
             unknown
                 .iter()
-                .map(|face| Flagged { face: face.clone(), current: person.clone(), owner: cluster.clone(), lock: None })
+                .filter_map(|face| {
+                    let cluster = clusters.get(*owner_of.get(face.as_str())?)?;
+                    Some(Flagged { face: face.clone(), current: person.clone(), owner: cluster.clone(), lock: None })
+                })
                 .collect(),
         );
-        match execute(state, &plan).await {
-            Ok(result) => {
-                parked = result.moved;
-                parked_skipped = result.skipped;
-                if result.moved_ids.is_empty() {
-                    delete_person(state, &cluster).await.map_err(internal)?;
-                }
-            }
-            Err(error) => {
-                if count_all_faces(state, &cluster).await.map_err(internal)? == 0 {
-                    delete_person(state, &cluster).await.map_err(internal)?;
-                }
-                return Err(internal(error));
+        let executed = execute(state, &plan).await;
+        for cluster in clusters.values() {
+            if count_all_faces(state, cluster).await.map_err(internal)? == 0 {
+                delete_person(state, cluster).await.map_err(internal)?;
             }
         }
+        let result = executed.map_err(internal)?;
+        parked = result.moved;
+        parked_skipped += result.skipped;
     }
 
     if count_eligible(state, None, Some(&person)).await.map_err(internal)? == 0
-        && let Some(source) = person_row(state, &person).await.map_err(internal)?
-        && source["name"].as_str().is_none_or(|n| n.trim().is_empty())
         && count_all_faces(state, &person).await.map_err(internal)? == 0
     {
-        delete_person(state, &person).await.map_err(internal)?;
+        delete_unnamed(state, &person).await.map_err(internal)?;
     }
 
     let settled_ids: HashSet<&String> =

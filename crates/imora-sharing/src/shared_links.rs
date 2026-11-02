@@ -222,7 +222,7 @@ fn map_link(link: &Value, options: &MapOptions) -> Value {
 }
 
 const FULL: MapOptions =
-    MapOptions { strip_metadata: false, redact_owner: false, viewer: None, with_stack: false, shared_link: false };
+    MapOptions { strip_metadata: false, redact_owner: false, with_stack: false, shared_link: false };
 
 // queries.
 

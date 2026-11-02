@@ -23,6 +23,7 @@ imora-people = { path = "../imora-people" }
 imora-sharing = { path = "../imora-sharing" }
 imora-sync = { path = "../imora-sync" }
 imora-upload = { path = "../imora-upload" }
+imora-webauthn = { path = "../imora-webauthn" }
 jiff.workspace = true
 rust-embed.workspace = true
 serde.workspace = true

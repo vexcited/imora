@@ -3,7 +3,7 @@
 
 use imora_core::{db::raw::Sql, state::AppState};
 use imora_js as js;
-use imora_people::faces::{FaceSearch, search_faces};
+use imora_people::faces::{FaceScope, FaceSearch, search_faces};
 
 use std::collections::HashMap;
 
@@ -98,64 +98,22 @@ async fn queue_all_locked(state: AppState, data: Value) -> anyhow::Result<JobSta
     wait_for_completion(&state, &["thumbnailGeneration", "faceDetection"], None).await?;
     if force {
         wait_for_completion(&state, &["peopleBackfill"], Some(PEOPLE_BACKFILL_WAIT)).await?;
-        state.jobs.queue_handle("facialRecognition").await?.drain(true).await?;
+        // a cluster member's run leaves the other users' queued recognition alone.
+        if cluster.is_none() {
+            state.jobs.queue_handle("facialRecognition").await?.drain(true).await?;
+        }
     }
 
     let c = counts(&state, "facialRecognition", false).await?;
     let n = |k: &str| c.get(k).copied().unwrap_or(0);
     let pending = n("waiting") > 0 || n("delayed") > 0 || n("paused") > 0 || n("active") > 1;
 
+    // the spaces whose faces a cluster member's run cleared, `None` for every space.
+    let mut cleared_spaces = None;
     if force {
-        // `unassignFaces`, then `unlinkFacesBySourceType`.
-        db::execute(
-            &state,
-            &format!(r#"delete from "face_identity_face" where "assetFaceId" in (select "id" from "asset_face" where "asset_face"."sourceType" = 'machine-learning' and not {})"#, faces::IS_PET),
-            vec![],
-        )
-        .await?;
-        let cluster_clause = if cluster.is_some() {
-            r#" and "asset"."ownerId" in (select "user"."id" from "user" where "user"."clusterGroupId" = $1::uuid)"#
-        } else {
-            ""
-        };
-        db::execute(
-            &state,
-            &format!(
-                r#"update "asset_face" set "personGroupId" = null from "asset" where "asset_face"."assetId" = "asset"."id" and "asset_face"."sourceType" = 'machine-learning'{cluster_clause} and not {}"#,
-                faces::IS_PET
-            ),
-            cluster.iter().cloned().collect(),
-        )
-        .await?;
-        db::execute(
-            &state,
-            &format!(r#"delete from "face_identity_face" where "assetFaceId" in (select "id" from "asset_face" where "sourceType" = 'machine-learning' and not {})"#, faces::IS_PET),
-            vec![],
-        )
-        .await?;
-        faces::cleanup(&state).await?;
-        for table in ["asset_face", "person"] {
-            let _ = db::execute(&state, &format!("VACUUM ANALYZE {table}"), vec![]).await;
-            let _ = db::execute(&state, &format!("REINDEX TABLE CONCURRENTLY {table}"), vec![]).await;
-        }
-        db::execute(&state, r#"delete from "shared_space_person_face" where "personId" not in (select "shared_space_person"."id" from "shared_space_person" where "type" = 'pet')"#, vec![]).await?;
-        db::execute(&state, r#"delete from "shared_space_person" where "type" != 'pet'"#, vec![]).await?;
-        db::execute(
-            &state,
-            r#"delete from "face_identity" where not exists (select 1 as "one" from "person_identity" inner join "person" on "person"."personGroupId" = "person_identity"."personGroupId" where "person_identity"."identityId" = "face_identity"."id") and not exists (select 1 as "one" from "shared_space_person" where "shared_space_person"."identityId" = "face_identity"."id") and not exists (select 1 as "one" from "face_identity_face" where "face_identity_face"."identityId" = "face_identity"."id")"#,
-            vec![],
-        )
-        .await?;
-        loop {
-            let rows = db::returning(
-                &state,
-                r#"delete from "face_person_verdict" where "id" in (select "id" from "face_person_verdict" where "personGroupId" is null and "spacePersonId" is null and "identityId" is null limit 1000) returning "id""#,
-                vec![],
-            )
-            .await?;
-            if rows.len() < 1000 {
-                break;
-            }
+        match &cluster {
+            None => force_reset(&state).await?,
+            Some(cluster) => cleared_spaces = Some(force_reset_cluster(&state, cluster).await?),
         }
     } else if pending {
         tracing::debug!(
@@ -210,9 +168,18 @@ async fn queue_all_locked(state: AppState, data: Value) -> anyhow::Result<JobSta
     }
 
     if force {
-        let spaces =
-            db::rows(&state, r#"select "id" from "shared_space" where "faceRecognitionEnabled" = true"#, vec![])
-                .await?;
+        let spaces = match cleared_spaces {
+            None => {
+                db::rows(&state, r#"select "id" from "shared_space" where "faceRecognitionEnabled" = true"#, vec![])
+                    .await?
+            }
+            Some(ids) => db::rows(
+                &state,
+                r#"select "id" from "shared_space" where "faceRecognitionEnabled" = true and "id" = any($1::uuid[])"#,
+                vec![ids],
+            )
+            .await?,
+        };
         let jobs =
             spaces.iter().map(|s| JobItem::new("SharedSpaceFaceMatchAll", json!({ "spaceId": s["id"] }))).collect();
         state.jobs.queue_all(jobs).await?;
@@ -225,6 +192,125 @@ async fn queue_all_locked(state: AppState, data: Value) -> anyhow::Result<JobSta
     )
     .await?;
     Ok(JobStatus::Success)
+}
+
+/// the wipe of an admin's forced run, instance wide.
+async fn force_reset(state: &AppState) -> anyhow::Result<()> {
+    // `unassignFaces`, then `unlinkFacesBySourceType`.
+    db::execute(
+        state,
+        &format!(r#"delete from "face_identity_face" where "assetFaceId" in (select "id" from "asset_face" where "asset_face"."sourceType" = 'machine-learning' and not {})"#, faces::IS_PET),
+        vec![],
+    )
+    .await?;
+    db::execute(
+        state,
+        &format!(
+            r#"update "asset_face" set "personGroupId" = null from "asset" where "asset_face"."assetId" = "asset"."id" and "asset_face"."sourceType" = 'machine-learning' and not {}"#,
+            faces::IS_PET
+        ),
+        vec![],
+    )
+    .await?;
+    db::execute(
+        state,
+        &format!(r#"delete from "face_identity_face" where "assetFaceId" in (select "id" from "asset_face" where "sourceType" = 'machine-learning' and not {})"#, faces::IS_PET),
+        vec![],
+    )
+    .await?;
+    faces::cleanup(state).await?;
+    vacuum(state).await;
+    db::execute(state, r#"delete from "shared_space_person_face" where "personId" not in (select "shared_space_person"."id" from "shared_space_person" where "type" = 'pet')"#, vec![]).await?;
+    db::execute(state, r#"delete from "shared_space_person" where "type" != 'pet'"#, vec![]).await?;
+    db::execute(
+        state,
+        r#"delete from "face_identity" where not exists (select 1 as "one" from "person_identity" inner join "person" on "person"."personGroupId" = "person_identity"."personGroupId" where "person_identity"."identityId" = "face_identity"."id") and not exists (select 1 as "one" from "shared_space_person" where "shared_space_person"."identityId" = "face_identity"."id") and not exists (select 1 as "one" from "face_identity_face" where "face_identity_face"."identityId" = "face_identity"."id")"#,
+        vec![],
+    )
+    .await?;
+    loop {
+        let rows = db::returning(
+            state,
+            r#"delete from "face_person_verdict" where "id" in (select "id" from "face_person_verdict" where "personGroupId" is null and "spacePersonId" is null and "identityId" is null limit 1000) returning "id""#,
+            vec![],
+        )
+        .await?;
+        if rows.len() < 1000 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// the faces on the assets of a cluster group's members, `$1` the cluster group.
+const CLUSTER_FACES: &str = r#"select "asset_face"."id" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "user" on "user"."id" = "asset"."ownerId" where "user"."clusterGroupId" = $1::uuid"#;
+
+/// the wipe of a cluster member's forced run: only the faces on that cluster's assets, its members' people
+/// and what those faces leave behind, since any member can trigger it.
+async fn force_reset_cluster(state: &AppState, cluster: &str) -> anyhow::Result<String> {
+    let unlink = format!(
+        r#"delete from "face_identity_face" where "assetFaceId" in ({CLUSTER_FACES} and "asset_face"."sourceType" = 'machine-learning' and not {}) returning "identityId""#,
+        faces::IS_PET
+    );
+    let mut identities = db::returning(state, &unlink, vec![cluster.to_owned()]).await?;
+    db::execute(
+        state,
+        &format!(
+            r#"update "asset_face" set "personGroupId" = null from "asset" where "asset_face"."assetId" = "asset"."id" and "asset_face"."sourceType" = 'machine-learning' and "asset"."ownerId" in (select "user"."id" from "user" where "user"."clusterGroupId" = $1::uuid) and not {}"#,
+            faces::IS_PET
+        ),
+        vec![cluster.to_owned()],
+    )
+    .await?;
+    identities.extend(db::returning(state, &unlink, vec![cluster.to_owned()]).await?);
+    faces::cleanup_cluster(state, cluster).await?;
+    vacuum(state).await;
+    let space_people = db::returning(
+        state,
+        &format!(
+            r#"delete from "shared_space_person_face" where "personId" not in (select "shared_space_person"."id" from "shared_space_person" where "type" = 'pet') and "assetFaceId" in ({CLUSTER_FACES}) returning "personId""#
+        ),
+        vec![cluster.to_owned()],
+    )
+    .await?;
+    let ids = |rows: &[Value], key: &str| {
+        let ids: std::collections::BTreeSet<&str> = rows.iter().filter_map(|r| r[key].as_str()).collect();
+        format!("{{{}}}", ids.into_iter().collect::<Vec<_>>().join(","))
+    };
+    let spaces = db::rows(
+        state,
+        r#"select distinct "spaceId" from "shared_space_person" where "id" = any($1::uuid[])"#,
+        vec![ids(&space_people, "personId")],
+    )
+    .await?;
+    db::execute(
+        state,
+        r#"delete from "shared_space_person" where "id" = any($1::uuid[]) and "type" != 'pet' and not exists (select 1 as "one" from "shared_space_person_face" where "shared_space_person_face"."personId" = "shared_space_person"."id")"#,
+        vec![ids(&space_people, "personId")],
+    )
+    .await?;
+    db::execute(
+        state,
+        r#"delete from "face_identity" where "face_identity"."id" = any($1::uuid[]) and not exists (select 1 as "one" from "person_identity" inner join "person" on "person"."personGroupId" = "person_identity"."personGroupId" where "person_identity"."identityId" = "face_identity"."id") and not exists (select 1 as "one" from "shared_space_person" where "shared_space_person"."identityId" = "face_identity"."id") and not exists (select 1 as "one" from "face_identity_face" where "face_identity_face"."identityId" = "face_identity"."id")"#,
+        vec![ids(&identities, "identityId")],
+    )
+    .await?;
+    db::execute(
+        state,
+        &format!(
+            r#"delete from "face_person_verdict" where "personGroupId" is null and "spacePersonId" is null and "identityId" is null and "assetFaceId" in ({CLUSTER_FACES})"#
+        ),
+        vec![cluster.to_owned()],
+    )
+    .await?;
+    Ok(ids(&spaces, "spaceId"))
+}
+
+async fn vacuum(state: &AppState) {
+    for table in ["asset_face", "person"] {
+        let _ = db::execute(state, &format!("VACUUM ANALYZE {table}"), vec![]).await;
+        let _ = db::execute(state, &format!("REINDEX TABLE CONCURRENTLY {table}"), vec![]).await;
+    }
 }
 
 /// `FaceIdentityMaintenanceAfterRecognition`: once recognition drains, identity links catch up.
@@ -356,6 +442,7 @@ async fn recognize_locked(state: AppState, data: Value) -> anyhow::Result<JobSta
     }
 
     let owner = face["asset"]["ownerId"].as_str().unwrap_or_default().to_string();
+    let cluster = face["asset"]["clusterGroupId"].as_str().unwrap_or_default().to_string();
     let created = face["asset"]["fileCreatedAt"]
         .as_str()
         .and_then(|t| t.parse::<jiff::Timestamp>().ok())
@@ -364,7 +451,7 @@ async fn recognize_locked(state: AppState, data: Value) -> anyhow::Result<JobSta
     let (max_distance, min_faces) = recognition_config(&config);
     let matches = search_faces(
         &state,
-        &owner,
+        FaceScope::Cluster(&cluster),
         &embedding,
         max_distance,
         min_faces,
@@ -403,7 +490,7 @@ async fn recognize_locked(state: AppState, data: Value) -> anyhow::Result<JobSta
     if group.is_none() {
         let with_person = search_faces(
             &state,
-            &owner,
+            FaceScope::Cluster(&cluster),
             &embedding,
             max_distance,
             1,

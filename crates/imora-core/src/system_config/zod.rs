@@ -19,6 +19,9 @@ struct Issue {
 #[derive(Default)]
 pub struct Parser {
     issues: Vec<Issue>,
+    /// a refinement threw, as `new URL` does on what is not a url: zod stops and nest answers a bare
+    /// `Validation failed`.
+    thrown: bool,
 }
 
 /// `typeof`, what gallery's custom messages print.
@@ -97,7 +100,11 @@ impl Parser {
     }
 
     pub fn has_issues(&self) -> bool {
-        !self.issues.is_empty()
+        !self.issues.is_empty() || self.thrown
+    }
+
+    pub fn thrown(&self) -> bool {
+        self.thrown
     }
 
     /// parses `input` against `node`, `None` in and out standing for `undefined`.
@@ -180,6 +187,7 @@ impl Parser {
             self.invalid_type("object", input, path, None);
             return None;
         };
+        let before = self.issues.len();
         let mut out = Map::new();
         for (key, child) in node["shape"].as_object().into_iter().flatten() {
             let child_path = [path, &[Value::from(key.as_str())]].concat();
@@ -187,7 +195,36 @@ impl Parser {
                 out.insert(key.clone(), value);
             }
         }
+        let blocked = self.issues[before..].iter().any(|issue| issue.blocking);
+        for check in node["checks"].as_array().into_iter().flatten() {
+            if blocked || self.thrown {
+                break;
+            }
+            if check["kind"] == "passkey_domains" {
+                self.passkey_domains(&out, check, path);
+            }
+        }
         Some(Value::Object(out))
+    }
+
+    /// the passkey `superRefine`: the passkey domain is not an additional domain too.
+    fn passkey_domains(&mut self, passkey: &Map<String, Value>, check: &Value, path: &[Value]) {
+        let origin = match passkey.get("domain").and_then(Value::as_str).filter(|domain| !domain.is_empty()) {
+            Some(domain) => match url::Url::parse(domain) {
+                Ok(url) => url.origin().ascii_serialization(),
+                Err(_) => return self.thrown = true,
+            },
+            None => return,
+        };
+        for domain in passkey.get("additionalDomains").and_then(Value::as_array).into_iter().flatten() {
+            match url::Url::parse(domain.as_str().unwrap_or_default()) {
+                Ok(url) if url.origin().ascii_serialization() == origin => {
+                    return self.push(false, json!({ "code": "custom", "message": check["message"], "path": path }));
+                }
+                Ok(_) => {}
+                Err(_) => return self.thrown = true,
+            }
+        }
     }
 
     fn string(&mut self, node: &Value, input: Option<&Value>, path: &[Value]) -> Option<Value> {
@@ -197,6 +234,7 @@ impl Parser {
             return None;
         };
         match node["format"].as_str() {
+            Some("https_domain") => return Some(self.https_domain(node, text, path)),
             Some("url") if !is_url(text) => {
                 self.push(
                     false,
@@ -254,6 +292,49 @@ impl Parser {
             }
         }
         Some(Value::String(text.clone()))
+    }
+
+    /// `httpsDomain`: `z.url({ protocol: /^https$/, hostname: z.regexes.domain })`, which trims, then
+    /// unicode normalization, then no path, query or fragment.
+    fn https_domain(&mut self, node: &Value, text: &str, path: &[Value]) -> Value {
+        const DOMAIN: &str = r"^([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$";
+        static DOMAIN_REGEX: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(DOMAIN).unwrap());
+
+        let trimmed = js::trim(text);
+        let value = match url::Url::parse(trimmed) {
+            Ok(url) => {
+                if !DOMAIN_REGEX.is_match(url.host_str().unwrap_or_default()) {
+                    self.push(
+                        false,
+                        json!({ "code": "invalid_format", "format": "url", "note": "Invalid hostname", "pattern": DOMAIN, "path": path, "message": "Invalid URL" }),
+                    );
+                }
+                if url.scheme() != "https" {
+                    self.push(
+                        false,
+                        json!({ "code": "invalid_format", "format": "url", "note": "Invalid protocol", "pattern": "^https$", "path": path, "message": "Invalid URL" }),
+                    );
+                }
+                trimmed
+            }
+            Err(_) => {
+                self.push(
+                    false,
+                    json!({ "code": "invalid_format", "format": "url", "path": path, "message": "Invalid URL" }),
+                );
+                text
+            }
+        };
+        let value: String = unicode_normalization::UnicodeNormalization::nfc(value).collect();
+        if let Ok(url) = url::Url::parse(&value)
+            && url.as_str() != format!("{}/", url.origin().ascii_serialization())
+        {
+            let message =
+                format!("{} must not include a path, query, or fragment", node["label"].as_str().unwrap_or_default());
+            self.push(false, json!({ "code": "custom", "path": path, "message": message }));
+        }
+        Value::String(value)
     }
 
     fn number(&mut self, node: &Value, input: Option<&Value>, path: &[Value]) -> Option<Value> {
@@ -408,6 +489,24 @@ impl Parser {
                         );
                     }
                 }
+                (Some("custom"), Some("unique_origins")) if !blocked && !self.thrown => {
+                    let mut origins = Vec::with_capacity(out.len());
+                    for domain in &out {
+                        match url::Url::parse(domain.as_str().unwrap_or_default()) {
+                            Ok(url) => origins.push(url.origin().ascii_serialization()),
+                            Err(_) => {
+                                self.thrown = true;
+                                return Some(Value::Array(out));
+                            }
+                        }
+                    }
+                    let count = origins.len();
+                    origins.sort();
+                    origins.dedup();
+                    if origins.len() != count {
+                        self.push(false, json!({ "code": "custom", "path": path, "message": check["message"] }));
+                    }
+                }
                 (Some("custom"), Some("unique_names")) if !blocked => {
                     let mut names: Vec<&Value> = out.iter().map(|item| &item["name"]).collect();
                     let count = names.len();
@@ -469,6 +568,62 @@ mod tests {
         assert_eq!(issues[0]["message"], "Invalid option: expected one of 480|720");
         let (_, issues) = run(json!({ "type": "enum", "values": ["a", "b"] }), json!(1));
         assert_eq!(issues[0]["message"], "Invalid option: expected one of \"a\"|\"b\"");
+    }
+
+    /// the whole config with `passkey` replaced, its issues as immich 3.4 answers them.
+    fn passkey(value: Value) -> (Option<Value>, String, bool) {
+        let mut config = super::super::build(None);
+        config["passkey"] = value;
+        let mut parser = Parser::default();
+        let out = parser.parse(super::super::schema(), Some(&config), &[]);
+        let thrown = parser.thrown();
+        (out.map(|out| out["passkey"].clone()), Value::Array(parser.into_issues()).to_string(), thrown)
+    }
+
+    #[test]
+    fn validates_passkey_domains_like_immich() {
+        let (out, issues, _) = passkey(
+            json!({ "enabled": "true", "domain": " https://e\u{301}xample.com\t", "additionalDomains": ["https://a.com:8443"] }),
+        );
+        assert_eq!(issues, "[]");
+        assert_eq!(
+            out.unwrap(),
+            json!({ "enabled": true, "domain": "https://\u{e9}xample.com", "additionalDomains": ["https://a.com:8443"] })
+        );
+
+        let (_, issues, _) =
+            passkey(json!({ "enabled": true, "domain": "http://localhost/x", "additionalDomains": [] }));
+        assert_eq!(
+            issues,
+            r#"[{"code":"invalid_format","format":"url","note":"Invalid hostname","pattern":"^([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,}$","path":["passkey","domain"],"message":"Invalid URL"},{"code":"invalid_format","format":"url","note":"Invalid protocol","pattern":"^https$","path":["passkey","domain"],"message":"Invalid URL"},{"code":"custom","path":["passkey","domain"],"message":"Passkey domain must not include a path, query, or fragment"}]"#
+        );
+
+        let (_, issues, _) = passkey(
+            json!({ "enabled": true, "domain": "https://a.com", "additionalDomains": ["https://b.com", "https://b.com", "https://a.com"] }),
+        );
+        assert_eq!(
+            issues,
+            r#"[{"code":"custom","path":["passkey","additionalDomains"],"message":"Duplicate domain"},{"code":"custom","message":"The passkey domain is always allowed and must not be listed as an additional domain","path":["passkey"]}]"#
+        );
+
+        let (_, issues, _) = passkey(json!({ "enabled": true, "domain": "", "additionalDomains": [5] }));
+        assert_eq!(
+            issues,
+            r#"[{"code":"invalid_format","format":"url","path":["passkey","domain"],"message":"Invalid URL"},{"expected":"string","code":"invalid_type","path":["passkey","additionalDomains",0],"message":"Invalid input: expected string, received number"}]"#
+        );
+
+        let (_, issues, _) = passkey(
+            json!({ "enabled": true, "domain": "https://user:pw@example.com", "additionalDomains": ["https://a.com/x"] }),
+        );
+        assert_eq!(
+            issues,
+            r#"[{"code":"custom","path":["passkey","domain"],"message":"Passkey domain must not include a path, query, or fragment"},{"code":"custom","path":["passkey","additionalDomains",0],"message":"Additional domain must not include a path, query, or fragment"}]"#
+        );
+
+        // what `new URL` cannot parse makes the refinements throw.
+        assert!(passkey(json!({ "enabled": true, "domain": "not a url", "additionalDomains": [] })).2);
+        assert!(passkey(json!({ "enabled": true, "domain": null, "additionalDomains": ["https://b.com", "x"] })).2);
+        assert!(!passkey(json!({ "enabled": 5, "domain": "not a url", "additionalDomains": [] })).2);
     }
 
     #[test]

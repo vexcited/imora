@@ -1,6 +1,6 @@
 [package]
 name = "imora-ml"
-description = "gallery's machine learning service, clip, faces, ocr and pets on onnx runtime"
+description = "gallery's machine learning service, clip, faces, ocr, pets and depth on onnx runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,6 +19,8 @@ tracing-subscriber.workspace = true
 const-hex.workspace = true
 anyhow.workspace = true
 axum.workspace = true
+base64.workspace = true
+crc32fast.workspace = true
 imora-media = { path = "../imora-media" }
 imora-onnx = { path = "../imora-onnx" }
 half = "2.7"
@@ -34,6 +36,7 @@ tokenizers.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 turbojpeg.workspace = true
+zlib-rs = { version = "0.6.8", default-features = false, features = ["rust-allocator"] }
 
 [dev-dependencies]
 flate2.workspace = true

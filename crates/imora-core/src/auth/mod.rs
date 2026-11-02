@@ -132,6 +132,9 @@ pub mod perm {
       ApiKeyUpdate => Some("apiKey.update");
       ApiKeyDelete => Some("apiKey.delete");
       ApiKeyRotate => Some("apiKey.rotate");
+      PasskeyRead => Some("passkey.read");
+      PasskeyUpdate => Some("passkey.update");
+      PasskeyDelete => Some("passkey.delete");
       UserRead => Some("user.read");
       UserProfileImageRead => Some("userProfileImage.read");
       UserProfileImageUpdate => Some("userProfileImage.update");
@@ -174,6 +177,8 @@ pub mod perm {
       AssetFileDelete => Some("assetFile.delete");
       AssetFileDownload => Some("assetFile.download");
       DuplicateDelete => Some("duplicate.delete");
+      CleanupRead => Some("cleanup.read");
+      CleanupUpdate => Some("cleanup.update");
       MapSearch => Some("map.search");
       StackCreate => Some("stack.create");
       StackUpdate => Some("stack.update");
@@ -185,6 +190,12 @@ pub mod perm {
       PersonMerge => Some("person.merge");
       PersonReassign => Some("person.reassign");
       PersonStatistics => Some("person.statistics");
+      ClusterGroupRead => Some("clusterGroup.read");
+      ClusterGroupLeave => Some("clusterGroup.leave");
+      ClusterGroupAdmin => Some("clusterGroup.admin");
+      ClusterGroupRequestCreate => Some("clusterGroupRequest.create");
+      ClusterGroupRequestRead => Some("clusterGroupRequest.read");
+      ClusterGroupRequestDelete => Some("clusterGroupRequest.delete");
       FaceCreate => Some("face.create");
       FaceRead => Some("face.read");
       FaceUpdate => Some("face.update");

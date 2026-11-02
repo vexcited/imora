@@ -27,6 +27,15 @@ export const Router = createRouter({
         { path: ["/map", "/map/photos/:assetId"], component: lazy(() => import("./pages/MapPage")) },
         { path: "/utilities", component: lazy(() => import("./pages/Utilities")) },
         { path: "/utilities/geolocation", component: lazy(() => import("./pages/Geolocation")) },
+        { path: "/utilities/cleanup", component: lazy(() => import("./pages/Cleanup")) },
+        {
+          path: ["/utilities/cleanup/rewind/:monthDay", "/utilities/cleanup/rewind/:monthDay/photos/:assetId"],
+          component: lazy(() => import("./pages/CleanupRewind")),
+        },
+        {
+          path: ["/utilities/cleanup/:queue", "/utilities/cleanup/:queue/photos/:assetId"],
+          component: lazy(() => import("./pages/CleanupQueue")),
+        },
         {
           path: ["/utilities/duplicates", "/utilities/duplicates/photos/:assetId"],
           component: lazy(() => import("./pages/Duplicates")),

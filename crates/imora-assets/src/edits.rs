@@ -266,7 +266,7 @@ pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid) -> A
 }
 
 /// `getForEdit`.
-async fn for_edit(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Option<Value>> {
+pub(crate) async fn for_edit(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Option<Value>> {
     let mut sql = Sql::default();
     let asset = sql.param(id);
     sql.push(&format!(

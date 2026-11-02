@@ -272,15 +272,19 @@ async fn tags(db: &mut imora_core::db::Db, users: &[Uuid], f: &Filters) -> ApiRe
 async fn people(db: &mut imora_core::db::Db, users: &[Uuid], f: &Filters) -> ApiResult<(Value, bool)> {
     let mut sql = Sql::default();
     let ids = filtered_ids(&mut sql, users, f);
+    let chosen = builder::people_on(&mut sql, f.user, &ids, "");
     sql.push(&format!(
-        r#"select json_build_object('id', t."id", 'name', t."name", 'primaryProfile', json_build_object('type', 'user-person', 'id', t."id"))::text from (select "person"."personGroupId" as "id", "person"."name" from "person" where "person"."name" != '' and "person"."isHidden" = false and exists (select from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."assetId" in ({ids})) order by "person"."isFavorite" desc, "person"."name") as t"#
+        r#"select json_build_object('id', t."id", 'name', t."name", 'primaryProfile', json_build_object('type', 'user-person', 'id', t."id"))::text from (select "person"."personGroupId" as "id", "person"."name" from {} where "person"."name" != '' and "person"."isHidden" = false order by "person"."isFavorite" desc, "person"."name") as t"#,
+        chosen
     ));
     let named = sql.json_rows(db).await?;
 
     let mut sql = Sql::default();
     let ids = filtered_ids(&mut sql, users, f);
+    let chosen = builder::people_on(&mut sql, f.user, &ids, "");
     sql.push(&format!(
-        r#"select 1::text from "person" where ("person"."name" = '' or "person"."name" is null) and exists (select from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."assetId" in ({ids})) limit 1"#
+        r#"select 1::text from {} where ("person"."name" = '' or "person"."name" is null) limit 1"#,
+        chosen
     ));
     let unnamed = sql.text(db).await?.is_some();
     Ok((named.into(), unnamed))

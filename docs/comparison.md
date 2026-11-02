@@ -22,11 +22,11 @@ out of the counts, so the web lists below hold the remaining 1,733 features.
 
 | Area | Same | Partial | Missing |
 | --- | ---: | ---: | ---: |
-| Server API operations | 263 | | 0 |
+| Server API operations | 271 | | 0 |
 | Route map | 33 | 1 | 1 |
 | App shell | 64 | 38 | 61 |
-| Auth | 25 | 3 | 2 |
-| User settings | 14 | 23 | 23 |
+| Auth | 25 | 4 | 2 |
+| User settings | 17 | 24 | 23 |
 | Timeline and timeline pages | 64 | 63 | 96 |
 | Asset viewer | 41 | 71 | 103 |
 | Memories | 21 | 6 | 2 |
@@ -38,8 +38,8 @@ out of the counts, so the web lists below hold the remaining 1,733 features.
 | Command palette | 5 | 25 | 71 |
 | Utilities | 32 | 7 | 6 |
 | Fork concepts | 12 | 9 | 14 |
-| Administration | 298 | 119 | 64 |
-| **Web total** | **688** | **478** | **567** |
+| Administration | 298 | 120 | 64 |
+| **Web total** | **691** | **481** | **567** |
 
 Read the web numbers with the scope in mind. Large blocks are missing on purpose or wait on one missing foundation:
 
@@ -106,7 +106,7 @@ twice in Gallery's image.
 - [~] `/server/version` adds `product: "imora"` and `features`, the optional api areas Imora serves, after Gallery's
   fields. Clients such as Imora for iOS already read this public route, so they tell Imora apart from Gallery and
   Immich, whose answer stops at `prerelease`, without a second request, and gate on `features` for what Imora leaves
-  out. It also carries Immich 3.4's `featureLevel` after `prerelease`, at 1 since Imora has no passkeys, and so do the
+  out. It also carries Immich 3.4's `featureLevel` after `prerelease`, at 2 since it has passkeys, and so do the
   socket's `on_server_version` and the versions of `on_new_release`.
 - [~] Imora reports its own version, 0.0.0, where Gallery reports its release: `/server/version`, `/server/about`,
   the socket's `on_server_version` and the version history it records at startup. The release check and the
@@ -189,6 +189,12 @@ Taken from Immich up to v3.4.0-rc.1, where it answers like Immich rather than li
 - [x] Facial recognition and duplicate detection take Immich's advisory locks 900 and 1000.
 - [x] `/sync/stream` accepts `AssetFacesV3` and sends `AssetFaceV3`.
 - [x] `GET /people` takes a `name` filter.
+- [x] Passkeys: the `/passkeys` routes, the `auth_challenge` rows that live 5 minutes and the nightly
+  `AuthChallengeCleanup`, the `passkey` admin config with its domain and additional domains, `passkey.enabled` in the
+  user and public config, and `featureLevel` 2. Ceremonies are verified like `@simplewebauthn/server` 14 on Node 24:
+  ML-DSA-44, EdDSA, ES256 and RS256 keys, `none`, `packed` and `fido-u2f` attestation. The `android-key`, `tpm`,
+  `apple` and `android-safetynet` formats, which browsers do not send when no attestation is asked for, are refused.
+  The relying party is named `Imora`, mobile apps without an origin header still get Immich's `my.immich.app`.
 - [x] The user config shows `oauth.accountManagementUrl` and `notifications.smtp.enabled`. The public config shows
   `ffmpeg.realtime.enabled` and `map`, and neither holds `theme` anymore. `/custom.css` still serves it.
 
@@ -211,6 +217,7 @@ Fixes from Gallery up to v5.10.0-rc.1 that need no schema change:
 
 - [x] `/.well-known/imora`, which imora's mobile app reads to find the api, and `/custom.css` with the admin's custom
   css, both served outside `/api` like Gallery's `AppController`.
+- [x] `/.well-known/webauthn`, the origins of the passkey domains for related origin requests, 404 without a domain.
 - [x] Express `compression` 1.8.1 on everything Nest answers: `Vary: Accept-Encoding` on compressible types (as
   mime-db 1.54 flags them), then br, gzip or deflate from 1 KB on, negotiated like negotiator 0.6.4.
 - [x] The correlation id is echoed on `/api` routes only. Body parser errors carry `x-correlation-id: undefined`
@@ -452,6 +459,17 @@ Fixes from Gallery up to v5.10.0-rc.1 that need no schema change:
 - [x] `POST /admin/notifications/templates/{name}` getNotificationTemplateAdmin
 - [x] `POST /admin/notifications/test-email` sendTestEmailAdmin
 
+#### Passkeys (8 of 8)
+
+- [x] `GET /passkeys` searchPasskeys
+- [x] `POST /passkeys/authentication/finish` finishAuthentication
+- [x] `POST /passkeys/authentication/start` startAuthentication
+- [x] `POST /passkeys/registration/finish` finishRegistration
+- [x] `POST /passkeys/registration/start` startRegistration
+- [x] `DELETE /passkeys/{id}` deletePasskey
+- [x] `GET /passkeys/{id}` getPasskey
+- [x] `PATCH /passkeys/{id}` updatePasskey
+
 #### People (24 of 24)
 
 - [x] `DELETE /people` deletePeople
@@ -478,6 +496,28 @@ Fixes from Gallery up to v5.10.0-rc.1 that need no schema change:
 - [x] `PUT /people/{id}/representative-face` updateRepresentativeFace
 - [x] `GET /people/{id}/statistics` getPersonStatistics
 - [x] `GET /people/{id}/thumbnail` getPersonThumbnail
+
+#### Imora only, upstream's people sharing and cluster groups
+
+Gallery keeps these dormant behind its one person per person group index, Imora drops the index and answers them like
+Immich 3.4.0-rc.1. Checked on 2 November 2026 by replaying the same reads and writes on a stock Immich 3.4.0-rc.1 and on
+Imora running a copy of its database: statuses and bodies match, and the person, share, face, group and cluster rows
+come out the same, but for Gallery's own differences: `type` and `species` on people, `faces` in person statistics,
+Gallery's order of the people list, identity wide person statistics, and a merge that picks a portrait for a merged
+person without one.
+
+- [x] `GET /people/users` getUsersForPeople
+- [x] `PUT /people/users` upsertPeopleUsers, `type: everyone` shares all of the caller's people
+- [x] `DELETE /people/users` removeUsersFromPeople
+- [x] `PUT /people`, `PUT /people/{id}`, `DELETE /people` and `DELETE /people/{id}` with `userId`, and the `sharedById`, `sharedWithId`, `isFavorite` and `isHidden` filters of `GET /people`
+- [x] `GET /cluster-groups/requests` getClusterGroupRequests
+- [x] `POST /cluster-groups/requests/{id}/accept` acceptClusterGroupRequest
+- [x] `DELETE /cluster-groups/requests/{id}` deleteClusterGroupRequest
+- [x] `GET /cluster-groups/{id}/requests` getClusterGroupRequestsForGroup
+- [x] `PUT /cluster-groups/{id}/requests` createClusterGroupRequest, with its notification
+- [x] `GET /cluster-groups/{id}/users` getClusterGroupUsers
+- [x] `POST /cluster-groups/{id}/regenerate-people` clusterGroupRegeneratePeople, recognition runs again for that cluster's users only
+- [x] `POST /cluster-groups/{id}/leave` leaveClusterGroup
 
 #### Queues (5 of 5)
 
@@ -886,7 +926,10 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] OAuth button with configurable text; secondary style when password login is also on
 - [x] OAuth callback handling with an error alert on failure
 - [x] OAuth auto-launch when enabled server-side, overridable with `?autoLaunch=0` or `1`
-- [x] "Login has been disabled" warning when both methods are off
+- [~] Passkey button with `@simplewebauthn/browser`, secondary style when password login is also on, shown when the
+  public config enables passkeys and the browser supports them. Imora: the browser WebAuthn api directly, "Sign in with
+  a passkey"
+- [x] "Login has been disabled" warning when no method is on
 - [x] After login: onboarding if needed, forced password change for a first login, else the `continue` URL
 - [x] Already signed-in users are redirected; an uninitialized server redirects to register
 - [x] Unauthenticated access to protected pages redirects to login with a `continue` param
@@ -963,6 +1006,13 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Warnings on an empty name or no permissions. Imora: an empty name silently falls back to "API key", permissions cannot be empty
 - [ ] Permissions picker: select all, a search filter with a clear button, and per-group select all
 - [ ] Individual permission checkboxes in a responsive grid; selecting everything is saved as `all`
+
+### Passkeys
+- [~] Passkeys accordion when the server enables them, a table of name, created, last used and actions. Imora: a list
+  in the Password and PIN page
+- [x] New passkey, hidden without WebAuthn support, then the name modal
+- [x] Edit the name, an empty name clears it
+- [x] Delete after confirmation, with a "Removed passkey" toast
 
 ### Authorized devices
 - [x] Current device card
@@ -1513,7 +1563,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Crop frame you can drag to move, with edge and corner handles to resize, a grid while dragging, a dimmed outside area and a 50 px minimum size. Imora: the grid always shows and the minimum size is 24 px.
 - [ ] Quick rotate from the top bar or menu adds to the rotation already saved.
 - [ ] Download gives the edited version, and "download original" gives the unedited file. Imora: the download is always the unedited file.
-- [x] No filters or light and color adjustments exist. Only crop, rotate, flip and trim.
+- [x] [fork] Adjust: exposure, contrast and saturation sliders and an invert switch, previewed live with css filters. A slider resets on double click. Saved beside the edits and rendered into the edited files, byte for byte like Gallery when the decode is lossless.
 
 ### Video trim
 - [~] Trim timeline with draggable start and end handles, a playhead, dimmed trimmed-off parts and time labels. Imora: start and end sliders with time labels, no timeline, handles, playhead or dimmed parts.
@@ -1903,8 +1953,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [~] Merging asks for confirmation because it cannot be undone, then shows a "Merged N people" toast. Imora: the toast only, no confirmation
 
 ### Cross-owner merge safeguards [fork]
-- [ ] [fork] A merge that mixes other users' people, or people in a space you cannot edit, shows a strong "Merge people across owners" warning. Imora: the server refuses these merges with a 500
-- [ ] [fork] When the server does not allow it, a toast says an administrator can enable cross-owner merges
+- [ ] [fork] A merge that mixes other users' people, or people in a space you cannot edit, shows a strong "Merge people across owners" warning. Imora: merges follow upstream's rule as Gallery's design for adopting upstream's person groups decides, the caller needs a person of their own in every group and other owners' people of those groups merge unless both are named or both have a birth date
+- [ ] [fork] When the server does not allow it, a toast says an administrator can enable cross-owner merges. Imora: no cross-owner setting, a stored `mergePeopleAcrossOwners` is ignored
 - [ ] [fork] "Not accessible" and "someone else changed it" errors get their own toasts
 - [ ] [fork] If you decline or the merge is blocked, you stay in the selector and nothing changes
 
@@ -1952,6 +2002,11 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 ### Imora only
 - [x] People tiles and the person picker show each person's photo count
 - [x] The person page shows the person's current age next to the birthday
+- [x] Immich's person sharing, which Gallery keeps dormant: a person page "Manage access" dialog shares the person with members of your cluster group as viewer, editor or manager, changes or removes a share, and says sharing a person shares no photos
+- [x] Shared people show who shared them and with whom, and the names the other owners gave them
+- [x] The same human is one card however it reaches you: your own person, one shared with you and one from a merge sit on one identity
+- [x] The People page selects several people to share, hide, show or delete your copies, shares all your people at once, and filters people shared by you, with you or by a given user. Cards of shared people carry a small shared mark
+- [x] Name and birth date edits follow the "update everyone with shared access" or "only me" preference
 
 ## 11. Search
 
@@ -2444,6 +2499,8 @@ Legend: **[fork]** means the feature is Noodle Gallery specific. I marked it onl
 #### Settings: Authentication
 - [~] OAuth sub-accordion with a docs link. Imora: a Single sign-on group, no docs link
 - [x] Toggle "Login with OAuth"
+- [~] Passkey Login sub-accordion: toggle, passkey domain with an `https://` placeholder, additional domains with add and
+  remove, both disabled while passkeys are off. Imora: a Passkeys group whose fields stay enabled
 - [x] Button "Unlink all OAuth accounts", with a danger confirmation
 - [~] Text: Issuer URL, required. Imora: the field exists, not marked required
 - [~] Text: Client ID, required. Imora: the field exists, not marked required
@@ -3666,7 +3723,7 @@ Upstream Immich has been adding its own workflows and plugins, so most generic w
 - [ ] You can select several users in the modal. Clicking a selected user deselects them. Imora: needs partners
 - [ ] The "Add" button appears once at least one user is selected, and it creates a partner share for each one. Imora: needs partners
 - [ ] When nobody is left to share with, the modal says "Looks like you shared your photos with all users...". Imora: needs partners
-- [ ] [fork] The upstream cluster group settings were removed from this page, so only partner sharing remains. Imora: no sharing settings section at all
+- [ ] [fork] The upstream cluster group settings were removed from this page, so only partner sharing remains. Imora: a Sharing settings section with upstream's cluster groups, members, invites sent and received, leave and recognise faces again, and an overview of person shares per user, no partners
 
 ### Web app > Route map > User area
 - [ ] `/partners/<userId>`

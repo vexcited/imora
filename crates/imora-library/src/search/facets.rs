@@ -7,7 +7,9 @@ use icu_collator::{Collator, options::CollatorOptions};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{AppState, asset_filter::AssetFilter, builder, date, distance_threshold, dto::Search, resolve_smart};
+use super::{
+    AppState, Smart, asset_filter::AssetFilter, builder, date, distance_threshold, dto::Search, resolve_smart,
+};
 use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
@@ -153,22 +155,9 @@ fn locale_compare(collator: &icu_collator::CollatorBorrowed<'static>, a: &Value,
     collator.compare(a["name"].as_str().unwrap_or_default(), b["name"].as_str().unwrap_or_default())
 }
 
-pub async fn smart_facets(
-    state: &AppState,
-    db: &mut imora_core::db::Db,
-    auth: &AuthContext,
-    s: Search,
-) -> ApiResult<Value> {
-    let resolved = resolve_smart(state, db, auth, &s, true).await?;
-    let f = Facets {
-        s: &s,
-        person_ids: resolved.people.person_ids.clone(),
-        identity_ids: resolved.people.identity_ids.clone(),
-        force_empty: resolved.people.force_empty,
-        user: auth.user.id,
-    };
-
-    // `buildSmartFacetCandidateQuery`: the flat search without the filters the facets apply.
+/// `createSmartFacetCandidates`: the smart search without the filters the facets apply, in a
+/// temporary table dropped with the transaction.
+pub(crate) async fn create_candidates(tx: &mut dyn imora_core::db::Executor, resolved: &Smart) -> ApiResult<()> {
     let mut candidates = resolved.options.clone();
     candidates.city = None;
     candidates.country = None;
@@ -185,7 +174,7 @@ pub async fn smart_facets(
     let mut create = Sql::default();
     let mut built = builder::build(&mut create, &candidates);
     built.joins.push(r#"inner join "smart_search" on "asset"."id" = "smart_search"."assetId""#.into());
-    if f.force_empty {
+    if resolved.people.force_empty {
         built.conditions.push("false".into());
     }
     if distance_threshold(resolved.max_distance) {
@@ -198,19 +187,38 @@ pub async fn smart_facets(
         built.sql_tail()
     ));
 
-    let mut tx = db.transaction().await?;
     for statement in [
         format!("set local vchordrq.probes = {}", resolved.probes),
         "drop table if exists smart_search_facet_candidates".to_string(),
     ] {
         let mut sql = Sql::default();
         sql.push(&statement);
-        sql.try_execute(&mut tx).await.map_err(ApiError::internal)?;
+        sql.try_execute(tx).await.map_err(ApiError::internal)?;
     }
-    create.try_execute(&mut tx).await.map_err(ApiError::internal)?;
+    create.try_execute(tx).await.map_err(ApiError::internal)?;
     let mut index = Sql::default();
     index.push(r#"create index smart_search_facet_candidates_asset_id_idx on smart_search_facet_candidates ("id")"#);
-    index.try_execute(&mut tx).await.map_err(ApiError::internal)?;
+    index.try_execute(tx).await.map_err(ApiError::internal)?;
+    Ok(())
+}
+
+pub async fn smart_facets(
+    state: &AppState,
+    db: &mut imora_core::db::Db,
+    auth: &AuthContext,
+    s: Search,
+) -> ApiResult<Value> {
+    let resolved = resolve_smart(state, db, auth, &s, true).await?;
+    let f = Facets {
+        s: &s,
+        person_ids: resolved.people.person_ids.clone(),
+        identity_ids: resolved.people.identity_ids.clone(),
+        force_empty: resolved.people.force_empty,
+        user: auth.user.id,
+    };
+
+    let mut tx = db.transaction().await?;
+    create_candidates(&mut tx, &resolved).await?;
 
     let mut sql = Sql::default();
     let ids = f.filtered_ids(&mut sql, Exclude::Nothing);
@@ -236,23 +244,21 @@ pub async fn smart_facets(
     ));
     let tags = sql.json_rows(&mut tx).await?;
 
-    let visible_face = |ids: &str| {
-        format!(
-            r#"exists (select from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."assetId" in ({ids}))"#
-        )
-    };
+    let visible_face = r#" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true"#;
     let mut sql = Sql::default();
     let ids = f.filtered_ids(&mut sql, Exclude::People);
+    let chosen = builder::people_on(&mut sql, f.user, &ids, visible_face);
     sql.push(&format!(
-        r#"select json_build_object('id', t."id", 'name', t."name", 'primaryProfile', json_build_object('type', 'user-person', 'id', t."id"))::text from (select "person"."personGroupId" as "id", "person"."name" from "person" where "person"."name" != '' and "person"."isHidden" = false and {} order by "person"."name") as t"#,
-        visible_face(&ids)
+        r#"select json_build_object('id', t."id", 'name', t."name", 'primaryProfile', json_build_object('type', 'user-person', 'id', t."id"))::text from (select "person"."personGroupId" as "id", "person"."name" from {} where "person"."name" != '' and "person"."isHidden" = false order by "person"."name") as t"#,
+        chosen
     ));
     let mut people = sql.json_rows(&mut tx).await?;
     let mut sql = Sql::default();
     let ids = f.filtered_ids(&mut sql, Exclude::People);
+    let chosen = builder::people_on(&mut sql, f.user, &ids, visible_face);
     sql.push(&format!(
-        r#"select 1::text from "person" where ("person"."name" = '' or "person"."name" is null) and "person"."isHidden" = false and {} limit 1"#,
-        visible_face(&ids)
+        r#"select 1::text from {} where ("person"."name" = '' or "person"."name" is null) and "person"."isHidden" = false limit 1"#,
+        chosen
     ));
     let unnamed = sql.text(&mut tx).await?.is_some();
 

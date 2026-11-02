@@ -2,17 +2,19 @@
 // each list narrowed by every other active filter, so no choice ever leads to an empty page.
 
 import { Portal } from "@solidjs/web";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import IconStar from "~icons/tabler/star-filled";
 import IconX from "~icons/tabler/x";
 
+import { getFeatures } from "../queries";
 import { personThumbnailUrl } from "../viewer/api";
-import { type Filters, search, type SearchTerms } from "./api";
+import { type Filters, search, type SearchOptions, type SearchTerms } from "./api";
 
 type Props = {
   open: boolean;
   terms: SearchTerms;
   filters?: Filters;
+  language?: string;
   onChange: (terms: SearchTerms) => void;
   onClose: () => void;
 };
@@ -40,8 +42,14 @@ function Toggle(props: { label: string; checked: boolean; onChange: (checked: bo
   );
 }
 
-/** a select whose first option clears the filter. */
-function Choice(props: { label: string; value?: string; options: string[]; onChange: (value?: string) => void }) {
+/** a select whose first option clears the filter, each option followed by its count when known. */
+function Choice(props: {
+  label: string;
+  value?: string;
+  options: string[];
+  counts?: Map<string, number>;
+  onChange: (value?: string) => void;
+}) {
   return (
     <label class="block">
       <span class="mb-1.5 block text-[13px] muted">{props.label}</span>
@@ -51,7 +59,14 @@ function Choice(props: { label: string; value?: string; options: string[]; onCha
         onChange={(event) => props.onChange(event.currentTarget.value || undefined)}
       >
         <option value="">Any</option>
-        <For each={props.options}>{(option) => <option value={option}>{option}</option>}</For>
+        <For each={props.options}>
+          {(option) => {
+            const count = () => props.counts?.get(option);
+            return (
+              <option value={option}>{count() === void 0 ? option : `${option} · ${count()!.toLocaleString()}`}</option>
+            );
+          }}
+        </For>
       </select>
     </label>
   );
@@ -59,10 +74,24 @@ function Choice(props: { label: string; value?: string; options: string[]; onCha
 
 const day = (iso?: string) => iso?.slice(0, 10) ?? "";
 
+/** a count beside an option, quieter than its label. */
+function Count(props: { value?: number; class?: string }) {
+  return (
+    <Show when={props.value !== void 0}>
+      <span class={["tabular-nums opacity-55", props.class]}>{props.value!.toLocaleString()}</span>
+    </Show>
+  );
+}
+
+const byKey = <T extends { count: number }>(list: T[] | undefined, key: (item: T) => string) =>
+  list && new Map(list.map((item) => [key(item), item.count]));
+
 export default function FilterPanel(props: Props) {
   let dialog!: HTMLDialogElement;
   const [cities, setCities] = createSignal<string[]>([]);
   const [models, setModels] = createSignal<string[]>([]);
+  const [options, setOptions] = createSignal<SearchOptions>();
+  const features = createMemo(() => getFeatures());
   const set = (changes: SearchTerms) => props.onChange({ ...props.terms, ...changes });
 
   createEffect(
@@ -88,6 +117,45 @@ export default function FilterPanel(props: Props) {
       else setModels([]);
     },
   );
+
+  // live counts beside the options, on servers with `POST /search/options`. an answer for older
+  // terms is dropped, and without one the panel shows its options alone.
+  let asked = 0;
+  createEffect(
+    () => [props.open, props.terms, props.language, !!features()?.searchOptions] as const,
+    ([open, terms, language, supported]) => {
+      if (!open) return;
+      const mine = ++asked;
+      if (!supported) return setOptions(void 0);
+      search.options(terms, language).then(
+        (answer) => mine === asked && setOptions(answer),
+        () => mine === asked && setOptions(void 0),
+      );
+    },
+  );
+
+  const counts = createMemo(() => {
+    const answer = options();
+    const country = answer?.countries?.find((item) => item.country === props.terms.country);
+    const make = answer?.cameraMakes?.find((item) => item.make === props.terms.make);
+    const ratings = answer?.ratings;
+    return {
+      people: byKey(answer?.people, (person) => person.id),
+      tags: byKey(answer?.tags, (tag) => tag.id),
+      countries: byKey(answer?.countries, (item) => item.country),
+      cities: byKey(country?.cities, (item) => item.city),
+      makes: byKey(answer?.cameraMakes, (item) => item.make),
+      models: byKey(make?.models, (item) => item.model),
+      types: byKey(answer?.mediaTypes, (item) => item.type),
+      // a rating filter is a minimum, so a star counts the assets rated that or more.
+      atLeast: (stars: number) =>
+        ratings && ratings.reduce((sum, item) => sum + (item.rating >= stars ? item.count : 0), 0),
+    };
+  });
+  const allTypes = () => {
+    const types = counts().types;
+    return types && [...types.values()].reduce((sum, count) => sum + count, 0);
+  };
 
   const togglePerson = (id: string) => {
     const current = props.terms.personIds ?? [];
@@ -149,6 +217,7 @@ export default function FilterPanel(props: Props) {
                                   draggable="false"
                                 />
                                 <span class="w-full truncate text-xs">{person.name}</span>
+                                <Count class="-mt-1 text-[11px]" value={counts().people?.get(person.id)} />
                               </button>
                             );
                           }}
@@ -163,6 +232,7 @@ export default function FilterPanel(props: Props) {
                         label="Country"
                         value={props.terms.country}
                         options={filters().countries}
+                        counts={counts().countries}
                         onChange={(country) => set({ country, state: undefined, city: undefined })}
                       />
                       <Show when={props.terms.country && cities().length}>
@@ -170,6 +240,7 @@ export default function FilterPanel(props: Props) {
                           label="City"
                           value={props.terms.city}
                           options={cities()}
+                          counts={counts().cities}
                           onChange={(city) => set({ city })}
                         />
                       </Show>
@@ -182,6 +253,7 @@ export default function FilterPanel(props: Props) {
                         label="Make"
                         value={props.terms.make}
                         options={filters().cameraMakes}
+                        counts={counts().makes}
                         onChange={(make) => set({ make, model: undefined })}
                       />
                       <Show when={props.terms.make && models().length}>
@@ -189,6 +261,7 @@ export default function FilterPanel(props: Props) {
                           label="Model"
                           value={props.terms.model}
                           options={models()}
+                          counts={counts().models}
                           onChange={(model) => set({ model })}
                         />
                       </Show>
@@ -253,6 +326,10 @@ export default function FilterPanel(props: Props) {
                             onClick={() => set({ type: (option[0] || undefined) as SearchTerms["type"] })}
                           >
                             {option[1]}
+                            <Count
+                              class="ml-1.5 text-xs font-normal"
+                              value={option[0] ? counts().types?.get(option[0]) : allTypes()}
+                            />
                           </button>
                         )}
                       </For>
@@ -264,17 +341,20 @@ export default function FilterPanel(props: Props) {
                       <div class="flex gap-1">
                         <For each={[1, 2, 3, 4, 5]}>
                           {(stars) => (
-                            <button
-                              type="button"
-                              class={[
-                                "grid size-10 place-items-center rounded-full transition hover:bg-well dark:hover:bg-panel-raised",
-                                (props.terms.rating ?? 0) >= stars ? "text-amber-500" : "faint",
-                              ]}
-                              aria-label={`${stars} stars and up`}
-                              onClick={() => set({ rating: props.terms.rating === stars ? undefined : stars })}
-                            >
-                              <IconStar class="size-5.5" />
-                            </button>
+                            <div class="flex flex-col items-center">
+                              <button
+                                type="button"
+                                class={[
+                                  "grid size-10 place-items-center rounded-full transition hover:bg-well dark:hover:bg-panel-raised",
+                                  (props.terms.rating ?? 0) >= stars ? "text-amber-500" : "faint",
+                                ]}
+                                aria-label={`${stars} stars and up`}
+                                onClick={() => set({ rating: props.terms.rating === stars ? undefined : stars })}
+                              >
+                                <IconStar class="size-5.5" />
+                              </button>
+                              <Count class="text-[11px]" value={counts().atLeast(stars)} />
+                            </div>
                           )}
                         </For>
                       </div>
@@ -297,6 +377,7 @@ export default function FilterPanel(props: Props) {
                               onClick={() => toggleTag(tag.id)}
                             >
                               {tag.value}
+                              <Count class="ml-1.5 text-xs" value={counts().tags?.get(tag.id)} />
                             </button>
                           )}
                         </For>

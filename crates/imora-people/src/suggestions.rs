@@ -67,10 +67,10 @@ pub async fn list(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, dto
 
     // only named, visible people are scanned.
     let mut sql = Sql::default();
-    let group = sql.param(id);
+    let (group, owner) = (sql.param(id), sql.param(auth.user.id));
     sql.push(&format!(
         r#"select json_build_object('identityId', {})::text from "person"
-        where "person"."personGroupId" = {group}::uuid and BTRIM("person"."name") <> '' and "person"."isHidden" = false and not {}"#,
+        where "person"."personGroupId" = {group}::uuid and "person"."ownerId" = {owner}::uuid and BTRIM("person"."name") <> '' and "person"."isHidden" = false and not {}"#,
         person_sidecar::identity_id(r#""person""#),
         person_sidecar::is_pet(r#""person""#),
     ));
@@ -85,10 +85,11 @@ pub async fn list(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, dto
             negative.push_str(&format!(r#" or "neg"."identityId" = {}::uuid"#, sql.param(identity)));
         }
         let conditions = eligible(sql, config.max_distance, config.suggestions.max_distance, &negative);
+        let owner = sql.param(auth.user.id);
         format!(
             r#"from "face_person_verdict" as "fpv" inner join "asset_face" as "af" on "af"."id" = "fpv"."assetFaceId"
             inner join "asset" on "asset"."id" = "af"."assetId"
-            where "fpv"."personGroupId" = {group}::uuid and {conditions}"#
+            where "fpv"."personGroupId" = {group}::uuid and "af"."ownerId" = {owner}::uuid and {conditions}"#
         )
     };
 
@@ -136,7 +137,7 @@ pub async fn confirm(
     let SuggestionParams { id, asset_face_id: face } = params;
     access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
     access::require(db, auth, Permission::PersonCreate, &[face]).await?;
-    let person = find(db, id).await?.ok_or_else(|| ApiError::bad_request("Person not found"))?;
+    let person = find(db, auth.user.id, id).await?.ok_or_else(|| ApiError::bad_request("Person not found"))?;
 
     // `getFaceById`, which fails without a live face.
     let mut sql = Sql::default();
@@ -144,6 +145,7 @@ pub async fn confirm(
     sql.push(&format!(
         r#"select json_build_object('person', (select to_json(obj) from (select "person".* from "person"
           where "person"."personGroupId" = "asset_face"."personGroupId"
+            and "person"."ownerId" in ({viewer}::uuid, "asset_face"."ownerId")
           order by case when "person"."ownerId" = {viewer}::uuid then 0 else 1 end limit 1) as obj))::text
         from "asset_face" where "asset_face"."id" = {face_param}::uuid and "asset_face"."deletedAt" is null"#
     ));
@@ -151,7 +153,7 @@ pub async fn confirm(
 
     let mut tx = db.transaction().await?;
     let mut sql = Sql::default();
-    let (group, face_param) = (sql.param(id), sql.param(face));
+    let (group, face_param, owner) = (sql.param(id), sql.param(face), sql.param(auth.user.id));
     let negative = format!(
         r#""neg"."personGroupId" = {group}::uuid or "neg"."identityId" = {}"#,
         person_sidecar::identity_id(r#""person""#)
@@ -161,8 +163,9 @@ pub async fn confirm(
         r#"delete from "face_person_verdict" where "id" in (select "fpv"."id" as "id" from "face_person_verdict" as "fpv"
           inner join "asset_face" as "af" on "af"."id" = "fpv"."assetFaceId"
           inner join "asset" on "asset"."id" = "af"."assetId"
-          left join "person" on "person"."personGroupId" = "fpv"."personGroupId"
-          where "fpv"."personGroupId" = {group}::uuid and "fpv"."assetFaceId" = {face_param}::uuid and {conditions})
+          left join "person" on "person"."personGroupId" = "fpv"."personGroupId" and "person"."ownerId" = {owner}::uuid
+          where "fpv"."personGroupId" = {group}::uuid and "fpv"."assetFaceId" = {face_param}::uuid
+            and "af"."ownerId" = {owner}::uuid and {conditions})
         returning "id""#
     ));
     if sql.uuids_column(&mut tx).await?.is_empty() {

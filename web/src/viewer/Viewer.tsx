@@ -21,6 +21,7 @@ import IconLockOpen from "~icons/tabler/lock-open";
 import IconAlbumOff from "~icons/tabler/album-off";
 import IconCover from "~icons/tabler/photo-star";
 import IconText from "~icons/tabler/text-scan-2";
+import IconSpatial from "~icons/tabler/cube";
 import IconRestore from "~icons/tabler/restore";
 import IconTrash from "~icons/tabler/trash";
 import IconSimilar from "~icons/tabler/photo-search";
@@ -54,6 +55,8 @@ import PersonPicker from "../people/PersonPicker";
 import DetailPanel from "./DetailPanel";
 import { formatShortDay, formatTime, takenAt } from "./format";
 import PhotoView, { type DrawnBox } from "./PhotoView";
+import SpatialScene from "./spatial/SpatialScene";
+import { requestTilt, supportsWebGL2 } from "./spatial/support";
 import { flyingIn, zoomIn, zoomOut } from "./zoom";
 
 /** an asset next to the open one, with what its preview url needs. */
@@ -128,6 +131,8 @@ export default function Viewer(props: ViewerProps) {
   const displayed = createMemo(() => hovered() ?? asset());
   const [ocr, setOcr] = createSignal<OcrBox[]>();
   const [showOcr, setShowOcr] = createSignal(false);
+  // the photo shown as a spatial scene, by id so moving to another one leaves it.
+  const [spatial, setSpatial] = createSignal<string>();
   const [inAlbums, setInAlbums] = createSignal<Album[]>();
   const [info, setInfo] = createSignal(readInfo());
   const [previous, setPrevious] = createSignal<Neighbor>();
@@ -361,7 +366,20 @@ export default function Viewer(props: ViewerProps) {
     else props.onClose(id);
   };
 
-  const toggleFavorite = () => owns() && update({ isFavorite: !asset()!.isFavorite });
+  // favorites are per user, so any signed in viewer may set their own on any photo they see.
+  const toggleFavorite = async () => {
+    const current = asset();
+    if (!current || !signedIn()) return;
+    const isFavorite = !current.isFavorite;
+    try {
+      await assets.favorite([current.id], isFavorite);
+      setAsset((shown) => (shown?.id === current.id ? { ...shown, isFavorite } : shown));
+      toast(isFavorite ? "Added to favorites" : "Removed from favorites");
+      props.onChanged?.();
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
 
   const toggleArchive = async () => {
     const archived = asset()?.visibility === "archive";
@@ -580,6 +598,17 @@ export default function Viewer(props: ViewerProps) {
       ![".insp", ".gif", ".svg"].some((extension) => path.endsWith(extension))
     );
   };
+  // gallery offers the spatial scene on photos the server marks, where WebGL2 runs, outside the editor.
+  const offersSpatial = () => {
+    const current = asset();
+    return current?.type === "IMAGE" && !!current.spatialScene && supportsWebGL2() && !editing();
+  };
+  const spatialOn = () => spatial() === asset()?.id;
+  const spatialScene = () => {
+    const current = displayed();
+    const shown = !failed() && !editing() && current && current === asset() && current.type === "IMAGE";
+    return shown && spatialOn() ? current : void 0;
+  };
   const edited = async () => {
     setEditing(false);
     const current = asset();
@@ -639,7 +668,7 @@ export default function Viewer(props: ViewerProps) {
           toggleInfo();
           break;
         case "f":
-          toggleFavorite();
+          void toggleFavorite();
           break;
         case "Delete":
           if (owns()) {
@@ -707,7 +736,11 @@ export default function Viewer(props: ViewerProps) {
             </div>
           </Show>
 
-          <Show when={!failed() && displayed()} keyed>
+          <Show when={spatialScene()} keyed>
+            {(current) => <SpatialScene asset={current} share={props.share} onFail={() => setSpatial(void 0)} />}
+          </Show>
+
+          <Show when={!failed() && !spatialScene() && displayed()} keyed>
             {(current) => (
               <Show
                 when={current.type === "VIDEO"}
@@ -790,6 +823,21 @@ export default function Viewer(props: ViewerProps) {
                 <IconText class="size-5.5" />
               </button>
             </Show>
+            <Show when={offersSpatial()}>
+              <button
+                class={[barButton, { "bg-white/20": spatialOn() }]}
+                aria-label={spatialOn() ? "Hide Spatial Scene" : "Show Spatial Scene"}
+                aria-pressed={spatialOn() ? "true" : "false"}
+                onClick={() => {
+                  if (spatialOn()) return setSpatial(void 0);
+                  requestTilt();
+                  setZoomed(false);
+                  setSpatial(asset()?.id);
+                }}
+              >
+                <IconSpatial class="size-5.5" />
+              </button>
+            </Show>
             <Show when={owns() && !isVideo()}>
               <button
                 class={[barButton, { "bg-white/20": tagging() }]}
@@ -805,7 +853,7 @@ export default function Viewer(props: ViewerProps) {
                 <IconAdjustments class="size-5.5" />
               </button>
             </Show>
-            <Show when={owns()}>
+            <Show when={signedIn()}>
               <button
                 class={barButton}
                 aria-label={asset()?.isFavorite ? "Remove from favorites" : "Add to favorites"}

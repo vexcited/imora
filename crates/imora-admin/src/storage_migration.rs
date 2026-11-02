@@ -72,7 +72,8 @@ pub async fn estimate(db: &mut imora_core::db::Db, dto: EstimateQuery) -> ApiRes
         r#"select json_build_object(
             'originals', (select count(*) from "asset" where "originalPath" {filter} '/%'),
             'thumbnails', (select count(*) filter (where "type" = 'thumbnail') from "asset_file" where "path" {filter} '/%'),
-            'previews', (select count(*) filter (where "type" = 'preview') from "asset_file" where "path" {filter} '/%'),
+            'previews', (select count(*) filter (where "type" = 'preview') from "asset_file" where "path" {filter} '/%')
+              + (select count(*) from "asset_spatial_scene" where "path" {filter} '/%'),
             'fullsize', (select count(*) filter (where "type" = 'fullsize') from "asset_file" where "path" {filter} '/%'),
             'sidecars', (select count(*) filter (where "type" = 'sidecar') from "asset_file" where "path" {filter} '/%'),
             'encodedVideos', (select count(*) from "asset_file" where "type" = 'encoded_video' and "path" {filter} '/%'),

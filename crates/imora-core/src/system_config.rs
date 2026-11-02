@@ -229,6 +229,7 @@ pub async fn load_value_cached(db: &mut crate::db::Db) -> ApiResult<std::sync::A
 #[serde(rename_all = "camelCase")]
 pub struct SystemConfig {
     pub oauth: OAuthConfig,
+    pub passkey: PasskeyConfig,
     pub password_login: Toggle,
     pub server: ServerConfig,
     pub trash: TrashConfig,
@@ -272,6 +273,14 @@ pub struct OAuthConfig {
     pub token_endpoint_auth_method: String,
     pub timeout: u64,
     pub allow_insecure_requests: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeyConfig {
+    pub enabled: bool,
+    pub domain: Option<String>,
+    pub additional_domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -332,6 +341,7 @@ pub struct MachineLearningConfig {
     pub duplicate_detection: Toggle,
     pub facial_recognition: FacialRecognitionConfig,
     pub ocr: Toggle,
+    pub spatial_scene: Toggle,
 }
 
 /// `machineLearning.availabilityChecks`, times in milliseconds.
@@ -399,6 +409,11 @@ impl MachineLearningConfig {
 
     pub fn ocr(&self) -> bool {
         self.enabled && self.ocr.enabled
+    }
+
+    /// `isSpatialSceneEnabled`.
+    pub fn spatial_scene(&self) -> bool {
+        self.enabled && self.spatial_scene.enabled
     }
 }
 

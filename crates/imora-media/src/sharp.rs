@@ -5,7 +5,10 @@
 
 use std::path::Path;
 
-use super::vips::{self, Image};
+use super::{
+    adjust::{self, Adjust},
+    vips::{self, Image},
+};
 
 /// where an encoded image comes from, `string | Buffer`.
 pub enum Input<'a> {
@@ -94,6 +97,8 @@ pub struct Options {
     pub crop: Option<Crop>,
     /// the rotate and mirror edits as sharp's `affine` matrix, applied after the resize like sharp.
     pub affine: Option<[f64; 4]>,
+    /// gallery's colour adjustment, applied to the transform pass's output.
+    pub adjust: Option<Adjust>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -263,10 +268,14 @@ fn transforms(options: &Options) -> bool {
 /// `transform`: the crop, the resize, then the rotate and mirror edits, a pass of their own with
 /// `pipelineColorspace('scrgb')` so they resample in linear light. `None` leaves the pixels as they are.
 fn transform(raw: &Raw, options: &Options, fit: Fit) -> anyhow::Result<Option<Raw>> {
-    if !transforms(options) {
+    if !transforms(options) && options.adjust.is_none() {
         return Ok(None);
     }
-    transform_image(open_raw(raw)?, options, fit).map(Some)
+    let mut transformed = transform_image(open_raw(raw)?, options, fit)?;
+    if let Some(adjust) = &options.adjust {
+        adjust::apply(&mut transformed, adjust);
+    }
+    Ok(Some(transformed))
 }
 
 /// the `transform` pass over pixels sharp would have read back from a raw buffer.

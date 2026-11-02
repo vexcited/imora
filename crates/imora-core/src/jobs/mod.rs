@@ -16,7 +16,7 @@ use tokio::sync::OnceCell;
 use imora_bullmq::Queue;
 
 /// `QueueName`, in gallery's enum order.
-pub const QUEUES: [&str; 24] = [
+pub const QUEUES: [&str; 26] = [
     "thumbnailGeneration",
     "metadataExtraction",
     "videoConversion",
@@ -41,6 +41,8 @@ pub const QUEUES: [&str; 24] = [
     "editor",
     "storageBackendMigration",
     "classification",
+    "qualityAnalysis",
+    "spatialScene",
 ];
 
 /// the queue each job's `@OnJob` handler listens on.
@@ -68,6 +70,7 @@ pub fn queue_of(job: &str) -> Option<&'static str> {
         | "AssetDeleteCheck"
         | "AssetEmptyTrash"
         | "AuditTableCleanup"
+        | "AuthChallengeCleanup"
         | "FaceRepairScan"
         | "FileDelete"
         | "HlsSessionCleanup"
@@ -123,6 +126,8 @@ pub fn queue_of(job: &str) -> Option<&'static str> {
         "AssetEditThumbnailGeneration" => "editor",
         "StorageBackendMigrationQueueAll" | "StorageBackendMigrationSingle" => "storageBackendMigration",
         "AssetClassify" | "AssetClassifyQueueAll" => "classification",
+        "AssetAnalyzeQuality" | "AssetAnalyzeQualityQueueAll" => "qualityAnalysis",
+        "SpatialScene" | "SpatialSceneQueueAll" => "spatialScene",
         _ => return None,
     })
 }
@@ -191,9 +196,11 @@ fn job_options(item: &JobItem) -> Option<Map<String, Value>> {
         "SpacePersonSuggestionScanQueueAll" => {
             json!({ "jobId": "space-person-suggestion-scan/all", "removeOnComplete": true, "removeOnFail": true })
         }
-        "PersonSuggestionScan" => json!({
-            "jobId": format!("person-suggestion-scan/{}", text("id")), "removeOnComplete": true, "removeOnFail": true
-        }),
+        "PersonSuggestionScan" => {
+            let owner = text("ownerId");
+            let id = if owner.is_empty() { text("id") } else { format!("{}/{owner}", text("id")) };
+            json!({ "jobId": format!("person-suggestion-scan/{id}"), "removeOnComplete": true, "removeOnFail": true })
+        }
         "SpacePersonSuggestionScan" => json!({
             "jobId": format!("space-person-suggestion-scan/{}", text("id")), "removeOnComplete": true, "removeOnFail": true
         }),

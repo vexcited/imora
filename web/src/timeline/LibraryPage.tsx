@@ -31,6 +31,7 @@ import { chips, searchUrl } from "../search/terms";
 import { getFeatures, getMe } from "../queries";
 import { assetCount as plural, deletePrompt } from "../trash";
 import type { TimelineOptions } from "./api";
+import FavoriteButton, { toggleFavorites } from "./FavoriteButton";
 import { createSelection } from "./selection";
 import Timeline from "./Timeline";
 import { createViewerRoute } from "../viewer/route";
@@ -176,20 +177,12 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
   };
 
-  // `toggleFavoriteSelected`: the owned photos all become favorites unless they already all are.
+  const favorited = () => {
+    picked.clear();
+    viewer.refresh();
+  };
   const favorite = async () => {
-    const me = user()?.id;
-    const owned = picked.assets().filter((asset) => !asset.ownerId || asset.ownerId === me);
-    const isFavorite = owned.some((asset) => !asset.isFavorite);
-    const ids = owned.filter((asset) => asset.isFavorite !== isFavorite).map((asset) => asset.id);
-    try {
-      if (ids.length) await api<void>("PUT", "/assets", { ids, isFavorite });
-      flash(`${isFavorite ? "Added" : "Removed"} ${plural(ids.length)} ${isFavorite ? "to" : "from"} favorites`);
-      picked.clear();
-      viewer.refresh();
-    } catch (error) {
-      flash(`Unable to ${isFavorite ? "add to" : "remove from"} favorites: ${(error as Error).message}`);
-    }
+    if (await toggleFavorites(picked.assets())) favorited();
   };
 
   // gallery's timeline shortcuts: `s` stacks the selection, `f` favorites it.
@@ -347,6 +340,7 @@ export default function LibraryPage(props: LibraryPageProps) {
                       <IconDownload class="size-4.5" />
                       <span class="hidden sm:inline">Download</span>
                     </button>
+                    <FavoriteButton selected={picked.assets()} onDone={favorited} />
                     <Show when={props.stacking && picked.count() >= 2}>
                       <button class="btn-quiet" onClick={stack} title="Stack (s)">
                         <IconStack class="size-4.5" />

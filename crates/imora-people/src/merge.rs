@@ -1,15 +1,14 @@
-//! merging people, gallery's `IdentityMergePropagationService` for people in personal libraries.
-//!
-//! a merge fans out to every profile on the merged identities. profiles of shared spaces and merges
-//! that would collapse another user's people are not implemented and fail instead.
+//! merging people: upstream's `mergePeople` on person groups, then gallery's identities of the merged groups
+//! merged too, so a face's identity stays its group's. gallery's own merge across owners is gone, as its
+//! design for adopting upstream's person groups decides.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{edit, find, uuid_of};
+use super::{edit, uuid_of};
 use imora_core::{
     access::{self, Permission},
     auth::AuthContext,
@@ -79,74 +78,7 @@ impl Dto for Detach {
     }
 }
 
-#[derive(Clone)]
-struct Profile {
-    id: Uuid,
-    owner: Uuid,
-    identity: Option<Uuid>,
-    name: String,
-    face_count: i64,
-}
-
-/// `getMergePropagationProfiles`, people only: a space profile on the identities is not implemented.
-async fn profiles(
-    tx: &mut dyn imora_core::db::Executor,
-    people: Option<&[Uuid]>,
-    identities: &[Uuid],
-) -> ApiResult<Vec<Profile>> {
-    let mut sql = Sql::default();
-    let filter = match people {
-        Some(ids) => format!(r#""person"."personGroupId" = any({})"#, sql.uuids(ids)),
-        None => format!(r#""person_identity"."identityId" = any({})"#, sql.uuids(identities)),
-    };
-    sql.push(&format!(
-        r#"select json_build_object('id', "person"."personGroupId", 'owner', "person"."ownerId", 'identity', "person_identity"."identityId",
-          'name', "person"."name", 'faceCount', (select count(*)::int as "faceCount" from "asset_face"
-            where "asset_face"."personGroupId" = "person"."personGroupId"))::text
-        from "person" left join "person_identity" on "person_identity"."personGroupId" = "person"."personGroupId"
-        where {filter}"#
-    ));
-    let rows = sql.json_rows(tx).await?;
-    if people.is_none() {
-        let mut sql = Sql::default();
-        let ids = sql.uuids(identities);
-        sql.push(&format!(r#"select "id" from "shared_space_person" where "identityId" = any({ids})"#));
-        if !sql.uuids_column(tx).await?.is_empty() {
-            return Err(ApiError::unsupported("merging people of shared spaces"));
-        }
-    }
-    Ok(rows
-        .iter()
-        .filter_map(|row| {
-            Some(Profile {
-                id: uuid_of(&row["id"])?,
-                owner: uuid_of(&row["owner"])?,
-                identity: uuid_of(&row["identity"]),
-                name: row["name"].as_str().unwrap_or_default().to_string(),
-                face_count: row["faceCount"].as_i64().unwrap_or(0),
-            })
-        })
-        .collect())
-}
-
-/// `lockPeopleForMerge`.
-async fn lock_people(tx: &mut dyn imora_core::db::Executor, ids: &[Uuid]) -> ApiResult<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut unique: Vec<Uuid> = ids.iter().copied().collect::<HashSet<_>>().into_iter().collect();
-    unique.sort();
-    let mut sql = Sql::default();
-    let list = sql.uuids(&unique);
-    sql.push(&format!(
-        r#"select "personGroupId" from "person" where "personGroupId" = any({list}) order by "personGroupId" for update"#
-    ));
-    if sql.uuids_column(tx).await?.len() != unique.len() {
-        return Err(ApiError::internal("Person profile not found"));
-    }
-    Ok(())
-}
-
+/// a lock merges and recognition take on the people they change, so they never interleave.
 async fn advisory_lock(tx: &mut dyn imora_core::db::Executor, identity: Option<Uuid>) -> ApiResult<()> {
     let mut sql = Sql::default();
     match identity {
@@ -160,204 +92,6 @@ async fn advisory_lock(tx: &mut dyn imora_core::db::Executor, identity: Option<U
     };
     sql.try_execute(tx).await.map_err(ApiError::internal)?;
     Ok(())
-}
-
-/// `sortMergeSources`: most faces, then named, then id.
-fn sort_sources(profiles: &mut [Profile]) {
-    profiles.sort_by(|a, b| {
-        b.face_count
-            .cmp(&a.face_count)
-            .then((!b.name.trim().is_empty()).cmp(&!a.name.trim().is_empty()))
-            .then(a.id.to_string().cmp(&b.id.to_string()))
-    });
-}
-
-fn choose_survivor(profiles: &[Profile], target_identity: Uuid, initiating: Option<Uuid>) -> Profile {
-    if let Some(found) = profiles.iter().find(|p| Some(p.id) == initiating) {
-        return found.clone();
-    }
-    let mut on_target: Vec<Profile> =
-        profiles.iter().filter(|p| p.identity == Some(target_identity)).cloned().collect();
-    sort_sources(&mut on_target);
-    if let Some(first) = on_target.into_iter().next() {
-        return first;
-    }
-    let mut all = profiles.to_vec();
-    sort_sources(&mut all);
-    all.remove(0)
-}
-
-struct Plan {
-    target_identity: Uuid,
-    source_identities: Vec<Uuid>,
-    merges: Vec<(Uuid, Vec<Uuid>)>,
-    repoints: Vec<Uuid>,
-}
-
-/// `buildPlanFromOrigins`, grouped by owner with the survivor of the actor's scope pinned.
-async fn build_plan(
-    tx: &mut dyn imora_core::db::Executor,
-    actor: Uuid,
-    target: &Profile,
-    sources: &[Profile],
-) -> ApiResult<Plan> {
-    let target_identity = target.identity.ok_or_else(|| ApiError::bad_request("Target person identity not found"))?;
-    let mut source_identities: Vec<Uuid> = Vec::new();
-    for identity in sources.iter().filter_map(|p| p.identity) {
-        if identity != target_identity && !source_identities.contains(&identity) {
-            source_identities.push(identity);
-        }
-    }
-    let mut identities = vec![target_identity];
-    identities.extend(&source_identities);
-    let attached = profiles(tx, None, &identities).await?;
-
-    let mut groups: BTreeMap<String, Vec<Profile>> = BTreeMap::new();
-    for profile in attached {
-        groups.entry(profile.owner.to_string()).or_default().push(profile);
-    }
-    let mut plan = Plan { target_identity, source_identities, merges: Vec::new(), repoints: Vec::new() };
-    for (owner, group) in groups {
-        let initiating = (owner == target.owner.to_string()).then_some(target.id);
-        let survivor = choose_survivor(&group, target_identity, initiating);
-        let mut rest: Vec<Profile> = group.into_iter().filter(|p| p.id != survivor.id).collect();
-        sort_sources(&mut rest);
-        if !rest.is_empty() {
-            if owner != actor.to_string() {
-                return Err(ApiError::unsupported("merges that combine another user's people"));
-            }
-            plan.merges.push((survivor.id, rest.iter().map(|p| p.id).collect()));
-        } else if survivor.identity != Some(target_identity) {
-            plan.repoints.push(survivor.id);
-        }
-    }
-    Ok(plan)
-}
-
-/// `mergePersonProfile`: the source's faces and verdicts move to the target, blank fields are
-/// filled in from the source, then the source is deleted with its empty group.
-/// `mergePersonProfile`: whether the target needs a new feature face, and the source's thumbnail.
-async fn merge_profile(
-    tx: &mut dyn imora_core::db::Executor,
-    source: Uuid,
-    target: Uuid,
-    identity: Uuid,
-) -> ApiResult<(bool, Option<String>)> {
-    let mut sql = Sql::default();
-    let ids = sql.uuids(&[source, target]);
-    sql.push(&format!(
-        r#"select json_build_object('id', "personGroupId", 'name', "name", 'birthDate', to_char("birthDate", 'YYYY-MM-DD'),
-          'color', "color", 'species', {}, 'faceAssetId', "faceAssetId", 'thumbnailPath', "thumbnailPath")::text
-        from "person" where "personGroupId" = any({ids})"#,
-        person_sidecar::species(r#""person""#)
-    ));
-    let rows = sql.json_rows(tx).await?;
-    let row = |id: Uuid| rows.iter().find(|r| uuid_of(&r["id"]) == Some(id)).cloned();
-    let (Some(target_row), Some(source_row)) = (row(target), row(source)) else {
-        return Err(ApiError::internal("Person profile not found"));
-    };
-    let blank = |value: &Value| value.as_str().is_none_or(|s| s.trim().is_empty());
-
-    let mut sql = Sql::default();
-    let (group, identity) = (sql.param(target), sql.param(identity));
-    sql.push(&person_sidecar::set_identity(&format!("{group}::uuid"), Some(&format!("{identity}::uuid"))));
-    sql.try_execute(tx).await.map_err(ApiError::internal)?;
-
-    let mut sql = Sql::default();
-    // the survivor is always touched, as when its identity lived on the row.
-    let mut sets = vec![r#""name" = "person"."name""#.to_string()];
-    if blank(&target_row["name"]) && !blank(&source_row["name"]) {
-        sets.push(format!(r#""name" = {}"#, sql.param(source_row["name"].as_str().unwrap_or_default())));
-    }
-    if target_row["birthDate"].is_null() && !source_row["birthDate"].is_null() {
-        sets.push(format!(
-            r#""birthDate" = {}::date"#,
-            sql.param(source_row["birthDate"].as_str().unwrap_or_default())
-        ));
-    }
-    if blank(&target_row["color"]) && !blank(&source_row["color"]) {
-        sets.push(format!(r#""color" = {}"#, sql.param(source_row["color"].as_str().unwrap_or_default())));
-    }
-    let target_param = sql.param(target);
-    sql.push(&format!(r#"update "person" set {} where "personGroupId" = {target_param}::uuid"#, sets.join(", ")));
-    sql.try_execute(tx).await.map_err(ApiError::internal)?;
-
-    // only lands when the survivor is a pet, its species lives on its `person_pet` row.
-    if blank(&target_row["species"]) && !blank(&source_row["species"]) {
-        let mut sql = Sql::default();
-        let (species, group) = (sql.param(source_row["species"].as_str().unwrap_or_default()), sql.param(target));
-        sql.push(&format!(r#"update "person_pet" set "species" = {species} where "personGroupId" = {group}::uuid"#));
-        sql.try_execute(tx).await.map_err(ApiError::internal)?;
-    }
-
-    execute(
-        tx,
-        r#"update "asset_face" set "personGroupId" = $T::uuid where "personGroupId" = $S::uuid"#,
-        source,
-        target,
-    )
-    .await?;
-
-    // `retargetVerdictPersonId`: a human negative outranks the survivor's pending suggestion.
-    execute(
-        tx,
-        r#"update "face_person_verdict" as "survivor" set "status" = src."status", "source" = src."source",
-          "actorId" = src."actorId", "identityId" = coalesce(survivor."identityId", src."identityId"), "distance" = null,
-          "updatedAt" = now()
-        from "face_person_verdict" as "src"
-        where "src"."assetFaceId" = "survivor"."assetFaceId" and "survivor"."personGroupId" = $T::uuid
-          and "survivor"."status" = 'pending' and "src"."personGroupId" = $S::uuid and "src"."status" in ('rejected', 'ignored')"#,
-        source,
-        target,
-    )
-    .await?;
-    execute(
-        tx,
-        r#"delete from "face_person_verdict" where "personGroupId" = $S::uuid and "assetFaceId" in
-          (select "survivor"."assetFaceId" from "face_person_verdict" as "survivor" where "survivor"."personGroupId" = $T::uuid)"#,
-        source,
-        target,
-    )
-    .await?;
-    execute(
-        tx,
-        r#"update "face_person_verdict" set "personGroupId" = $T::uuid where "personGroupId" = $S::uuid"#,
-        source,
-        target,
-    )
-    .await?;
-
-    retarget_declines(tx, source, target).await?;
-
-    let needs_repair = match uuid_of(&target_row["faceAssetId"]) {
-        None => true,
-        Some(face) => {
-            let mut sql = Sql::default();
-            let (face, person) = (sql.param(face), sql.param(target));
-            sql.push(&format!(
-                r#"select "asset_face"."id" from "asset_face" where "asset_face"."id" = {face}::uuid
-                and "asset_face"."personGroupId" = {person}::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true"#
-            ));
-            sql.uuids_column(tx).await?.is_empty()
-        }
-    };
-
-    let mut sql = Sql::default();
-    let id = sql.param(source);
-    sql.push(&format!(r#"delete from "person" where "personGroupId" = {id}::uuid returning "personGroupId""#));
-    if sql.uuids_column(tx).await?.is_empty() {
-        return Err(ApiError::internal("Person profile not found"));
-    }
-    execute(
-        tx,
-        r#"delete from "person_group" where "id" = $S::uuid and not exists
-          (select "person"."personGroupId" from "person" where "person"."personGroupId" = "person_group"."id")"#,
-        source,
-        target,
-    )
-    .await?;
-    let thumbnail = source_row["thumbnailPath"].as_str().filter(|path| !path.is_empty()).map(str::to_string);
-    Ok((needs_repair, thumbnail))
 }
 
 /// runs `statement` with `$S` and `$T` bound to the source and target people.
@@ -434,7 +168,8 @@ async fn link_person_faces(tx: &mut dyn imora_core::db::Executor, person: Uuid, 
     Ok(())
 }
 
-/// `mergeIdentitiesAfterProfileResolution`, the human merge may mix types and the target's wins.
+/// `mergeIdentities` for a human merge: every group and face on the sources moves to the target identity, an
+/// owner may hold several people on it. it may mix types and the target's wins.
 async fn merge_identities(tx: &mut dyn imora_core::db::Executor, target: Uuid, sources: &[Uuid]) -> ApiResult<()> {
     let sources: Vec<Uuid> = sources.iter().copied().filter(|id| *id != target).collect();
     if sources.is_empty() {
@@ -444,20 +179,6 @@ async fn merge_identities(tx: &mut dyn imora_core::db::Executor, target: Uuid, s
     let id = sql.param(target);
     sql.push(&format!(r#"select "type" from "face_identity" where "id" = {id}::uuid"#));
     let kind = sql.text(tx).await?.ok_or_else(|| ApiError::internal("Target face identity not found"))?;
-
-    let mut sql = Sql::default();
-    let (id, list) = (sql.param(target), sql.uuids(&sources));
-    sql.push(&format!(
-        r#"select "source_person"."personGroupId" from "person" as "source_person"
-        inner join "person_identity" as "source_identity" on "source_identity"."personGroupId" = "source_person"."personGroupId"
-        inner join "person" as "target_person" on "target_person"."ownerId" = "source_person"."ownerId"
-        inner join "person_identity" as "target_identity" on "target_identity"."personGroupId" = "target_person"."personGroupId"
-          and "target_identity"."identityId" = {id}::uuid
-        where "source_identity"."identityId" = any({list})"#
-    ));
-    if !sql.uuids_column(tx).await?.is_empty() {
-        return Err(ApiError::internal("Cannot merge face identities with unresolved profile conflicts"));
-    }
 
     let mut sql = Sql::default();
     let mut all = sources.clone();
@@ -515,61 +236,258 @@ async fn merge_identities(tx: &mut dyn imora_core::db::Executor, target: Uuid, s
     Ok(())
 }
 
-/// what a merge queues once it committed, `ExecutedPlanFollowUps`.
+/// one owner's person in a group being merged.
+#[derive(Clone)]
+struct Row {
+    owner: Uuid,
+    group: Uuid,
+    name: String,
+    birth_date: Option<String>,
+    face: Option<Uuid>,
+    thumbnail: String,
+}
+
+/// what a merge queues once it committed.
 #[derive(Default)]
 struct FollowUps {
-    deleted_thumbnails: Vec<String>,
-    feature_face_jobs: Vec<JobItem>,
+    identity: Option<Uuid>,
+    thumbnails: Vec<String>,
+    feature_faces: Vec<JobItem>,
 }
 
-/// locks the plan's identities and people, then merges, `executePlanInTransaction`.
-async fn execute_plan(tx: &mut dyn imora_core::db::Executor, plan: &Plan) -> ApiResult<FollowUps> {
-    let mut follow_ups = FollowUps::default();
-    let mut identities: Vec<Uuid> = vec![plan.target_identity];
-    identities.extend(&plan.source_identities);
-    let mut unique: Vec<String> = identities.iter().map(Uuid::to_string).collect::<HashSet<_>>().into_iter().collect();
-    unique.sort();
-    for identity in unique {
-        advisory_lock(tx, identity.parse().ok()).await?;
-    }
-    let mut people: Vec<Uuid> =
-        plan.merges.iter().flat_map(|(t, s)| std::iter::once(*t).chain(s.iter().copied())).collect();
-    people.extend(&plan.repoints);
-    lock_people(tx, &people).await?;
-
-    for (target, sources) in &plan.merges {
-        let mut repair = false;
-        for source in sources {
-            let (needs_repair, thumbnail) = merge_profile(tx, *source, *target, plan.target_identity).await?;
-            repair |= needs_repair;
-            follow_ups.deleted_thumbnails.extend(thumbnail);
-        }
-        link_person_faces(tx, *target, plan.target_identity).await?;
-        if repair && let Some(person) = find(tx, *target).await? {
-            let jobs = edit::new_feature_photo(tx, &[(person["ownerId"].clone(), *target)]).await?;
-            follow_ups.feature_face_jobs.extend(jobs);
-        }
-    }
-    for person in &plan.repoints {
-        let mut sql = Sql::default();
-        let (identity, id) = (sql.param(plan.target_identity), sql.param(person));
-        sql.push(&person_sidecar::set_identity(&format!("{id}::uuid"), Some(&format!("{identity}::uuid"))));
-        sql.try_execute(tx).await.map_err(ApiError::internal)?;
-    }
-    merge_identities(tx, plan.target_identity, &plan.source_identities).await?;
-    Ok(follow_ups)
+/// the rows of the groups, locked in a fixed order.
+async fn lock_rows(tx: &mut dyn imora_core::db::Executor, groups: &[Uuid]) -> ApiResult<Vec<Row>> {
+    let mut sql = Sql::default();
+    let list = sql.uuids(groups);
+    sql.push(&format!(
+        r#"select json_build_object('owner', "ownerId", 'group', "personGroupId", 'name', "name",
+          'birthDate', to_char("birthDate", 'YYYY-MM-DD'), 'face', "faceAssetId", 'thumbnail', "thumbnailPath")::text
+        from "person" where "personGroupId" = any({list}) order by "personGroupId", "ownerId" for update"#
+    ));
+    Ok(sql
+        .json_rows(tx)
+        .await?
+        .iter()
+        .filter_map(|row| {
+            Some(Row {
+                owner: uuid_of(&row["owner"])?,
+                group: uuid_of(&row["group"])?,
+                name: row["name"].as_str().unwrap_or_default().to_string(),
+                birth_date: row["birthDate"].as_str().map(str::to_string),
+                face: uuid_of(&row["face"]),
+                thumbnail: row["thumbnail"].as_str().unwrap_or_default().to_string(),
+            })
+        })
+        .collect())
 }
 
-/// `queueFollowUpsBestEffort`: the space metadata backfill, feature face thumbnails and the source
-/// thumbnails' `FileDelete`, deduplicated. the merge already committed, so a failure is only logged.
-async fn queue_follow_ups(jobs: &Jobs, plan: &Plan, follow_ups: FollowUps) {
-    let mut items =
-        vec![JobItem::new("SharedSpacePersonMetadataBackfill", json!({ "identityId": plan.target_identity }))];
+/// runs `statement` with `$S`, `$T` and `$O` bound to the source group, the target group and the owner.
+async fn execute_for(
+    tx: &mut dyn imora_core::db::Executor,
+    statement: &str,
+    source: Uuid,
+    target: Uuid,
+    owner: Uuid,
+) -> ApiResult<()> {
+    let mut sql = Sql::default();
+    let (s, t, o) = (sql.param(source), sql.param(target), sql.param(owner));
+    sql.push(&statement.replace("$S", &s).replace("$T", &t).replace("$O", &o));
+    sql.try_execute(tx).await.map_err(ApiError::internal)?;
+    Ok(())
+}
+
+/// the owner's faces of the source group move to the target group, with their face review verdicts and
+/// declines. a human negative on the source outranks a pending suggestion on the target.
+async fn move_faces(tx: &mut dyn imora_core::db::Executor, source: Uuid, target: Uuid, owner: Uuid) -> ApiResult<()> {
+    let statements = [
+        r#"update "face_person_verdict" as "survivor" set "status" = src."status", "source" = src."source",
+          "actorId" = src."actorId", "identityId" = coalesce(survivor."identityId", src."identityId"), "distance" = null,
+          "updatedAt" = now()
+        from "face_person_verdict" as "src", "asset_face"
+        where "src"."assetFaceId" = "survivor"."assetFaceId" and "survivor"."personGroupId" = $T::uuid
+          and "survivor"."status" = 'pending' and "src"."personGroupId" = $S::uuid and "src"."status" in ('rejected', 'ignored')
+          and "asset_face"."id" = "src"."assetFaceId" and "asset_face"."ownerId" = $O::uuid"#,
+        r#"delete from "face_person_verdict" using "asset_face" where "face_person_verdict"."personGroupId" = $S::uuid
+          and "asset_face"."id" = "face_person_verdict"."assetFaceId" and "asset_face"."ownerId" = $O::uuid
+          and "face_person_verdict"."assetFaceId" in (select "survivor"."assetFaceId" from "face_person_verdict" as "survivor"
+            where "survivor"."personGroupId" = $T::uuid)"#,
+        r#"update "face_person_verdict" set "personGroupId" = $T::uuid from "asset_face"
+          where "face_person_verdict"."personGroupId" = $S::uuid and "asset_face"."id" = "face_person_verdict"."assetFaceId"
+            and "asset_face"."ownerId" = $O::uuid"#,
+        r#"delete from "face_repair_decline" using "asset_face" where "face_repair_decline"."suspectedOwnerId" = $S::uuid
+          and "asset_face"."id" = "face_repair_decline"."assetFaceId" and "asset_face"."ownerId" = $O::uuid
+          and exists (select from "face_repair_decline" as "kept" where "kept"."suspectedOwnerId" = $T::uuid
+            and "kept"."assetFaceId" = "face_repair_decline"."assetFaceId")"#,
+        r#"update "face_repair_decline" set "suspectedOwnerId" = $T::uuid from "asset_face"
+          where "face_repair_decline"."suspectedOwnerId" = $S::uuid and "asset_face"."id" = "face_repair_decline"."assetFaceId"
+            and "asset_face"."ownerId" = $O::uuid"#,
+        r#"update "asset_face" set "personGroupId" = $T::uuid where "personGroupId" = $S::uuid and "ownerId" = $O::uuid"#,
+    ];
+    for statement in statements {
+        execute_for(tx, statement, source, target, owner).await?;
+    }
+    Ok(())
+}
+
+/// a source group left without people goes like upstream's `deleteEmptyGroups`, its faces of owners without a
+/// person unassigned. its group level fork rows go to the target first: the species when the target is a pet
+/// without one, the person cleanup mutes, and verdicts on faces of owners not in the merge.
+async fn retire_group(tx: &mut dyn imora_core::db::Executor, source: Uuid, target: Uuid) -> ApiResult<()> {
+    let mut sql = Sql::default();
+    let id = sql.param(source);
+    sql.push(&format!(r#"select "ownerId" from "person" where "personGroupId" = {id}::uuid limit 1"#));
+    if !sql.uuids_column(tx).await?.is_empty() {
+        return Ok(());
+    }
+    execute(
+        tx,
+        r#"update "person_pet" set "species" = (select "species" from "person_pet" as "source" where "source"."personGroupId" = $S::uuid)
+          where "personGroupId" = $T::uuid and "species" is null"#,
+        source,
+        target,
+    )
+    .await?;
+    execute(
+        tx,
+        r#"delete from "face_person_verdict" where "personGroupId" = $S::uuid and "assetFaceId" in
+          (select "survivor"."assetFaceId" from "face_person_verdict" as "survivor" where "survivor"."personGroupId" = $T::uuid)"#,
+        source,
+        target,
+    )
+    .await?;
+    execute(
+        tx,
+        r#"update "face_person_verdict" set "personGroupId" = $T::uuid where "personGroupId" = $S::uuid"#,
+        source,
+        target,
+    )
+    .await?;
+    retarget_declines(tx, source, target).await?;
+    execute(
+        tx,
+        r#"delete from "person_group" where "id" = $S::uuid and not exists
+          (select "person"."personGroupId" from "person" where "person"."personGroupId" = "person_group"."id")"#,
+        source,
+        target,
+    )
+    .await
+}
+
+/// upstream's `mergePeople` in one transaction: `target` takes `sources`, owner by owner. the actor's rows always
+/// merge. another owner with no person in the target group has theirs moved there, one with both keeps the
+/// target, fills its blank name and birth date from the source and takes its faces, unless both have a name or
+/// both a birth date, then their two people stay apart. the identities of the groups merge into the target's.
+/// returns the sources merged for the actor.
+async fn merge_groups(
+    tx: &mut dyn imora_core::db::Executor,
+    actor: Uuid,
+    target: Uuid,
+    sources: &[Uuid],
+) -> ApiResult<(HashSet<Uuid>, FollowUps)> {
+    advisory_lock(tx, None).await?;
+    let mut groups = vec![target];
+    groups.extend(sources);
+    let mut identities = Vec::new();
+    for group in &groups {
+        identities.push(edit::ensure_identity(tx, *group).await?);
+    }
+    let rows = lock_rows(tx, &groups).await?;
+    let mut owners = vec![actor];
+    for row in &rows {
+        if !owners.contains(&row.owner) {
+            owners.push(row.owner);
+        }
+    }
+    let mut targets: HashMap<Uuid, Row> =
+        rows.iter().filter(|row| row.group == target).map(|row| (row.owner, row.clone())).collect();
+    let mut merged = HashSet::new();
+    let mut follow_ups = FollowUps { identity: Some(identities[0]), ..Default::default() };
+
+    for source in sources {
+        for owner in &owners {
+            let Some(from) = rows.iter().find(|row| row.group == *source && row.owner == *owner) else { continue };
+            let into = targets.get(owner).cloned();
+            if *owner != actor
+                && let Some(into) = &into
+                && ((!into.name.is_empty() && !from.name.is_empty())
+                    || (into.birth_date.is_some() && from.birth_date.is_some()))
+            {
+                continue;
+            }
+            let Some(into) = into else {
+                // `updateGroupId`: the owner's person and faces move into the target group as they are.
+                move_faces(tx, *source, target, *owner).await?;
+                execute_for(
+                    tx,
+                    r#"update "person" set "personGroupId" = $T::uuid where "personGroupId" = $S::uuid and "ownerId" = $O::uuid"#,
+                    *source,
+                    target,
+                    *owner,
+                )
+                .await?;
+                targets.insert(*owner, Row { group: target, ..from.clone() });
+                continue;
+            };
+            let mut sql = Sql::default();
+            let mut sets = vec![r#""name" = "person"."name""#.to_string()];
+            let mut filled = into.clone();
+            if into.name.is_empty() && !from.name.is_empty() {
+                sets.push(format!(r#""name" = {}"#, sql.param(&from.name)));
+                filled.name = from.name.clone();
+            }
+            if into.birth_date.is_none()
+                && let Some(date) = &from.birth_date
+            {
+                sets.push(format!(r#""birthDate" = {}::date"#, sql.param(date)));
+                filled.birth_date = Some(date.clone());
+            }
+            let (group, owner_param) = (sql.param(target), sql.param(owner));
+            sql.push(&format!(
+                r#"update "person" set {} where "personGroupId" = {group}::uuid and "ownerId" = {owner_param}::uuid"#,
+                sets.join(", ")
+            ));
+            sql.try_execute(tx).await.map_err(ApiError::internal)?;
+            targets.insert(*owner, filled);
+            move_faces(tx, *source, target, *owner).await?;
+            execute_for(
+                tx,
+                r#"delete from "person" where "personGroupId" = $S::uuid and "ownerId" = $O::uuid"#,
+                *source,
+                target,
+                *owner,
+            )
+            .await?;
+            if !from.thumbnail.is_empty() {
+                follow_ups.thumbnails.push(from.thumbnail.clone());
+            }
+            if into.face.is_none() {
+                follow_ups.feature_faces.extend(edit::new_feature_photo(tx, &[(json!(owner), target)]).await?);
+            }
+            if *owner == actor {
+                merged.insert(*source);
+            }
+        }
+        retire_group(tx, *source, target).await?;
+    }
+    for identity in identities.iter().skip(1) {
+        advisory_lock(tx, Some(*identity)).await?;
+    }
+    merge_identities(tx, identities[0], &identities[1..]).await?;
+    link_person_faces(tx, target, identities[0]).await?;
+    Ok((merged, follow_ups))
+}
+
+/// queued once the merge committed, so a failure is only logged.
+async fn queue_follow_ups(jobs: &Jobs, follow_ups: FollowUps) {
+    let mut items = Vec::new();
+    if let Some(identity) = follow_ups.identity {
+        items.push(JobItem::new("SharedSpacePersonMetadataBackfill", json!({ "identityId": identity })));
+    }
     let mut seen = HashSet::new();
-    items.extend(follow_ups.feature_face_jobs);
+    items.extend(follow_ups.feature_faces);
     items.retain(|item| seen.insert(format!("{}:{}", item.name, item.data)));
     let mut files: Vec<String> = Vec::new();
-    for file in follow_ups.deleted_thumbnails {
+    for file in follow_ups.thumbnails {
         if !files.contains(&file) {
             files.push(file);
         }
@@ -579,105 +497,14 @@ async fn queue_follow_ups(jobs: &Jobs, plan: &Plan, follow_ups: FollowUps) {
     }
     for item in items {
         if let Err(error) = jobs.queue(item).await {
-            tracing::error!("Failed to queue merge propagation follow-up jobs: {error}");
+            tracing::error!("Failed to queue merge follow-up jobs: {error}");
             return;
         }
     }
 }
 
-/// `mergePersonalPeople`, run in one transaction.
-async fn merge_personal(
-    db: &mut imora_core::db::Db,
-    jobs: &Jobs,
-    actor: Uuid,
-    target: Uuid,
-    sources: &[Uuid],
-) -> ApiResult<()> {
-    let mut tx = db.transaction().await?;
-    advisory_lock(&mut tx, None).await?;
-    let mut source_ids: Vec<Uuid> = Vec::new();
-    for id in sources {
-        if *id != target && !source_ids.contains(id) {
-            source_ids.push(*id);
-        }
-    }
-    let mut origin = vec![target];
-    origin.extend(&source_ids);
-    lock_people(&mut tx, &origin).await?;
-    let found = profiles(&mut tx, Some(&origin), &[]).await?;
-    let target_profile = found
-        .iter()
-        .find(|p| p.id == target && p.owner == actor)
-        .cloned()
-        .ok_or_else(|| ApiError::bad_request("Target person not found"))?;
-    let mut source_profiles = Vec::new();
-    for id in &source_ids {
-        let profile = found
-            .iter()
-            .find(|p| p.id == *id && p.owner == target_profile.owner)
-            .cloned()
-            .ok_or_else(|| ApiError::bad_request("Source person not found"))?;
-        source_profiles.push(profile);
-    }
-    let (target_profile, source_profiles) = ensure_identities(&mut tx, target_profile, source_profiles).await?;
-    let plan = build_plan(&mut tx, actor, &target_profile, &source_profiles).await?;
-    let follow_ups = execute_plan(&mut tx, &plan).await?;
-    tx.commit().await?;
-    queue_follow_ups(jobs, &plan, follow_ups).await;
-    Ok(())
-}
-
-async fn ensure_identities(
-    tx: &mut dyn imora_core::db::Executor,
-    target: Profile,
-    sources: Vec<Profile>,
-) -> ApiResult<(Profile, Vec<Profile>)> {
-    let target = Profile { identity: Some(edit::ensure_identity(tx, target.id).await?), ..target };
-    let mut ensured = Vec::new();
-    for source in sources {
-        let identity = edit::ensure_identity(tx, source.id).await?;
-        ensured.push(Profile { identity: Some(identity), ..source });
-    }
-    Ok((target, ensured))
-}
-
-/// `PersonService.mergePerson`, the legacy `POST /people/:id/merge`.
-pub async fn merge_into(
-    db: &mut imora_core::db::Db,
-    jobs: &Jobs,
-    auth: &AuthContext,
-    id: Uuid,
-    dto: MergePerson,
-) -> ApiResult<Value> {
-    if dto.ids.is_empty() {
-        return Err(ApiError::bad_request("No people selected for merge"));
-    }
-    if dto.ids.contains(&id) {
-        return Err(ApiError::bad_request("Cannot merge a person into themselves"));
-    }
-    access::require(db, auth, Permission::PersonUpdate, &[id]).await?;
-    if find(db, id).await?.is_none() {
-        return Err(ApiError::bad_request("Person not found"));
-    }
-    let allowed = access::check(db, auth, Permission::PersonMerge, &dto.ids.iter().copied().collect()).await?;
-    let mut failures = Vec::new();
-    for merge_id in &dto.ids {
-        if !allowed.contains(merge_id) {
-            failures.push(json!({ "id": merge_id, "success": false, "error": "no_permission" }));
-            continue;
-        }
-        if find(db, *merge_id).await?.is_none() {
-            failures.push(json!({ "id": merge_id, "success": false, "error": "not_found" }));
-        }
-    }
-    if !failures.is_empty() {
-        return Ok(Value::Array(failures));
-    }
-    merge_personal(db, jobs, auth.user.id, id, &dto.ids).await?;
-    Ok(Value::Array(dto.ids.iter().map(|id| json!({ "id": id, "success": true })).collect()))
-}
-
-/// `PersonService.mergePeople`, the first id survives.
+/// `PersonService.mergePeople`, `POST /people/merge`: the first id survives. the caller needs a person of their own
+/// in every group, in the admin role when it is another owner's.
 pub async fn merge(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext, dto: MergePerson) -> ApiResult<Value> {
     if dto.ids.len() < 2 {
         return Err(ApiError::bad_request("At least two people are required for merging"));
@@ -685,11 +512,47 @@ pub async fn merge(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext,
     if dto.ids.iter().collect::<HashSet<_>>().len() != dto.ids.len() {
         return Err(ApiError::bad_request("Cannot merge a person into themselves"));
     }
-    let (id, rest) = (dto.ids[0], dto.ids[1..].to_vec());
-    merge_into(db, jobs, auth, id, MergePerson { ids: rest }).await
+    let me = auth.user.id;
+    let people: Vec<(Uuid, Uuid)> = dto.ids.iter().map(|id| (*id, me)).collect();
+    let allowed: HashSet<Uuid> =
+        access::check_person(db, me, Permission::PersonMerge, &people).await?.into_iter().map(|(id, _)| id).collect();
+    let mut results: Vec<(Uuid, Value)> = dto
+        .ids
+        .iter()
+        .map(|id| {
+            let error = if allowed.contains(id) { "not_found" } else { "no_permission" };
+            (*id, json!({ "id": id, "success": false, "error": error }))
+        })
+        .collect();
+    let ordered: Vec<Uuid> = dto.ids.iter().copied().filter(|id| allowed.contains(id)).collect();
+    if let Some((target, sources)) = ordered.split_first() {
+        let mut tx = db.transaction().await?;
+        let (merged, follow_ups) = merge_groups(&mut tx, me, *target, sources).await?;
+        tx.commit().await?;
+        queue_follow_ups(jobs, follow_ups).await;
+        for (id, result) in results.iter_mut() {
+            if *id == *target || merged.contains(id) {
+                *result = json!({ "id": id, "success": true });
+            }
+        }
+    }
+    Ok(Value::Array(results.into_iter().map(|(_, result)| result).collect()))
 }
 
-/// `mergeScopedProfiles`, `POST /people/same-person`.
+/// the legacy `POST /people/:id/merge`, upstream's `mergePeople` with the path id first.
+pub async fn merge_into(
+    db: &mut imora_core::db::Db,
+    jobs: &Jobs,
+    auth: &AuthContext,
+    id: Uuid,
+    dto: MergePerson,
+) -> ApiResult<Value> {
+    let mut ids = vec![id];
+    ids.extend(dto.ids);
+    merge(db, jobs, auth, MergePerson { ids }).await
+}
+
+/// `mergeScopedProfiles`, `POST /people/same-person`: the caller's people merge like `mergePeople` does.
 pub async fn merge_scoped(
     db: &mut imora_core::db::Db,
     jobs: &Jobs,
@@ -704,32 +567,24 @@ pub async fn merge_scoped(
         }
         return Err(not_accessible());
     }
-
-    let mut tx = db.transaction().await?;
-    advisory_lock(&mut tx, None).await?;
-    let mut origins = Vec::new();
+    let mut ids: Vec<Uuid> = Vec::new();
     for profile in &refs {
-        let found = profiles(&mut tx, Some(&[profile.id]), &[]).await?;
-        match found.into_iter().find(|p| p.owner == actor) {
-            Some(found) => origins.push(found),
-            None => return Err(not_accessible()),
+        if !ids.contains(&profile.id) {
+            ids.push(profile.id);
         }
     }
-    let target = origins.remove(0);
-    let mut sources: Vec<Profile> = Vec::new();
-    for origin in origins {
-        if origin.id != target.id && !sources.iter().any(|s| s.id == origin.id) {
-            sources.push(origin);
-        }
+    let people: Vec<(Uuid, Uuid)> = ids.iter().map(|id| (*id, actor)).collect();
+    if access::check_person(db, actor, Permission::PersonMerge, &people).await?.len() != ids.len() {
+        return Err(not_accessible());
     }
-    let mut people = vec![target.id];
-    people.extend(sources.iter().map(|s| s.id));
-    lock_people(&mut tx, &people).await?;
-    let (target, sources) = ensure_identities(&mut tx, target, sources).await?;
-    let plan = build_plan(&mut tx, actor, &target, &sources).await?;
-    let follow_ups = execute_plan(&mut tx, &plan).await?;
+    let Some((target, sources)) = ids.split_first() else { return Ok(()) };
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let mut tx = db.transaction().await?;
+    let (_, follow_ups) = merge_groups(&mut tx, actor, *target, sources).await?;
     tx.commit().await?;
-    queue_follow_ups(jobs, &plan, follow_ups).await;
+    queue_follow_ups(jobs, follow_ups).await;
     Ok(())
 }
 
@@ -740,7 +595,8 @@ fn not_accessible() -> ApiError {
     )
 }
 
-/// `detachScopedPerson`: the person leaves its identity for a fresh one.
+/// `detachScopedPerson`: the person leaves its identity for a fresh one. a person other owners share a group with
+/// moves out of it first, the group's identity is theirs too.
 pub async fn detach(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext, dto: Detach) -> ApiResult<()> {
     let actor = auth.user.id;
     let not_found = || ApiError::bad_request("Person was not found or is not accessible");
@@ -806,12 +662,13 @@ pub async fn detach(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext
     ));
     let identity =
         sql.uuids_column(&mut tx).await?.into_iter().next().ok_or_else(|| ApiError::internal("no result"))?;
+    let group = own_group(&mut tx, actor, dto.profile.id).await?;
     let mut sql = Sql::default();
-    let (identity_param, id) = (sql.param(identity), sql.param(dto.profile.id));
+    let (identity_param, id) = (sql.param(identity), sql.param(group));
     sql.push(&person_sidecar::set_identity(&format!("{id}::uuid"), Some(&format!("{identity_param}::uuid"))));
     sql.try_execute(&mut tx).await.map_err(ApiError::internal)?;
 
-    let faces = face_ids(&mut tx, dto.profile.id).await?;
+    let faces = face_ids(&mut tx, group).await?;
     if !faces.is_empty() {
         let mut sql = Sql::default();
         let (identity_param, list) = (sql.param(identity), sql.uuids(&faces));
@@ -841,6 +698,31 @@ pub async fn detach(db: &mut imora_core::db::Db, jobs: &Jobs, auth: &AuthContext
     }
     tx.commit().await?;
     edit::queue(jobs, vec![JobItem::new("SharedSpacePersonMetadataBackfill", json!({}))]).await
+}
+
+/// the group of the user's person when only they have one in it. other owners keep the group and its identity,
+/// the user's person moves to a fresh group with the faces on the user's photos, like leaving a cluster group.
+async fn own_group(tx: &mut dyn imora_core::db::Executor, user: Uuid, group: Uuid) -> ApiResult<Uuid> {
+    let mut sql = Sql::default();
+    let (id, owner) = (sql.param(group), sql.param(user));
+    sql.push(&format!(
+        r#"select "ownerId" from "person" where "personGroupId" = {id}::uuid and "ownerId" != {owner}::uuid limit 1"#
+    ));
+    if sql.uuids_column(tx).await?.is_empty() {
+        return Ok(group);
+    }
+    let fresh = Uuid::new_v4();
+    let statements = [
+        r#"insert into "person_group" ("id", "clusterGroupId") select $T::uuid, "clusterGroupId" from "person_group" where "id" = $S::uuid"#,
+        r#"insert into "person_pet" ("personGroupId", "species") select $T::uuid, "species" from "person_pet" where "personGroupId" = $S::uuid"#,
+        r#"update "person" set "personGroupId" = $T::uuid where "personGroupId" = $S::uuid and "ownerId" = $O::uuid"#,
+        r#"update "asset_face" set "personGroupId" = $T::uuid where "personGroupId" = $S::uuid and "ownerId" = $O::uuid"#,
+        r#"insert into "person_audit" ("personGroupId", "ownerId") values ($S::uuid, $O::uuid)"#,
+    ];
+    for statement in statements {
+        execute_for(tx, statement, group, fresh, user).await?;
+    }
+    Ok(fresh)
 }
 
 async fn face_ids(db: &mut dyn imora_core::db::Executor, person: Uuid) -> ApiResult<Vec<Uuid>> {

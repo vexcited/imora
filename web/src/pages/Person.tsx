@@ -13,6 +13,7 @@ import IconPhoto from "~icons/tabler/photo";
 import IconSparkles from "~icons/tabler/sparkles";
 import IconUserMinus from "~icons/tabler/user-minus";
 import IconUserCircle from "~icons/tabler/user-circle";
+import IconUsers from "~icons/tabler/users";
 
 import { continueUrl } from "../api";
 import Alert from "../components/Alert";
@@ -20,10 +21,20 @@ import Dialog from "../components/Dialog";
 import SelectionBar from "../components/SelectionBar";
 import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
-import { age, displayName, faceThumbnail, people, type Person as PersonData, type PersonFace } from "../people/api";
+import AccessDialog from "../people/AccessDialog";
+import {
+  age,
+  displayName,
+  faceThumbnail,
+  people,
+  withUpdateStrategy,
+  type Person as PersonData,
+  type PersonChanges,
+  type PersonFace,
+} from "../people/api";
 import PersonPicker, { PersonAvatar } from "../people/PersonPicker";
 import SuggestionReview from "../people/SuggestionReview";
-import { getMe } from "../queries";
+import { getMe, getPreferences } from "../queries";
 import { createSelection } from "../timeline/selection";
 import Timeline from "../timeline/Timeline";
 import { createViewerRoute } from "../viewer/route";
@@ -226,6 +237,47 @@ function NameField(props: {
   );
 }
 
+const names = new Intl.ListFormat("en", { type: "conjunction" });
+
+/** "Shared by Bob", "Shared with Alice" and the other owners' names for this person, upstream's aka line. */
+function SharingLine(props: { person: PersonData; onAccess: () => void }) {
+  const aliases = createMemo(() => {
+    const owners = new Map<string, string[]>();
+    for (const other of props.person.otherPeople ?? []) {
+      const name = other.name.trim();
+      if (!name || name === props.person.name.trim()) continue;
+      const owner = props.person.sharedBy?.find((user) => user.id === other.sharedById)?.name;
+      owners.set(name, [...(owners.get(name) ?? []), ...(owner ? [owner] : [])]);
+    }
+    return [...owners].map(([name, by]) => (by.length ? `${name} by ${names.format(by)}` : name));
+  });
+  const sharedBy = () => (props.person.sharedBy ?? []).map((user) => user.name);
+  const sharedWith = () => (props.person.sharedWith ?? []).map((user) => user.name);
+  return (
+    <Show when={sharedBy().length || sharedWith().length || aliases().length}>
+      <div class="flex flex-col gap-0.5 pt-1 text-[14px] muted">
+        <Show when={sharedBy().length || sharedWith().length}>
+          <button
+            class="flex w-fit cursor-pointer items-center gap-1.5 text-left transition hover:text-ink dark:hover:text-snow"
+            onClick={() => props.onAccess()}
+          >
+            <IconUsers class="size-4 shrink-0" />
+            {[
+              sharedBy().length ? `Shared by ${names.format(sharedBy())}` : "",
+              sharedWith().length ? `Shared with ${names.format(sharedWith())}` : "",
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </button>
+        </Show>
+        <Show when={aliases().length}>
+          <span>Also named {names.format(aliases())}</span>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
 function PersonHeader(props: {
   person: PersonData;
   /** gallery's `previousRoute`, where the back link leads. */
@@ -239,6 +291,7 @@ function PersonHeader(props: {
   onBirthday: (date: string | null) => void;
   onPortrait: () => void;
   onReview: () => void;
+  onAccess: () => void;
 }) {
   return (
     <div class="flex max-w-4xl flex-col gap-4 px-3 pb-6 pt-8 sm:px-7">
@@ -286,6 +339,7 @@ function PersonHeader(props: {
               <Show when={props.person.birthDate}>{(date) => <span>· {age(date())} years old</span>}</Show>
             </label>
           </div>
+          <SharingLine person={props.person} onAccess={props.onAccess} />
         </div>
       </div>
       <Show when={props.suggestions > 0}>
@@ -317,6 +371,7 @@ export default function Person() {
   const [portrait, setPortrait] = createSignal(false);
   const [reviewing, setReviewing] = createSignal(false);
   const [portraitFace, setPortraitFace] = createSignal<string>();
+  const [access, setAccess] = createSignal(false);
   const picked = createSelection();
   const viewer = createViewerRoute(() => `/people/${params.id}`);
   // gallery's `?previousRoute=` for the back link, and `?action=merge` opening the merge picker.
@@ -349,6 +404,12 @@ export default function Person() {
     }
   };
 
+  // name and birth date edits follow the update strategy preference, upstream's `withUpdateStrategy`.
+  const edit = async (changes: PersonChanges) => {
+    const preferences = await getPreferences();
+    await update(withUpdateStrategy(changes, preferences.people.updateStrategy, me()!.id));
+  };
+
   const refresh = async () => {
     picked.clear();
     await load();
@@ -365,7 +426,7 @@ export default function Person() {
       const twin = matches.find((p) => p.id !== params.id && p.name.trim().toLowerCase() === normalized);
       if (twin) return setSameName({ person: twin, rename: true });
     }
-    await update({ name });
+    await edit({ name });
   };
 
   const merge = async (others: PersonData[]) => {
@@ -446,6 +507,10 @@ export default function Person() {
                 </Show>
                 {person()!.isHidden ? "Show in People" : "Hide from People"}
               </button>
+              <button class="menu-item" onClick={() => (closeMenu(), setAccess(true))}>
+                <IconUsers class="size-4.5 muted" />
+                Manage access
+              </button>
             </div>
           </div>
 
@@ -470,9 +535,10 @@ export default function Person() {
                     suggestions={suggestions()}
                     onRename={(name) => void rename(name)}
                     onPick={(twin) => setSameName({ person: twin, rename: false })}
-                    onBirthday={(birthDate) => update({ birthDate })}
+                    onBirthday={(birthDate) => edit({ birthDate })}
                     onPortrait={() => setPortrait(true)}
                     onReview={() => setReviewing(true)}
+                    onAccess={() => setAccess(true)}
                   />
                 }
                 empty={
@@ -503,7 +569,7 @@ export default function Person() {
                   onClick={async () => {
                     const twin = sameName();
                     setSameName(void 0);
-                    if (twin?.rename) await update({ name: twin.person.name });
+                    if (twin?.rename) await edit({ name: twin.person.name });
                   }}
                 >
                   Keep separate
@@ -516,7 +582,7 @@ export default function Person() {
                     if (!twin) return;
                     const named = person()?.name === twin.person.name;
                     await merge([twin.person]);
-                    if (!named) await update({ name: twin.person.name });
+                    if (!named) await edit({ name: twin.person.name });
                   }}
                 >
                   Merge
@@ -548,6 +614,16 @@ export default function Person() {
             onClose={() => setMoving(false)}
             onPick={([target]) => moveTo(target)}
             onCreate={moveToNew}
+          />
+          <AccessDialog
+            open={access()}
+            person={person()!}
+            me={me()!}
+            onClose={() => setAccess(false)}
+            onChange={async () => {
+              const loaded = await people.get(params.id);
+              setPerson(loaded);
+            }}
           />
           <FeaturePicker
             person={person()!}

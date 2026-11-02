@@ -67,22 +67,21 @@ async fn resembling(state: &AppState, target: &str, faces: &[String]) -> anyhow:
     Ok(ids(&rows))
 }
 
-async fn faces_for_identity(state: &AppState, person: &str, identity: &str) -> anyhow::Result<Vec<String>> {
+async fn faces_for_identity(state: &AppState, group: &str, owner: &str, identity: &str) -> anyhow::Result<Vec<String>> {
     let rows = db::rows(
         state,
         &format!(
-            r#"select "asset_face"."id" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $1::uuid and "face_identity_face"."identityId" = $2::uuid and {VISIBLE_FACE}"#
+            r#"select "asset_face"."id" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $1::uuid and "asset_face"."ownerId" = $3::uuid and "face_identity_face"."identityId" = $2::uuid and {VISIBLE_FACE}"#
         ),
-        vec![person.to_owned(), identity.to_owned()],
+        vec![group.to_owned(), identity.to_owned(), owner.to_owned()],
     )
     .await?;
     Ok(ids(&rows))
 }
 
-/// the personal half of a page: links for unlinked faces, then repairs of drifted links.
-async fn backfill_person(state: &AppState, person: &Value) -> anyhow::Result<()> {
-    let group = person["personGroupId"].as_str().unwrap_or_default();
-    let owner = person["ownerId"].as_str().unwrap_or_default();
+/// the personal half of a page for one group: its identity, shared by every owner's person in it, links
+/// for unlinked faces, then repairs of drifted links, owner by owner.
+async fn backfill_group(state: &AppState, group: &str, owners: &[String]) -> anyhow::Result<()> {
     let unlinked = db::rows(
         state,
         &format!(
@@ -97,26 +96,49 @@ async fn backfill_person(state: &AppState, person: &Value) -> anyhow::Result<()>
             .await
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     }
+    for owner in owners {
+        repair_owner(state, group, owner, &identity).await?;
+    }
+    // `repairRemainingPersonalIdentityFaceLinks`.
+    let mismatched = db::rows(
+        state,
+        &format!(
+            r#"select "asset_face"."id" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $1::uuid and "face_identity_face"."identityId" != $2::uuid and {VISIBLE_FACE}"#
+        ),
+        vec![group.to_owned(), identity.clone()],
+    )
+    .await?;
+    if !mismatched.is_empty() {
+        db::execute(
+            state,
+            r#"insert into "face_identity_face" ("assetFaceId", "identityId", "source", "confidence") select "asset_face"."id" as "assetFaceId", $1::uuid as "identityId", 'backfill' as "source", null as "confidence" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" left join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $2::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" = true and "asset"."deletedAt" is null and ("face_identity_face"."identityId" is null or "face_identity_face"."identityId" != $1::uuid) on conflict ("assetFaceId") do update set "identityId" = $1::uuid, "source" = CASE WHEN "face_identity_face"."source" = 'manual' THEN 'manual' ELSE 'backfill' END, "confidence" = null"#,
+            vec![identity, group.to_owned()],
+        )
+        .await?;
+    }
+    Ok(())
+}
 
-    // `repairPersonalIdentityAssignments`: faces linked to another identity move to its person when
-    // they resemble it, or take this person's identity.
+/// `repairPersonalIdentityAssignments` for one owner: faces on their assets linked to another identity move to
+/// their person on it when they resemble it, or take this group's identity.
+async fn repair_owner(state: &AppState, group: &str, owner: &str, identity: &str) -> anyhow::Result<()> {
     let groups = db::rows(
         state,
         &format!(
-            r#"select "face_identity_face"."identityId" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $1::uuid and {VISIBLE_FACE} and "face_identity_face"."identityId" != $2::uuid group by "face_identity_face"."identityId""#
+            r#"select "face_identity_face"."identityId" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $1::uuid and "asset_face"."ownerId" = $3::uuid and {VISIBLE_FACE} and "face_identity_face"."identityId" != $2::uuid group by "face_identity_face"."identityId""#
         ),
-        vec![group.to_owned(), identity.clone()],
+        vec![group.to_owned(), identity.to_owned(), owner.to_owned()],
     )
     .await?;
     for row in groups {
         let other = row["identityId"].as_str().unwrap_or_default().to_string();
         let target = db::rows(
             state,
-            r#"select "person"."personGroupId" from "person" inner join "person_identity" on "person_identity"."personGroupId" = "person"."personGroupId" where "person"."ownerId" = $1::uuid and "person_identity"."identityId" = $2::uuid and "person"."personGroupId" != $3::uuid limit 1"#,
+            r#"select "person"."personGroupId" from "person" inner join "person_identity" on "person_identity"."personGroupId" = "person"."personGroupId" where "person"."ownerId" = $1::uuid and "person_identity"."identityId" = $2::uuid and "person"."personGroupId" != $3::uuid order by "person"."createdAt", "person"."personGroupId" limit 1"#,
             vec![owner.to_owned(), other.clone(), group.to_owned()],
         )
         .await?;
-        let candidates = faces_for_identity(state, group, &other).await?;
+        let candidates = faces_for_identity(state, group, owner, &other).await?;
         let Some(target) = target.first().and_then(|t| t["personGroupId"].as_str()).map(str::to_string) else {
             realign(state, group, &candidates).await?;
             continue;
@@ -132,26 +154,8 @@ async fn backfill_person(state: &AppState, person: &Value) -> anyhow::Result<()>
         }
         db::execute(
             state,
-            r#"update "asset_face" set "personGroupId" = $1::uuid where "personGroupId" = $2::uuid and "id" = any($3::uuid[])"#,
-            vec![target, group.to_owned(), uuid_list(&moving)],
-        )
-        .await?;
-    }
-
-    // `repairRemainingPersonalIdentityFaceLinks`.
-    let mismatched = db::rows(
-        state,
-        &format!(
-            r#"select "asset_face"."id" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" inner join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $1::uuid and "face_identity_face"."identityId" != $2::uuid and {VISIBLE_FACE}"#
-        ),
-        vec![group.to_owned(), identity.clone()],
-    )
-    .await?;
-    if !mismatched.is_empty() {
-        db::execute(
-            state,
-            r#"insert into "face_identity_face" ("assetFaceId", "identityId", "source", "confidence") select "asset_face"."id" as "assetFaceId", $1::uuid as "identityId", 'backfill' as "source", null as "confidence" from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId" left join "face_identity_face" on "face_identity_face"."assetFaceId" = "asset_face"."id" where "asset_face"."personGroupId" = $2::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" = true and "asset"."deletedAt" is null and ("face_identity_face"."identityId" is null or "face_identity_face"."identityId" != $1::uuid) on conflict ("assetFaceId") do update set "identityId" = $1::uuid, "source" = CASE WHEN "face_identity_face"."source" = 'manual' THEN 'manual' ELSE 'backfill' END, "confidence" = null"#,
-            vec![identity, group.to_owned()],
+            r#"update "asset_face" set "personGroupId" = $1::uuid where "personGroupId" = $2::uuid and "ownerId" = $4::uuid and "id" = any($3::uuid[])"#,
+            vec![target, group.to_owned(), uuid_list(&moving), owner.to_owned()],
         )
         .await?;
     }
@@ -187,21 +191,24 @@ pub async fn backfill(state: AppState, data: Value) -> anyhow::Result<JobStatus>
             Some(cursor) => (r#" where "personGroupId" > $1::uuid"#, vec![cursor.clone()]),
             None => ("", vec![]),
         };
-        let people = db::rows(
+        let groups = db::rows(
             &state,
             &format!(
-                r#"select "personGroupId", "ownerId", {} as "identityId" from "person"{filter} order by "personGroupId" limit {}"#,
-                person_sidecar::identity_id(r#""person""#),
+                r#"select "personGroupId", array_agg("ownerId" order by "ownerId") as "ownerIds" from "person"{filter} group by "personGroupId" order by "personGroupId" limit {}"#,
                 CHUNK + 1
             ),
             params,
         )
         .await?;
-        let page = &people[..people.len().min(CHUNK)];
-        for person in page {
-            backfill_person(&state, person).await?;
+        let page = &groups[..groups.len().min(CHUNK)];
+        for group in page {
+            let owners: Vec<String> = group["ownerIds"]
+                .as_array()
+                .map(|o| o.iter().filter_map(|o| o.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            backfill_group(&state, group["personGroupId"].as_str().unwrap_or_default(), &owners).await?;
         }
-        if people.len() > CHUNK
+        if groups.len() > CHUNK
             && let Some(next) = page.last().and_then(|p| p["personGroupId"].as_str())
         {
             let mut data = json!({ "stage": "person", "cursor": next });

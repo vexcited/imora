@@ -148,16 +148,17 @@ impl Dto for TimeBucketCoverQuery {
 }
 
 /// the resolved filters of a timeline request, `TimeBucketOptions` in gallery.
-struct Options {
-    query: TimeBucketQuery,
-    user_ids: Option<Vec<Uuid>>,
-    person_ids: Vec<Uuid>,
-    identity_ids: Vec<Uuid>,
+#[derive(Clone)]
+pub(crate) struct Options {
+    pub(crate) query: TimeBucketQuery,
+    pub(crate) user_ids: Option<Vec<Uuid>>,
+    pub(crate) person_ids: Vec<Uuid>,
+    pub(crate) identity_ids: Vec<Uuid>,
     /// a person token the caller cannot reach empties the timeline instead of widening it.
-    force_empty: bool,
-    tag_ids: Vec<Uuid>,
+    pub(crate) force_empty: bool,
+    pub(crate) tag_ids: Vec<Uuid>,
     /// `authUserId`, whose favorites the favorite filter reads.
-    auth_user: Uuid,
+    pub(crate) auth_user: Uuid,
 }
 
 /// what gallery does with shared spaces is not implemented, so requests that
@@ -249,7 +250,11 @@ pub async fn sharing_partners(db: &mut imora_core::db::Db, user: Uuid, timeline_
 }
 
 /// `buildTimeBucketOptions` and `resolveScopedPersonFilters`.
-async fn options(db: &mut imora_core::db::Db, auth: &AuthContext, dto: TimeBucketQuery) -> ApiResult<Options> {
+pub(crate) async fn options(
+    db: &mut imora_core::db::Db,
+    auth: &AuthContext,
+    dto: TimeBucketQuery,
+) -> ApiResult<Options> {
     let mut person_tokens = dto.person_ids.clone().unwrap_or_default();
     if let (Some(person_id), true) = (dto.person_id, person_tokens.is_empty()) {
         person_tokens = vec![person_id.to_string()];
@@ -386,7 +391,11 @@ fn add_bucket_interval(start: &str, bucket_size: &str) -> Option<String> {
 }
 
 /// `withTimeBucketAssetFilters`: the joins and conditions selecting timeline assets.
-fn filters<'a>(sql: &mut Sql, options: &'a Options, viewer: Option<Uuid>) -> ApiResult<(String, Vec<String>)> {
+pub(crate) fn filters<'a>(
+    sql: &mut Sql,
+    options: &'a Options,
+    viewer: Option<Uuid>,
+) -> ApiResult<(String, Vec<String>)> {
     let q = &options.query;
     let mut joins = String::new();
     let mut conditions = Vec::new();
@@ -468,7 +477,10 @@ fn filters<'a>(sql: &mut Sql, options: &'a Options, viewer: Option<Uuid>) -> Api
         joins.push_str(
             r#" left join "stack" on "stack"."id" = "asset"."stackId" and "stack"."primaryAssetId" = "asset"."id""#,
         );
-        conditions.push(r#"("asset"."stackId" is null or "stack" is not null)"#.into());
+        // a favorited stack child shows on its own, its primary may not be a favorite.
+        if q.is_favorite != Some(true) {
+            conditions.push(r#"("asset"."stackId" is null or "stack" is not null)"#.into());
+        }
     }
 
     if let Some(user_ids) = &options.user_ids {
@@ -641,7 +653,10 @@ pub async fn bucket(db: &mut imora_core::db::Db, auth: &AuthContext, query: Time
         )
         select to_json(agg)::text as "assets" from "agg""#,
         conditions = conditions.join(" and "),
-        favorite = favorites::exists_for(&format!("{user}::uuid"), r#""asset"."id""#),
+        favorite = match favorites::viewer(auth) {
+            Some(_) => favorites::exists_for(&format!("{user}::uuid"), r#""asset"."id""#),
+            None => "false".into(),
+        },
         place_columns = if places { r#", "asset_exif"."city", "asset_exif"."country""# } else { "" },
         place_aggs = if places {
             r#", coalesce(array_agg("city"), '{}') as "city", coalesce(array_agg("country"), '{}') as "country""#

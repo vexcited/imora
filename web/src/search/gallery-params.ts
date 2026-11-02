@@ -175,11 +175,6 @@ export function writeGalleryParams(filters: GalleryParams): URLSearchParams {
 export function timelineFilters(base: TimelineOptions, filters: GalleryParams): TimelineOptions {
   const { terms, ownerId, sort } = filters;
   const options: TimelineOptions = { ...base };
-  // a favorites filter keeps to the owner's own photos, their favorites are theirs alone.
-  if (terms.isFavorite !== undefined) {
-    delete options.withPartners;
-    delete options.withSharedSpaces;
-  }
   const keys = [
     "personIds",
     "tagIds",

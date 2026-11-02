@@ -558,7 +558,7 @@ fn start_id<'a>(create_id: &str, checkpoint: Option<&'a Ack>) -> Option<&'a str>
 
 // the data objects, in the key order gallery's destructuring leaves.
 
-/// `columns.syncAsset` run through `mapSyncAssetV2`: checksum and thumbhash move to the end.
+/// `columns.syncAsset` run through `mapSyncAssetV2`: checksum, thumbhash and the favorite move to the end.
 fn asset_v2(favorite: &str, partner_order: bool) -> String {
     asset_object(favorite, partner_order, plain(PROJECTED_DURATION))
 }
@@ -593,10 +593,6 @@ fn asset_object(favorite: &str, partner_order: bool, duration: String) -> String
     }
     fields.push(("type", plain(r#""asset"."type""#)));
     fields.push(("deletedAt", ts(r#""asset"."deletedAt""#)));
-    let favorite_first = favorite == "own";
-    if favorite_first {
-        fields.push(("isFavorite", plain(r#""asset"."isFavorite""#)));
-    }
     fields.push(("visibility", plain(r#""asset"."visibility""#)));
     fields.push(("duration", duration));
     for (key, expr) in [
@@ -609,11 +605,9 @@ fn asset_object(favorite: &str, partner_order: bool, duration: String) -> String
     ] {
         fields.push((key, plain(expr)));
     }
-    if !favorite_first {
-        fields.push(("isFavorite", favorite.to_owned()));
-    }
     fields.push(("checksum", base64(r#""asset"."checksum""#)));
     fields.push(("thumbhash", base64(r#""asset"."thumbhash""#)));
+    fields.push(("isFavorite", favorite.to_owned()));
     object(&fields)
 }
 
@@ -913,9 +907,14 @@ async fn assets(ctx: &Ctx<'_>) -> Flow {
         format!(r#""ownerId" = {}::uuid"#, sql.param(user))
     })
     .await?;
-    upserts(ctx, "AssetV2", r#""asset" as "asset""#, r#""asset"."updateId""#, &asset_v2("own", false), &|sql| {
-        format!(r#""ownerId" = {}::uuid"#, sql.param(user))
-    })
+    upserts(
+        ctx,
+        "AssetV2",
+        r#""asset" as "asset""#,
+        r#""asset"."updateId""#,
+        &asset_v2(r#""asset"."isFavorite""#, false),
+        &|sql| format!(r#""ownerId" = {}::uuid"#, sql.param(user)),
+    )
     .await
 }
 

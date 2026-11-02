@@ -116,18 +116,29 @@ fn unique(ids: &[Uuid]) -> Vec<Uuid> {
     out
 }
 
-/// `withFacesAndPeople`, the viewer's person preferred over the owner's.
+/// `withFacesAndPeople`, the viewer's person preferred over the face owner's.
 pub fn faces_and_people(sql: &mut Sql, viewer: Option<Uuid>) -> String {
-    let order = match viewer {
-        Some(viewer) => format!(
-            r#"case when "person"."ownerId" = {}::uuid then 0 when "person"."ownerId" = "asset"."ownerId" then 1 else 2 end"#,
-            sql.param(viewer)
-        ),
-        None => r#"case when "person"."ownerId" = "asset"."ownerId" then 0 else 1 end"#.into(),
+    let (owners, order) = match viewer {
+        Some(viewer) => {
+            let viewer = sql.param(viewer);
+            (
+                format!(r#""person"."ownerId" in ({viewer}::uuid, "asset_face"."ownerId")"#),
+                format!(r#" order by case when "person"."ownerId" = {viewer}::uuid then 0 else 1 end"#),
+            )
+        }
+        None => (r#""person"."ownerId" = "asset_face"."ownerId""#.into(), String::new()),
     };
     format!(
-        r#"(select coalesce(json_agg(agg), '[]') from (select "asset_face".*, "person" as "person" from "asset_face" left join lateral (select "person".*, {sidecars} from "person" where "person"."personGroupId" = "asset_face"."personGroupId" order by {order} limit 1) as "person" on true where "asset_face"."assetId" = "asset"."id" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true) as agg) as "faces""#,
+        r#"(select coalesce(json_agg(agg), '[]') from (select "asset_face".*, "person" as "person" from "asset_face" left join lateral (select "person".*, {sidecars} from "person" where "person"."personGroupId" = "asset_face"."personGroupId" and {owners}{order} limit 1) as "person" on true where "asset_face"."assetId" = "asset"."id" and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true) as agg) as "faces""#,
         sidecars = person_sidecar::columns(r#""person""#),
+    )
+}
+
+/// the people of the faces on `ids`, one per group: the viewer's person, else the face owner's.
+pub fn people_on(sql: &mut Sql, viewer: Uuid, ids: &str, faces: &str) -> String {
+    let viewer = sql.param(viewer);
+    format!(
+        r#"(select distinct on ("person"."personGroupId") "person".* from "asset_face" inner join "person" on "person"."personGroupId" = "asset_face"."personGroupId" and "person"."ownerId" in ({viewer}::uuid, "asset_face"."ownerId") where "asset_face"."assetId" in ({ids}){faces} order by "person"."personGroupId", "person"."ownerId" = {viewer}::uuid desc, "person"."ownerId") as "person""#
     )
 }
 

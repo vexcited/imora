@@ -19,7 +19,7 @@ import Toggle from "../components/Toggle";
 import { notificationAdmin } from "../notifications/api";
 import { getFeatures, getMe, getServerConfig } from "../queries";
 import { MEMORY_TYPES } from "../settings/api";
-import { get, Group, NumberField, type Section, Select, Text } from "../admin/fields";
+import { get, Group, NumberField, type Section, Select, Text, TextList } from "../admin/fields";
 import { MORE_SECTIONS } from "../admin/sections";
 
 const message = (error: unknown) => (error instanceof ApiError ? error.message : "Something went wrong, try again.");
@@ -181,12 +181,14 @@ const JOB_QUEUES: [string, string][] = [
   ["petDetection", "Pet detection"],
   ["petRecognition", "Pet recognition"],
   ["classification", "Auto-classification"],
+  ["qualityAnalysis", "Quality analysis"],
+  ["spatialScene", "Spatial Scene"],
 ];
 
 const SECTIONS: Section[] = [
   {
     key: "authentication",
-    paths: ["passwordLogin", "oauth"],
+    paths: ["passwordLogin", "passkey", "oauth"],
     render: (c, set) => (
       <>
         <Group title="Password">
@@ -195,6 +197,29 @@ const SECTIONS: Section[] = [
             hint="Turn it off to only allow single sign-on."
             checked={c.passwordLogin.enabled}
             onChange={(v) => set("passwordLogin.enabled", v)}
+          />
+        </Group>
+        <Group title="Passkeys" description="Sign in with a passkey instead of a password.">
+          <Toggle
+            label="Sign in with a passkey"
+            checked={c.passkey.enabled}
+            onChange={(v) => set("passkey.enabled", v)}
+          />
+          <Text
+            label="Passkey domain"
+            hint="The domain passkeys belong to. Leave it empty to take it from each request. Changing it stops the passkeys made for the old one from working."
+            value={c.passkey.domain ?? ""}
+            placeholder="https://"
+            onChange={(v) => set("passkey.domain", v || null)}
+          />
+          <TextList
+            label="Additional domains"
+            hint="Other trusted domains, as related origins. They only work while the passkey domain is reachable too."
+            value={c.passkey.additionalDomains}
+            placeholder="https://"
+            add="Add domain"
+            minimum={0}
+            onChange={(v) => set("passkey.additionalDomains", v)}
           />
         </Group>
         <Group title="Single sign-on" description="Sign in through an OpenID Connect provider.">

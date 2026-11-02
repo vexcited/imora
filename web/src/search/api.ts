@@ -56,11 +56,22 @@ export type Filters = {
   cameraModels?: string[];
 };
 
+/** `POST /search/options`: per option, how many assets it leaves with the other filters. */
+export type SearchOptions = Partial<{
+  people: (FilterPerson & { count: number; isSelected: boolean })[];
+  tags: (FilterTag & { count: number; isSelected: boolean })[];
+  countries: { country: string; count: number; cities: { city: string; count: number }[] }[];
+  cameraMakes: { make: string; count: number; models: { model: string; count: number }[] }[];
+  ratings: { rating: number; count: number }[];
+  mediaTypes: { type: AssetType; count: number }[];
+}>;
+
 export type Place = { name: string; latitude: number; longitude: number; admin1name?: string; admin2name?: string };
 export type ExploreSection = { fieldName: string; items: { value: string; data: Asset }[] };
 export type SuggestionType = "country" | "state" | "city" | "camera-make" | "camera-model" | "camera-lens-model";
 
 const isSmart = (terms: SearchTerms) => !!terms.query || !!terms.queryAssetId;
+const widened = (terms: SearchTerms) => (terms.albumIds?.length || terms.visibility === "archive" ? void 0 : true);
 
 /** the query string of a GET suggestion endpoint. */
 export function params(values: Record<string, string | number | boolean | string[] | undefined>) {
@@ -134,6 +145,17 @@ export const search = {
       `/search/suggestions/filters${params({ ...filterParams(terms), withSharedSpaces: terms.albumIds?.length ? undefined : true })}`,
     );
   },
+  /** the counts of the filter panel's options, over the same scope the results use. */
+  options: (terms: SearchTerms, language?: string) =>
+    api<SearchOptions>("POST", "/search/options", {
+      ...terms,
+      language: isSmart(terms) ? language : void 0,
+      visibility: terms.visibility ?? "timeline",
+      // the results search the timeline partners too. archive is the caller's own, it takes neither.
+      withSharedSpaces: widened(terms),
+      withPartners: widened(terms),
+      dimensions: ["people", "tags", "places", "cameras", "ratings", "mediaTypes"],
+    }),
   /** the values of one exif field under the other filters, cities of a country say. */
   suggestions: (type: SuggestionType, terms: SearchTerms) =>
     api<string[]>("GET", `/search/suggestions${params({ type, ...filterParams(terms) })}`),

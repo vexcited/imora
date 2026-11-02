@@ -4,8 +4,8 @@
 use std::{collections::HashMap, sync::LazyLock};
 
 use super::{
-    classification, duplicates, faces, files, identity, memories, metadata, migration, ocr, pets, recognition, sidecar,
-    smart_search, storage_template, suggestions, thumbnails, transcode, trash, users,
+    audit, classification, duplicates, faces, files, identity, memories, metadata, migration, ocr, pets, recognition,
+    sidecar, smart_search, spatial, storage_template, suggestions, thumbnails, transcode, trash, users,
     worker::{Handler, Handlers},
 };
 
@@ -62,13 +62,18 @@ fn jobs() -> HashMap<&'static str, Handler> {
     handlers.insert("PetDetection", |state, data| Box::pin(pets::detect(state, data)));
     handlers.insert("PetRecognitionQueueAll", |state, data| Box::pin(pets::recognize_queue_all(state, data)));
     handlers.insert("PetRecognition", |state, data| Box::pin(pets::recognize(state, data)));
+    handlers.insert("SpatialSceneQueueAll", |state, data| Box::pin(spatial::queue_all(state, data)));
+    handlers.insert("SpatialScene", |state, data| Box::pin(spatial::process(state, data)));
     handlers.insert("AssetClassifyQueueAll", |state, data| Box::pin(classification::queue_all(state, data)));
     handlers.insert("AssetClassify", |state, data| Box::pin(classification::classify(state, data)));
+    handlers.insert("AssetAnalyzeQualityQueueAll", |state, data| Box::pin(super::quality::queue_all(state, data)));
+    handlers.insert("AssetAnalyzeQuality", |state, data| Box::pin(super::quality::analyze(state, data)));
     handlers.insert("AssetEncodeVideoQueueAll", |state, data| Box::pin(transcode::queue_all(state, data)));
     handlers.insert("AssetEncodeVideo", |state, data| Box::pin(transcode::encode(state, data)));
     handlers.insert("FileDelete", |state, data| Box::pin(files::delete(state, data)));
     handlers.insert("FaceRepairScan", |state, data| Box::pin(imora_people::face_repair::scan_job(state, data)));
     handlers.insert("HlsSessionCleanup", |state, data| Box::pin(imora_assets::hls::cleanup_job(state, data)));
+    handlers.insert("AuthChallengeCleanup", |state, data| Box::pin(users::auth_challenge_cleanup(state, data)));
     handlers.insert("AssetEmptyTrash", |state, data| Box::pin(trash::empty(state, data)));
     handlers.insert("IntegrityUntrackedFilesQueueAll", |state, data| {
         Box::pin(imora_admin::integrity::untracked_queue_all(state, data))
@@ -96,6 +101,7 @@ fn jobs() -> HashMap<&'static str, Handler> {
     handlers.insert("UserDelete", |state, data| Box::pin(users::delete(state, data)));
     handlers.insert("MemoryGenerate", |state, data| Box::pin(memories::generate(state, data)));
     handlers.insert("MemoryCleanup", |state, data| Box::pin(memories::cleanup(state, data)));
+    handlers.insert("AuditTableCleanup", |state, data| Box::pin(audit::cleanup(state, data)));
     handlers.insert("AssetDeleteCheck", |state, data| Box::pin(trash::check(state, data)));
     handlers.insert("AssetDelete", |state, data| Box::pin(trash::delete(state, data)));
     handlers.insert("NotifyAlbumInvite", |state, data| {

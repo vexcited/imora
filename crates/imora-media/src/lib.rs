@@ -2,10 +2,12 @@
 //! extension tables, the libvips binding and sharp's pipeline, ffmpeg commands and ffprobe parsing,
 //! exiftool and exiftool-vendored's tag reading, and thumbhash.
 
+pub mod adjust;
 pub mod exif;
 pub mod exiftool;
 pub mod ffmpeg;
 pub mod probe;
+pub mod quality;
 pub mod sharp;
 pub mod thumbhash;
 pub mod vips;

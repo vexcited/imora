@@ -9,25 +9,25 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use imora_core::{
-    access,
     auth::{Auth, perm},
-    db::raw::Sql,
     error::{ApiError, ApiResult},
     http::{
-        Body, Id, Params, Query,
+        Body, Id, Params, Payload, Query,
         files::{PRIVATE_WITHOUT_CACHE, SendFile, send_file},
     },
     state::AppState,
 };
 use imora_media as media;
 use imora_people::{
-    edit::{self, FaceUpdate, PeopleUpdate, PersonCreate, PersonUpdate, RepresentativeFace},
+    edit::{
+        self, FaceUpdate, PeopleDelete, PeopleUpdate, PersonCreate, PersonDelete, PersonUpdate, RepresentativeFace,
+    },
     list::{self, FacePage, PersonSearch},
     merge::{self, Detach, MergePerson, MergeScoped},
+    sharing::{self, PeopleUsersUpsert, PersonUsersSearch},
     suggestions::{self, SuggestionPage, SuggestionParams},
     thumbnail,
 };
-use imora_sharing::albums::BulkIds;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .route("/statistics", get(statistics))
         .route("/face-statistics", get(face_statistics))
         .route("/merge", post(merge_people))
+        .route("/users", get(users).put(upsert_users).delete(remove_users))
         .route("/{id}", get(get_one).put(update).patch(update).delete(delete_one))
         .route("/{id}/faces", get(faces))
         .route("/{id}/faces/{faceId}/thumbnail", get(face_thumbnail))
@@ -79,10 +80,37 @@ async fn update_all(
 async fn delete_all(
     State(state): State<AppState>,
     auth: Auth<perm::PersonDelete>,
-    Body(dto): Body<BulkIds>,
+    Body(dto): Body<PeopleDelete>,
 ) -> ApiResult<StatusCode> {
-    edit::delete_all(&mut state.db(), &state.jobs, &auth, dto.ids).await?;
+    edit::delete_all(&mut state.db(), &state.jobs, &auth, dto).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn users(
+    State(state): State<AppState>,
+    auth: Auth<perm::PersonRead>,
+    Query(dto): Query<PersonUsersSearch>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(sharing::users(&mut state.db(), &auth, dto).await?))
+}
+
+async fn upsert_users(
+    State(state): State<AppState>,
+    auth: Auth<perm::PersonUpdate>,
+    Body(dto): Body<PeopleUsersUpsert>,
+) -> ApiResult<StatusCode> {
+    sharing::upsert(&mut state.db(), &auth, dto).await?;
+    Ok(StatusCode::OK)
+}
+
+async fn remove_users(
+    State(state): State<AppState>,
+    auth: Auth<perm::PersonUpdate>,
+    payload: Payload,
+) -> ApiResult<StatusCode> {
+    let items = sharing::parse_deletes(payload.0.as_ref())?;
+    sharing::remove(&mut state.db(), &auth, items).await?;
+    Ok(StatusCode::OK)
 }
 
 async fn same_person(
@@ -140,12 +168,18 @@ async fn update(
     Ok(Json(edit::update(&mut state.db(), &state.jobs, &auth, id, dto).await?))
 }
 
+/// `PersonDeleteDto` defaults to `{}`, so the body may be left out.
 async fn delete_one(
     State(state): State<AppState>,
     auth: Auth<perm::PersonDelete>,
     Id(id): Id,
+    payload: Payload,
 ) -> ApiResult<StatusCode> {
-    edit::delete_all(&mut state.db(), &state.jobs, &auth, vec![id]).await?;
+    let user_id = match payload.0 {
+        None => None,
+        Some(_) => payload.parse::<PersonDelete>()?.user_id,
+    };
+    edit::delete_all(&mut state.db(), &state.jobs, &auth, PeopleDelete { ids: vec![id], user_id }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -238,10 +272,9 @@ async fn ignore_suggestion(
     Ok(Json(suggestions::mark(&mut state.db(), &auth, params, "ignored").await?))
 }
 
-const DENIED: &str = "Not found or no person.read access";
-
-/// `getThumbnail`: owners and viewers through a space, never a crop of a locked photo
-/// unless the owner unlocked their session.
+/// `getThumbnail`: the viewer's own portrait of the person, else one an owner who shared it with them has, upstream's
+/// `getForThumbnail`, or for a viewer through a space the face owner's. never a crop of a locked photo unless the
+/// viewer unlocked their session for their own.
 async fn thumbnail(
     State(state): State<AppState>,
     auth: Auth<perm::PersonRead>,
@@ -249,22 +282,7 @@ async fn thumbnail(
     request: Request,
 ) -> ApiResult<Response> {
     let mut db = state.db();
-    let ids = std::collections::HashSet::from([id]);
-    let is_owner = access::person_owner(&mut db, auth.user.id, &ids).await?.contains(&id);
-    if !is_owner && !access::person_space(&mut db, auth.user.id, &ids, false).await?.contains(&id) {
-        return Err(ApiError::bad_request(DENIED));
-    }
-    let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
-    if !(is_owner && elevated) && !access::person_unlocked_thumbnail(&mut db, &ids).await?.contains(&id) {
-        return Err(ApiError::bad_request(DENIED));
-    }
-
-    let mut sql = Sql::default();
-    let group = sql.param(id);
-    sql.push(&format!(
-        r#"select "thumbnailPath" from "person" where "person"."personGroupId" = {group}::uuid limit 1"#
-    ));
-    let path = sql.text(&mut db).await?.filter(|p| !p.is_empty()).ok_or_else(ApiError::not_found)?;
+    let path = list::thumbnail_path(&mut db, &auth, id).await?.ok_or_else(ApiError::not_found)?;
     let options = SendFile {
         content_type: Some(media::lookup(&path)),
         cache_control: PRIVATE_WITHOUT_CACHE,

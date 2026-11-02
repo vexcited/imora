@@ -17,6 +17,7 @@ use imora_core::{
     auth::AuthContext,
     db::raw::{Sql, iso_sql},
     error::{ApiError, ApiResult},
+    favorites,
     http::{Dto, RawJson, Validator},
     spaces::has_space_membership,
     state::AppState,
@@ -156,18 +157,19 @@ fn memory_columns() -> String {
     format!(r#""memory".*, {}"#, dates.join(", "))
 }
 
-/// the assets of a memory as `jsonArrayFrom` hands them over, oldest first.
-fn assets_column(hide_hidden_people: bool) -> String {
+/// the assets of a memory as `jsonArrayFrom` hands them over, oldest first, `favorite` is their
+/// [`favorites::column`].
+fn assets_column(hide_hidden_people: bool, favorite: &str) -> String {
     let people = if hide_hidden_people {
         r#" and not exists (select 1 as "one" from "asset_face"
-              inner join "person" on "person"."personGroupId" = "asset_face"."personGroupId"
+              inner join "person" on "person"."personGroupId" = "asset_face"."personGroupId" and "person"."ownerId" = "memory"."ownerId"
               where "asset_face"."assetId" = "asset"."id" and "person"."isHidden" = true)"#
     } else {
         ""
     };
     format!(
         r#"(select coalesce(json_agg(agg), '[]') from (
-          select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration" from "asset" inner join "memory_asset" on "asset"."id" = "memory_asset"."assetId"
+          select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration", {favorite} from "asset" inner join "memory_asset" on "asset"."id" = "memory_asset"."assetId"
           where "memory_asset"."memoriesId" = "memory"."id" and "asset"."visibility" = 'timeline'
             and "asset"."deletedAt" is null{people}
           order by "asset"."localDateTime" asc
@@ -362,7 +364,7 @@ impl<'a> MemoryRow<'a> {
 }
 
 /// `mapMemory`, keys gallery leaves `undefined` are left out.
-fn map_memory(memory: &Value, auth: &AuthContext) -> Value {
+fn map_memory(memory: &Value) -> Value {
     let date = |key: &str| memory[format!("iso:{key}")].clone();
     let mut out = Map::new();
     out.insert("id".into(), memory["id"].clone());
@@ -385,7 +387,7 @@ fn map_memory(memory: &Value, auth: &AuthContext) -> Value {
         }
     }
     out.insert("isSaved".into(), memory["isSaved"].clone());
-    let options = MapOptions { viewer: Some(auth.user.id), ..Default::default() };
+    let options = MapOptions::default();
     let assets: Vec<Value> =
         memory["assets"].as_array().into_iter().flatten().map(|asset| map_asset(asset, &options)).collect();
     out.insert("assets".into(), assets.into());
@@ -412,6 +414,7 @@ pub async fn search(state: &AppState, auth: &AuthContext, dto: MemorySearch) -> 
     }
 
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(user));
     let now = local_now();
     let mut wheres = filters(&mut sql, &dto, &now);
     wheres.push(accessible(&mut sql, user));
@@ -435,7 +438,7 @@ pub async fn search(state: &AppState, auth: &AuthContext, dto: MemorySearch) -> 
     sql.push(&format!(
         r#"select row_to_json(t)::text from (select {assets}, {columns} from "memory" where {wheres}
           order by {order}{paging}) as t"#,
-        assets = assets_column(true),
+        assets = assets_column(true, &favorite),
         columns = memory_columns(),
         wheres = wheres.join(" and "),
     ));
@@ -457,7 +460,7 @@ pub async fn search(state: &AppState, auth: &AuthContext, dto: MemorySearch) -> 
         memory.assets.retain(|asset| asset.id().is_some_and(|id| allowed.contains(&id)));
         !memory.assets.is_empty()
     });
-    let options = MapOptions { viewer: Some(user), ..Default::default() };
+    let options = MapOptions::default();
     let out = memories.iter().map(|memory| memory.map(&options)).collect::<ApiResult<Vec<_>>>()?;
     RawJson::of(&out)
 }
@@ -474,14 +477,15 @@ pub async fn statistics(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Me
 }
 
 /// `getByIdBuilder`.
-async fn find(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Option<Value>> {
+async fn find(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> ApiResult<Option<Value>> {
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(viewer));
     let id = sql.param(id);
     sql.push(&format!(
         r#"select row_to_json(t)::text from (select {columns}, {assets} from "memory"
           where "id" = {id}::uuid and "deletedAt" is null) as t"#,
         columns = memory_columns(),
-        assets = assets_column(false),
+        assets = assets_column(false, &favorite),
     ));
     sql.json_row(db).await
 }
@@ -491,16 +495,16 @@ async fn find_or_fail(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid)
     if has_space_membership(db, auth.user.id).await? {
         return Err(ApiError::unsupported("memories with shared spaces"));
     }
-    find(db, id).await?.ok_or_else(|| ApiError::bad_request("Memory not found"))
+    find(db, id, auth.user.id).await?.ok_or_else(|| ApiError::bad_request("Memory not found"))
 }
 
-async fn find_or_throw(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Value> {
-    find(db, id).await?.ok_or_else(|| ApiError::internal("no result"))
+async fn find_or_throw(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> ApiResult<Value> {
+    find(db, id, viewer).await?.ok_or_else(|| ApiError::internal("no result"))
 }
 
 pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid) -> ApiResult<Value> {
     access::require(db, auth, Permission::MemoryRead, &[id]).await?;
-    Ok(map_memory(&find_or_fail(db, auth, id).await?, auth))
+    Ok(map_memory(&find_or_fail(db, auth, id).await?))
 }
 
 /// `create`: only the caller's own assets are added.
@@ -558,7 +562,7 @@ pub async fn create(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Memory
         tx.commit().await?;
         id
     };
-    Ok(map_memory(&find_or_throw(db, id).await?, auth))
+    Ok(map_memory(&find_or_throw(db, id, auth.user.id).await?))
 }
 
 pub async fn update(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, dto: MemoryUpdate) -> ApiResult<Value> {
@@ -575,7 +579,7 @@ pub async fn update(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, d
         sets.push(format!(r#""seenAt" = {}::timestamptz"#, sql.param(parse_date(seen_at)?)));
     }
     touch(db, sql, id, sets).await?;
-    Ok(map_memory(&find_or_throw(db, id).await?, auth))
+    Ok(map_memory(&find_or_throw(db, id, auth.user.id).await?))
 }
 
 async fn touch(db: &mut imora_core::db::Db, mut sql: Sql, id: Uuid, sets: Vec<String>) -> ApiResult<()> {

@@ -20,8 +20,14 @@ its first start like Gallery does. It takes over these directly:
 - **Noodle Gallery 5.7 to 5.10**, including a database an earlier Imora ran on.
 - **Immich 3.2 to 3.4.0-rc.1**, with every Gallery migration, like Gallery takes over Immich.
 
+Immich's person sharing and cluster groups come across as they are, people shared between users included, and
+work in Imora. Gallery 5.10 keeps one person per person group and leaves them off; Imora drops that rule with its
+own migrations, recorded in `imora_migrations`, which Gallery does not read.
+
 A database migrated by a newer Immich or Gallery is refused and left as it is. Gallery 5.10 refuses the Immich 3.4
-migrations, so going back means restoring the dump.
+migrations, so going back means restoring the dump. For a build on the same Immich base without Imora's own
+migrations, `imora hand-back` undoes them while the server is stopped: people that share a person group are split
+apart as Gallery splits them, and their shares are kept for the next upgrade to restore.
 
 Make a database dump before anything, Imora has no backup feature:
 

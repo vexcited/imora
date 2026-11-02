@@ -7,6 +7,7 @@ pub mod builder;
 pub mod dto;
 pub mod facets;
 pub mod filter;
+pub mod options;
 
 pub mod suggestions;
 
@@ -353,6 +354,7 @@ fn built_query(sql: &mut Sql, options: &Options, extra: &[&str], tail: &str) -> 
     let built = asset_filter::build_with_local_taken(sql, options);
     let mut selects = built.selects.clone();
     selects.push(asset_columns());
+    selects.push(favorites::column(sql, options.auth_user_id));
     selects.extend(extra.iter().map(|s| s.to_string()));
     format!("select {} {}{tail}", selects.join(", "), built.sql_tail())
 }
@@ -476,6 +478,7 @@ pub async fn large_assets(db: &mut imora_core::db::Db, auth: &AuthContext, s: Se
     built.conditions.push(format!(r#""asset_exif"."fileSizeInByte" > {minimum}::bigint"#));
     let mut selects = built.selects.clone();
     selects.push(asset_columns());
+    selects.push(favorites::column(&mut sql, options.auth_user_id));
     let query = format!(
         r#"select {} {} order by "asset_exif"."fileSizeInByte" desc limit {}"#,
         selects.join(", "),
@@ -596,6 +599,7 @@ pub async fn smart(state: &AppState, db: &mut imora_core::db::Db, auth: &AuthCon
 
     let mut selects = built.selects.clone();
     selects.push(asset_columns());
+    selects.push(favorites::column(&mut sql, resolved.options.auth_user_id));
     let base = format!(
         "select {} {} order by smart_search.embedding <=> {embedding}::vector",
         selects.join(", "),
@@ -644,7 +648,7 @@ pub async fn explore(db: &mut imora_core::db::Db, auth: &AuthContext) -> ApiResu
     let recent_ids = sql.uuids_column(db).await?;
     let recent_assets = with_all_relations(db, &recent_ids, user).await?;
 
-    let options = MapOptions { viewer: Some(user), ..Default::default() };
+    let options = MapOptions::default();
     let city_items: Vec<Value> = city_assets
         .iter()
         .map(|asset| json!({ "value": asset["exifInfo"]["city"], "data": map_asset(asset, &options) }))
@@ -666,9 +670,10 @@ async fn with_all_relations(db: &mut imora_core::db::Db, ids: &[Uuid], viewer: U
     }
     let mut sql = Sql::default();
     let faces = builder::faces_and_people(&mut sql, Some(viewer));
+    let favorite = favorites::column(&mut sql, Some(viewer));
     let list = sql.uuids(ids);
     let query = format!(
-        r#"select {columns}, {faces}, (select coalesce(json_agg(agg), '[]') from (select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "asset"."id" = "tag_asset"."assetId") as agg) as "tags", to_json("asset_exif") as "exifInfo" from "asset" left join "asset_exif" on "asset"."id" = "asset_exif"."assetId" where "asset"."id" = any({list})"#,
+        r#"select {columns}, {favorite}, {faces}, (select coalesce(json_agg(agg), '[]') from (select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "asset"."id" = "tag_asset"."assetId") as agg) as "tags", to_json("asset_exif") as "exifInfo" from "asset" left join "asset_exif" on "asset"."id" = "asset_exif"."assetId" where "asset"."id" = any({list})"#,
         columns = asset_columns()
     );
     wrap(&mut sql, &query);
@@ -710,9 +715,10 @@ pub async fn cities(db: &mut imora_core::db::Db, auth: &AuthContext) -> ApiResul
     timeline_spaces(db, auth, true).await?;
 
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(auth.user.id));
     let (first, second) = (sql.uuids(&users), sql.uuids(&users));
     let query = format!(
-        r#"with recursive "cte" as ((select "city", "assetId" from "asset_exif" inner join "asset" on "asset"."id" = "asset_exif"."assetId" where "asset"."ownerId" = any({first}) and "asset"."visibility" = 'timeline' and "asset"."type" = 'IMAGE' and "asset"."deletedAt" is null order by "city" limit 1) union all (select "l"."city", "l"."assetId" from "cte" inner join lateral (select "city", "assetId" from "asset_exif" inner join "asset" on "asset"."id" = "asset_exif"."assetId" where "asset"."ownerId" = any({second}) and "asset"."visibility" = 'timeline' and "asset"."type" = 'IMAGE' and "asset"."deletedAt" is null and "asset_exif"."city" > "cte"."city" order by "city" limit 1) as "l" on true)) select {columns}, to_jsonb("asset_exif") as "exifInfo" from "asset" inner join "asset_exif" on "asset"."id" = "asset_exif"."assetId" inner join "cte" on "asset"."id" = "cte"."assetId" order by "asset_exif"."city""#,
+        r#"with recursive "cte" as ((select "city", "assetId" from "asset_exif" inner join "asset" on "asset"."id" = "asset_exif"."assetId" where "asset"."ownerId" = any({first}) and "asset"."visibility" = 'timeline' and "asset"."type" = 'IMAGE' and "asset"."deletedAt" is null order by "city" limit 1) union all (select "l"."city", "l"."assetId" from "cte" inner join lateral (select "city", "assetId" from "asset_exif" inner join "asset" on "asset"."id" = "asset_exif"."assetId" where "asset"."ownerId" = any({second}) and "asset"."visibility" = 'timeline' and "asset"."type" = 'IMAGE' and "asset"."deletedAt" is null and "asset_exif"."city" > "cte"."city" order by "city" limit 1) as "l" on true)) select {columns}, {favorite}, to_jsonb("asset_exif") as "exifInfo" from "asset" inner join "asset_exif" on "asset"."id" = "asset_exif"."assetId" inner join "cte" on "asset"."id" = "cte"."assetId" order by "asset_exif"."city""#,
         columns = asset_columns()
     );
     wrap(&mut sql, &query);

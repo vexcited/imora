@@ -32,7 +32,11 @@ pub fn on_done<'a>(state: &'a AppState, name: &'a str, data: &'a Value) -> BoxFu
                 let group = data.get("personGroupId").cloned().unwrap_or(Value::Null);
                 state.socket.send("on_person_thumbnail", owner, vec![group]);
             }
-            "AssetGenerateThumbnails" => after_thumbnails(state, data).await?,
+            "AssetGenerateThumbnails" => {
+                // `CleanupService.onJobSuccess`: every thumbnail run gives a new preview to score.
+                state.jobs.queue(JobItem::new("AssetAnalyzeQuality", data.clone())).await?;
+                after_thumbnails(state, data).await?
+            }
             "AssetEditThumbnailGeneration" => after_edit(state, data).await?,
             "SmartSearch" => {
                 if data.get("source").and_then(Value::as_str) == Some("upload") {
@@ -42,6 +46,8 @@ pub fn on_done<'a>(state: &'a AppState, name: &'a str, data: &'a Value) -> BoxFu
             }
             _ => {}
         }
+        // the fork's own `JobSuccess` listener, after the ones above.
+        super::spatial::after(state, name, data).await?;
         Ok(())
     })
 }
@@ -88,8 +94,11 @@ async fn upload_events(state: &AppState, id: &str) -> anyhow::Result<()> {
     let Some(owner) = owner_sql.text(&mut state.db()).await.map_err(|e| anyhow::anyhow!("{e:?}"))? else {
         return Ok(());
     };
-    let Some(asset) =
-        imora_assets::find_full(&mut state.db(), uuid, owner.parse()?).await.map_err(|e| anyhow::anyhow!("{e:?}"))?
+    let owner_id = owner.parse()?;
+    // sent to the owner only, so the owner's favorite is the recipient's.
+    let Some(asset) = imora_assets::find_full(&mut state.db(), uuid, owner_id, Some(owner_id))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?
     else {
         return Ok(());
     };

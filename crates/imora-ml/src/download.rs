@@ -28,6 +28,12 @@ async fn fetch(url: &str, target: &Path) -> anyhow::Result<Vec<u8>> {
 /// `snapshot_download(repo, revision, local_dir=cache_dir, ignore_patterns)`, the onnx files, their
 /// weights and configs.
 pub async fn snapshot(repo: &str, revision: &str, cache_dir: &Path) -> anyhow::Result<()> {
+    snapshot_ignoring(repo, revision, cache_dir, &[]).await
+}
+
+/// [`snapshot`] leaving out the files ending with one of `ignored`, as the `*` patterns of a model
+/// that ships variants.
+pub async fn snapshot_ignoring(repo: &str, revision: &str, cache_dir: &Path, ignored: &[&str]) -> anyhow::Result<()> {
     let listing: Value = client()?
         .get(format!("https://huggingface.co/api/models/{repo}/tree/{revision}?recursive=true"))
         .send()
@@ -44,7 +50,7 @@ pub async fn snapshot(repo: &str, revision: &str, cache_dir: &Path) -> anyhow::R
         let Some(path) = file["path"].as_str() else {
             continue;
         };
-        if path.ends_with(".armnn") || path.ends_with(".rknn") {
+        if path.ends_with(".armnn") || path.ends_with(".rknn") || ignored.iter().any(|suffix| path.ends_with(suffix)) {
             continue;
         }
         let target = cache_dir.join(path);

@@ -75,8 +75,6 @@ pub struct MapOptions {
     pub strip_metadata: bool,
     /// deletes `ownerId`, for the links an anonymous visitor reads.
     pub redact_owner: bool,
-    /// the auth user, favorites only show for the owner.
-    pub viewer: Option<uuid::Uuid>,
     pub with_stack: bool,
     /// a shared link sees neither the owner nor the people.
     pub shared_link: bool,
@@ -85,13 +83,7 @@ pub struct MapOptions {
 impl MapOptions {
     /// `mapAsset(asset, { auth })`: a shared link hiding metadata gets the stripped asset.
     pub fn for_auth(auth: &crate::auth::AuthContext) -> Self {
-        Self {
-            strip_metadata: !auth.shows_metadata(),
-            // `favoriteViewerId`: a link session's user is the link owner, whose favorites stay private.
-            viewer: auth.shared_link.is_none().then_some(auth.user.id),
-            shared_link: auth.shared_link.is_some(),
-            ..Default::default()
-        }
+        Self { strip_metadata: !auth.shows_metadata(), shared_link: auth.shared_link.is_some(), ..Default::default() }
     }
 }
 
@@ -142,6 +134,9 @@ pub fn map_person(person: &Value) -> Value {
     out.insert("updatedAt".into(), person["updatedAt"].clone());
     out.insert("type".into(), person["type"].clone());
     out.insert("species".into(), person.get("species").cloned().unwrap_or(Value::Null));
+    for key in ["otherPeople", "sharedBy", "sharedWith"] {
+        out.insert(key.into(), person.get(key).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([])));
+    }
     Value::Object(out)
 }
 
@@ -209,8 +204,7 @@ pub fn map_asset(asset: &Value, options: &MapOptions) -> Value {
     for key in ["fileCreatedAt", "fileModifiedAt", "localDateTime", "updatedAt"] {
         out.insert(key.into(), field(key));
     }
-    let owned = options.viewer.is_some_and(|viewer| asset["ownerId"].as_str() == Some(&viewer.to_string()));
-    out.insert("isFavorite".into(), (owned && asset["isFavorite"] == true).into());
+    out.insert("isFavorite".into(), (asset[crate::favorites::KEY] == true).into());
     out.insert("isArchived".into(), (asset["visibility"] == "archive").into());
     out.insert("isTrashed".into(), (!asset["deletedAt"].is_null()).into());
     out.insert("visibility".into(), field("visibility"));

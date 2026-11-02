@@ -185,12 +185,13 @@ impl Entry {
     }
 }
 
-/// the slots of `PipelineRequest`, in the order its entries come out, the fork's pets last.
-const SLOTS: [(&str, &[&str]); 4] = [
+/// the slots of `PipelineRequest`, in the order its entries come out, the fork's pets and depth last.
+const SLOTS: [(&str, &[&str]); 5] = [
     ("clip", &["visual", "textual"]),
     ("facial-recognition", &["detection", "recognition"]),
     ("ocr", &["detection", "recognition"]),
     ("pet-detection", &["detection", "recognition"]),
+    ("depth-estimation", &["depth"]),
 ];
 
 /// `Options`: the fields a slot's options may carry and their types, the rest ignored.
@@ -263,12 +264,14 @@ fn identity_repr((kind, task): (Kind, Task)) -> String {
         Kind::Recognition => "RECOGNITION",
         Kind::Textual => "TEXTUAL",
         Kind::Visual => "VISUAL",
+        Kind::Depth => "DEPTH",
     };
     let task_name = match task {
         Task::FacialRecognition => "FACIAL_RECOGNITION",
         Task::PetDetection => "PET_DETECTION",
         Task::Clip => "SEARCH",
         Task::Ocr => "OCR",
+        Task::DepthEstimation => "DEPTH_ESTIMATION",
     };
     format!("(<ModelType.{kind_name}: '{}'>, <ModelTask.{task_name}: '{}'>)", kind.as_str(), task.as_str())
 }
@@ -285,6 +288,7 @@ fn class_name(class: Class) -> &'static str {
         Class::TextRecognizer => "TextRecognizer",
         Class::PetDetector => "PetDetector",
         Class::PetRecognizer => "PetRecognizer",
+        Class::DepthEstimator => "DepthEstimator",
     }
 }
 

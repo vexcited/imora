@@ -20,11 +20,13 @@ const RENAMED: [(&str, Option<&str>); 6] = [
     ("1773846750001-AddPersonNameTrigramIndex", None),
 ];
 
-/// the ledger a migration is recorded in: upstream's in `kysely_migrations`, the fork's in `gallery_migrations`.
+/// the ledger a migration is recorded in: upstream's in `kysely_migrations`, the fork's in `gallery_migrations`,
+/// and imora's own, which neither gallery nor immich read, in `imora_migrations`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ledger {
     Upstream,
     Gallery,
+    Imora,
 }
 
 impl Ledger {
@@ -32,6 +34,7 @@ impl Ledger {
         match self {
             Ledger::Upstream => "kysely_migrations",
             Ledger::Gallery => "gallery_migrations",
+            Ledger::Imora => "imora_migrations",
         }
     }
 
@@ -39,6 +42,7 @@ impl Ledger {
         match self {
             Ledger::Upstream => "kysely_migrations_lock",
             Ledger::Gallery => "gallery_migrations_lock",
+            Ledger::Imora => "imora_migrations_lock",
         }
     }
 }
@@ -82,6 +86,16 @@ macro_rules! gallery {
     };
     ($name:literal, $code:path) => {
         Migration { name: $name, ledger: Ledger::Gallery, body: Body::Code($code) }
+    };
+}
+
+macro_rules! imora {
+    ($name:literal) => {
+        Migration {
+            name: $name,
+            ledger: Ledger::Imora,
+            body: Body::Sql(include_str!(concat!("migrations/imora/", $name, ".sql"))),
+        }
     };
 }
 
@@ -182,6 +196,38 @@ const MIGRATIONS: &[Migration] = &[
     gallery!("1799700000000-AddAssetSpatialSceneTable"),
 ];
 
+/// imora's own migrations, run after gallery's and upstream's. they build gallery's design for adopting upstream's
+/// person groups, `specs/2026-10-28-adopt-upstream-person-groups-design.md` on gallery's
+/// `spec/adopt-upstream-person-groups` branch, ahead of gallery. each is named after the slice of that design
+/// whose schema change it makes, so the gallery migration of the same slice can take its place once gallery
+/// ships it. slice 5 changes no schema in imora: face review reads filter by the face owner instead.
+const IMORA: &[Migration] = &[
+    imora!("1800004000000-AdoptPersonGroupsSlice4PersonIdentityByGroup"),
+    imora!("1800006000000-AdoptPersonGroupsSlice6DropPersonGroupIndex"),
+];
+
+/// how each imora migration is undone, newest first: slice 6 splits the groups again with gallery's own split,
+/// the one `1790900000000-SplitSharedPersonGroups` runs, then puts the index back, and slice 4 gives each
+/// identity link its owner back, parking the links that would break the one person per owner and identity rule.
+const IMORA_DOWN: &[(&str, &[&str])] = &[
+    (
+        "1800006000000-AdoptPersonGroupsSlice6DropPersonGroupIndex",
+        &[
+            include_str!("migrations/gallery/1790900000000-SplitSharedPersonGroups.sql"),
+            include_str!("migrations/imora/1800006000000-AdoptPersonGroupsSlice6DropPersonGroupIndex.down.sql"),
+        ],
+    ),
+    (
+        "1800004000000-AdoptPersonGroupsSlice4PersonIdentityByGroup",
+        &[include_str!("migrations/imora/1800004000000-AdoptPersonGroupsSlice4PersonIdentityByGroup.down.sql")],
+    ),
+];
+
+/// the gallery migrations that, once gallery ships them, make the same change as an imora one. empty until
+/// gallery releases its own slices: a database migrated by such a gallery records them in `gallery_migrations`,
+/// and imora then counts its own migration as done instead of running it again.
+const GALLERY_EQUIVALENTS: &[(&str, &str)] = &[];
+
 /// the migration's sql as imora runs it: upstream's uuid function is `imora_uuid_v7` here.
 async fn exec(client: &Client, sql: &str) -> anyhow::Result<()> {
     client.batch_execute(&sql.replace("immich_uuid_v7", "imora_uuid_v7")).await?;
@@ -189,7 +235,7 @@ async fn exec(client: &Client, sql: &str) -> anyhow::Result<()> {
 }
 
 fn names(ledger: Ledger) -> Vec<&'static str> {
-    MIGRATIONS.iter().filter(|m| m.ledger == ledger).map(|m| m.name).collect()
+    MIGRATIONS.iter().chain(IMORA).filter(|m| m.ledger == ledger).map(|m| m.name).collect()
 }
 
 /// immich's migrations up to 3.2, which gallery 5.7.0 shipped: the upstream rows of the bootstrap dump.
@@ -352,6 +398,7 @@ pub async fn migrate(client: &Client, context: &Context) -> anyhow::Result<usize
         .filter(|m| match m.ledger {
             Ledger::Upstream => !done_upstream.contains(m.name),
             Ledger::Gallery => !done_gallery.contains(m.name),
+            Ledger::Imora => false,
         })
         .collect();
     pending.sort_by_key(|m| m.name);
@@ -383,7 +430,98 @@ pub async fn migrate(client: &Client, context: &Context) -> anyhow::Result<usize
         lock(client).await?;
         unlock(client).await?;
     }
-    Ok(pending.len())
+    Ok(pending.len() + migrate_imora(client).await?)
+}
+
+/// imora's own migrations, once gallery's and upstream's are all in, under the same lock and transaction.
+async fn migrate_imora(client: &Client) -> anyhow::Result<usize> {
+    ensure_ledger(client, Ledger::Imora).await?;
+    let done = recorded(client, Ledger::Imora).await?;
+    check_imora(client, &done).await?;
+    let done_gallery = recorded(client, Ledger::Gallery).await?;
+    let mut count = 0;
+    for migration in IMORA.iter().filter(|m| !done.contains(m.name)) {
+        lock(client).await?;
+        let equivalent = GALLERY_EQUIVALENTS
+            .iter()
+            .find(|(imora, gallery)| *imora == migration.name && done_gallery.contains(*gallery));
+        match (equivalent, &migration.body) {
+            (Some((_, gallery)), _) => {
+                tracing::info!("Migration \"{}\" was run by gallery as \"{gallery}\"", migration.name)
+            }
+            (None, Body::Sql(sql)) => {
+                exec(client, sql).await.with_context(|| format!("Migration \"{}\" failed", migration.name))?
+            }
+            (None, Body::Code(_)) => unreachable!("imora's migrations are sql"),
+        }
+        client
+            .execute(
+                r#"insert into "imora_migrations" ("name", "timestamp")
+                values ($1, to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))"#,
+                &[&migration.name],
+            )
+            .await?;
+        unlock(client).await?;
+        tracing::info!("Migration \"{}\" succeeded", migration.name);
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// refuses a database where imora's ledger and the schema disagree: one migrated by a newer imora, or one whose
+/// gallery side put back what imora's migrations took away. gallery ignores `imora_migrations`, so a gallery
+/// that recreated the person group index or the owner of the identity links did so behind imora's back, and
+/// running on would lose the people that share a group.
+async fn check_imora(client: &Client, done: &HashSet<String>) -> anyhow::Result<()> {
+    let known = names(Ledger::Imora);
+    if let Some(unknown) = done.iter().filter(|n| !known.contains(&n.as_str())).min() {
+        anyhow::bail!(
+            "This database was migrated by a newer Imora release: migration \"{unknown}\" is not part of this one. Nothing was changed."
+        );
+    }
+    let row = client
+        .query_one(
+            r#"select to_regclass('public."person_personGroupId_key"') is not null,
+              exists (select from information_schema.columns
+                where table_schema = 'public' and table_name = 'person_identity' and column_name = 'ownerId')"#,
+            &[],
+        )
+        .await?;
+    let (index, owner): (bool, bool) = (row.get(0), row.get(1));
+    if done.contains(IMORA[1].name) && index {
+        anyhow::bail!(
+            "The person group index person_personGroupId_key is back although Imora's migration \"{}\" dropped it, a Gallery release changed the database since. Restore the backup taken before, or run `imora hand-back` before Gallery next time. Nothing was changed.",
+            IMORA[1].name
+        );
+    }
+    if done.contains(IMORA[0].name) && owner {
+        anyhow::bail!(
+            "person_identity has an ownerId column again although Imora's migration \"{}\" dropped it, a Gallery release changed the database since. Restore the backup taken before, or run `imora hand-back` before Gallery next time. Nothing was changed.",
+            IMORA[0].name
+        );
+    }
+    Ok(())
+}
+
+/// `imora hand-back`: undoes imora's own migrations, newest first, inside the transaction the caller opened, so
+/// that a gallery or imora build without them runs on the database again. people that share a group are split
+/// apart as gallery splits them, their shares and parked rows kept for the next upgrade to restore. returns the
+/// migrations undone.
+pub async fn hand_back(client: &Client) -> anyhow::Result<Vec<&'static str>> {
+    let done = recorded(client, Ledger::Imora).await?;
+    check_imora(client, &done).await?;
+    let mut undone = Vec::new();
+    for (name, statements) in IMORA_DOWN.iter().filter(|(name, _)| done.contains(*name)) {
+        lock(client).await?;
+        for sql in *statements {
+            exec(client, sql).await.with_context(|| format!("Undoing migration \"{name}\" failed"))?;
+        }
+        client.execute(r#"delete from "imora_migrations" where "name" = $1"#, &[name]).await?;
+        unlock(client).await?;
+        tracing::info!("Migration \"{name}\" undone");
+        undone.push(*name);
+    }
+    Ok(undone)
 }
 
 /// with `DB_SKIP_MIGRATIONS`: refuses a database with a migration imora does not know, warns about pending ones.
@@ -407,6 +545,9 @@ pub async fn check(client: &Client) -> anyhow::Result<()> {
     for name in gallery {
         pending += usize::from(!done_gallery.contains(name) && !done_upstream.contains(name));
     }
+    let done_imora = recorded(client, Ledger::Imora).await?;
+    check_imora(client, &done_imora).await?;
+    pending += IMORA.iter().filter(|m| !done_imora.contains(m.name)).count();
     unknown.sort();
     if !unknown.is_empty() {
         anyhow::bail!(
@@ -431,10 +572,16 @@ mod tests {
         assert_eq!(base.iter().max().unwrap(), "1787148183730-DeleteMismatchedMemoryAssets");
         assert_eq!(upstream_names().unwrap().len(), 104);
         assert_eq!(names(Ledger::Gallery).len(), 84);
-        let mut all: Vec<&str> = MIGRATIONS.iter().map(|m| m.name).collect();
+        assert_eq!(names(Ledger::Imora).len(), 2);
+        assert!(IMORA.iter().all(|m| m.name > MIGRATIONS.iter().map(|m| m.name).max().unwrap()));
+        let down: Vec<&str> = IMORA_DOWN.iter().map(|(name, _)| *name).collect();
+        let mut newest_first: Vec<&str> = IMORA.iter().map(|m| m.name).collect();
+        newest_first.reverse();
+        assert_eq!(down, newest_first);
+        let mut all: Vec<&str> = MIGRATIONS.iter().chain(IMORA).map(|m| m.name).collect();
         all.sort_unstable();
         all.dedup();
-        assert_eq!(all.len(), MIGRATIONS.len());
+        assert_eq!(all.len(), MIGRATIONS.len() + IMORA.len());
         for (from, to) in RENAMED {
             assert!(!all.contains(&from));
             assert!(to.is_none_or(|to| upstream_names().unwrap().iter().any(|n| n == to) || all.contains(&to)));

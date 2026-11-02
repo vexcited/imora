@@ -46,7 +46,13 @@ export const MEMORY_TYPES: { key: string; label: string; description: string }[]
 export type Preferences = {
   albums: { defaultAssetOrder: "asc" | "desc" };
   memories: { enabled: boolean; duration: number; sidebarWeb: boolean; types: Record<string, boolean> };
-  people: { enabled: boolean; sidebarWeb: boolean; minimumFaces?: number };
+  people: {
+    enabled: boolean;
+    sidebarWeb: boolean;
+    minimumFaces?: number;
+    /** who a name or birth date change reaches, `self` only changes the user's own copy. */
+    updateStrategy?: "everyone" | "self";
+  };
   sharedLinks: { enabled: boolean; sidebarWeb: boolean };
   download: { archiveSize: number; includeEmbeddedVideos: boolean };
   recentlyAdded: { sidebarWeb: boolean };
@@ -57,7 +63,7 @@ export type Preferences = {
 export const DEFAULT_PREFERENCES: Preferences = {
   albums: { defaultAssetOrder: "desc" },
   memories: { enabled: true, duration: 5, sidebarWeb: true, types: {} },
-  people: { enabled: true, sidebarWeb: false, minimumFaces: 3 },
+  people: { enabled: true, sidebarWeb: false, minimumFaces: 3, updateStrategy: "everyone" },
   sharedLinks: { enabled: true, sidebarWeb: false },
   download: { archiveSize: 4 * 1024 ** 3, includeEmbeddedVideos: false },
   recentlyAdded: { sidebarWeb: false },
@@ -73,7 +79,7 @@ export type AuthStatus = { pinCode: boolean; password: boolean; isElevated: bool
 export type AssetStatistics = { images: number; videos: number; total: number };
 
 /** what gallery's `/config` shows any user of the server settings. */
-export type UserConfig = { oauth?: { accountManagementUrl?: string } };
+export type UserConfig = { oauth?: { accountManagementUrl?: string }; passkey?: { enabled: boolean } };
 
 export const account = {
   config: () => api<UserConfig>("GET", "/config"),

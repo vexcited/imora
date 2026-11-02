@@ -9,6 +9,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": { target: process.env.IMORA_API ?? "http://localhost:2284", ws: true },
+      "/.well-known/webauthn": process.env.IMORA_API ?? "http://localhost:2284",
     },
   },
 });

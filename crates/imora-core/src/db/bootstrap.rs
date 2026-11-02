@@ -57,6 +57,37 @@ pub async fn bootstrap(url: &str) -> anyhow::Result<()> {
     result
 }
 
+/// `imora hand-back`: undoes imora's own migrations on the database at `url`, under gallery's migration lock and
+/// in one transaction, for a gallery or imora build without them. see [`migrations::hand_back`].
+pub async fn hand_back(url: &str) -> anyhow::Result<()> {
+    let config: tokio_postgres::Config = url.parse()?;
+    let (client, connection) = config.connect(NoTls).await?;
+    let connection = tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            tracing::warn!("database hand back connection: {error}");
+        }
+    });
+    client.execute("select pg_advisory_lock($1)", &[&MIGRATIONS_LOCK]).await?;
+    let result = async {
+        client.batch_execute("begin").await?;
+        let undone = migrations::hand_back(&client).await?;
+        client.batch_execute("commit").await?;
+        anyhow::Ok(undone)
+    }
+    .await;
+    if result.is_err() {
+        let _ = client.batch_execute("rollback").await;
+    }
+    let _ = client.execute("select pg_advisory_unlock($1)", &[&MIGRATIONS_LOCK]).await;
+    drop(client);
+    let _ = connection.await;
+    match result?.as_slice() {
+        [] => tracing::info!("Imora's own migrations were not run on this database, nothing to hand back"),
+        undone => tracing::info!("Handed the database back: undid {}", undone.join(", ")),
+    }
+    Ok(())
+}
+
 async fn locked(client: &Client) -> anyhow::Result<()> {
     client.execute("select pg_advisory_lock($1)", &[&MIGRATIONS_LOCK]).await?;
     let result = prepare(client).await;

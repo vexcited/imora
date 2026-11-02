@@ -15,6 +15,7 @@ pub mod http;
 pub mod jobs;
 pub mod maintenance;
 pub mod ml;
+pub mod passkeys;
 pub mod person_sidecar;
 pub mod preferences;
 pub mod smtp;

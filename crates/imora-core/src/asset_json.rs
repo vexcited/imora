@@ -118,7 +118,7 @@ pub struct AssetRow<'a> {
     #[serde(borrow, default)]
     deleted_at: Field<'a>,
     #[serde(borrow, default)]
-    is_favorite: Field<'a>,
+    is_favorite_for_user: Field<'a>,
     #[serde(borrow, default)]
     visibility: Field<'a>,
     #[serde(borrow, default)]
@@ -355,6 +355,9 @@ struct PersonJson<'a> {
     #[serde(rename = "type")]
     kind: Field<'a>,
     species: Field<'a>,
+    other_people: &'static [()],
+    shared_by: &'static [()],
+    shared_with: &'static [()],
 }
 
 #[derive(Deserialize)]
@@ -478,9 +481,6 @@ impl<'a> AssetRow<'a> {
             });
         }
 
-        let owned = options.viewer.is_some_and(|viewer| {
-            self.owner_id.str().is_some_and(|owner| owner.parse::<uuid::Uuid>().is_ok_and(|owner| owner == viewer))
-        });
         let mut seen: Vec<Cow<'a, str>> = Vec::new();
         let mut people = Vec::new();
         let faces = self.faces.iter().filter(|_| !options.shared_link).flatten();
@@ -499,6 +499,9 @@ impl<'a> AssetRow<'a> {
                     updated_at: person.updated_at,
                     kind: person.kind,
                     species: person.species.or(Field(None)),
+                    other_people: &[],
+                    shared_by: &[],
+                    shared_with: &[],
                 });
             }
         }
@@ -529,7 +532,7 @@ impl<'a> AssetRow<'a> {
             file_modified_at: self.iso_file_modified_at.or(self.file_modified_at),
             local_date_time,
             updated_at: self.iso_updated_at.or(self.updated_at),
-            is_favorite: owned && self.is_favorite.is_true(),
+            is_favorite: self.is_favorite_for_user.is_true(),
             is_archived: self.visibility.str().is_some_and(|v| v == "archive"),
             is_trashed: !self.deleted_at.is_null(),
             visibility: self.visibility,
@@ -578,13 +581,12 @@ mod tests {
     /// the typed mapping writes the bytes `map_asset` does, under every option.
     #[test]
     fn matches_map_asset() {
-        let viewer = "00000000-0000-4000-a000-000000000001".parse().unwrap();
         let options = [
             MapOptions::default(),
-            MapOptions { viewer: Some(viewer), with_stack: true, ..Default::default() },
+            MapOptions { with_stack: true, ..Default::default() },
             MapOptions { redact_owner: true, ..Default::default() },
             MapOptions { strip_metadata: true, with_stack: true, ..Default::default() },
-            MapOptions { viewer: Some(viewer), shared_link: true, ..Default::default() },
+            MapOptions { shared_link: true, ..Default::default() },
         ];
         let rows = rows();
         assert!(rows.len() > 500);

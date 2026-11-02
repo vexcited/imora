@@ -1,6 +1,7 @@
 //! gallery's job handlers, and the jobs they hand over to when they finish. the queues, job options
 //! and worker loop they run under are [`imora_core::jobs`].
 
+mod audit;
 mod classification;
 pub mod config_events;
 mod duplicates;
@@ -15,9 +16,11 @@ mod migration;
 pub mod nightly;
 mod ocr;
 mod pets;
+pub mod quality;
 pub mod recognition;
 mod sidecar;
 mod smart_search;
+mod spatial;
 pub mod storage_template;
 mod suggestions;
 mod tags;

@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{JobItem, db, identity, pets, smart_search};
+use super::{JobItem, db, identity, pets, smart_search, spatial};
 use imora_core::{
     error::ApiResult,
     state::AppState,
@@ -56,6 +56,7 @@ async fn run_update(state: &AppState, old: &Value, new: &Value) -> anyhow::Resul
     classification_update(state, old, new).await?;
     clip_init(state, new, Some(old)).await?;
     pets::model_switch(state, new, Some(old)).await?;
+    spatial::model_switch(state, new, old).await?;
     Ok(())
 }
 

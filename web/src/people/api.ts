@@ -2,8 +2,17 @@
 
 import { createSignal } from "solid-js";
 
+import type { UserSummary } from "../albums/api";
 import { api } from "../api";
 import { on } from "../realtime";
+
+/** read sees the person, write can also rename it and set its birth date, admin can also delete and merge it. */
+export type PersonRole = "read" | "write" | "admin";
+
+export type PersonShareUser = UserSummary & { role: PersonRole };
+
+/** another owner's row of the same person, shared with the viewer. */
+export type OtherPerson = { sharedById: string; name: string; birthDate: string | null; role: PersonRole };
 
 export type Person = {
   id: string;
@@ -18,6 +27,11 @@ export type Person = {
   numberOfAssets?: number;
   type: string;
   species: string | null;
+  otherPeople?: OtherPerson[];
+  /** who shared this person with the viewer. */
+  sharedBy?: PersonShareUser[];
+  /** who the viewer shared this person with. */
+  sharedWith?: PersonShareUser[];
 };
 
 export type PeoplePage = { total: number; hidden: number; hasNextPage?: boolean; people: Person[] };
@@ -29,7 +43,13 @@ export type PersonChanges = Partial<{
   isFavorite: boolean;
   color: string | null;
   featureFaceAssetId: string;
+  /** restricts a change to this user's row, only name and birth date for another user. */
+  userId: string;
 }>;
+
+export type PeopleFilter = { sharedById?: string; sharedWithId?: string; isFavorite?: boolean };
+
+export type UpdateStrategy = "everyone" | "self";
 
 export type FaceBox = {
   id: string;
@@ -52,8 +72,16 @@ const query = (params: Record<string, string | number | boolean | undefined>) =>
 };
 
 export const people = {
-  list: (options: { withHidden?: boolean; type?: "person" | "pet"; page?: number; size?: number } = {}) =>
-    api<PeoplePage>("GET", `/people${query({ withSharedSpaces: true, ...options })}`),
+  list: (
+    options: PeopleFilter & {
+      withHidden?: boolean;
+      isHidden?: boolean;
+      name?: string;
+      type?: "person" | "pet";
+      page?: number;
+      size?: number;
+    } = {},
+  ) => api<PeoplePage>("GET", `/people${query({ withSharedSpaces: true, ...options })}`),
   /** the owner's own people, ordered by how close their face is to `closestAssetId` when given. */
   own: (options: { withHidden?: boolean; closestAssetId?: string; size?: number } = {}) =>
     api<PeoplePage>("GET", `/people${query(options)}`),
@@ -64,8 +92,9 @@ export const people = {
   create: (changes: PersonChanges = {}) => api<Person>("POST", "/people", changes),
   update: (id: string, changes: PersonChanges) => api<Person>("PUT", `/people/${id}`, changes),
   updateAll: (people: (PersonChanges & { id: string })[]) =>
-    api<{ id: string; success: boolean }[]>("PUT", "/people", { people }),
-  remove: (ids: string[]) => api<void>("DELETE", "/people", { ids }),
+    api<{ id: string; success: boolean; error?: string }[]>("PUT", "/people", { people }),
+  /** deletes the viewer's rows, or `userId`'s, other owners keep their copies. */
+  remove: (ids: string[], userId?: string) => api<void>("DELETE", "/people", { ids, userId }),
   merge: (ids: string[]) => api<{ id: string; success: boolean; error?: string }[]>("POST", "/people/merge", { ids }),
   faces: (id: string, page = 1, size = 50) =>
     api<{ faces: PersonFace[]; hasNextPage: boolean }>("GET", `/people/${id}/faces${query({ page, size })}`),
@@ -107,6 +136,10 @@ export const personThumbnail = (person: Pick<Person, "id" | "updatedAt">) => {
 };
 
 export const faceThumbnail = (personId: string, faceId: string) => `/api/people/${personId}/faces/${faceId}/thumbnail`;
+
+/** upstream's `withUpdateStrategy`: with `self`, name and birth date edits only change the viewer's own row. */
+export const withUpdateStrategy = (changes: PersonChanges, strategy: UpdateStrategy | undefined, userId: string) =>
+  strategy === "self" && ("name" in changes || "birthDate" in changes) ? { ...changes, userId } : changes;
 
 /** "Carol", or the placeholder an unnamed person gets. */
 export const displayName = (person: Pick<Person, "name">) => person.name || "Unnamed";

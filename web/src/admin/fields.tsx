@@ -171,6 +171,10 @@ export function TextList(props: {
   hint?: string;
   value: string[];
   onChange: (value: string[]) => void;
+  placeholder?: string;
+  add?: string;
+  /** how many rows must stay, 1 by default. */
+  minimum?: number;
 }) {
   const change = (index: number, text: string) => props.onChange(props.value.map((v, i) => (i === index ? text : v)));
   return (
@@ -180,10 +184,15 @@ export function TextList(props: {
       <For each={props.value} keyed={false}>
         {(value, index) => (
           <div class="flex gap-2">
-            <input class="field flex-1" value={value()} onInput={(e) => change(index, e.currentTarget.value)} />
+            <input
+              class="field flex-1"
+              value={value()}
+              placeholder={props.placeholder}
+              onInput={(e) => change(index, e.currentTarget.value)}
+            />
             <button
               class="btn-quiet"
-              disabled={props.value.length <= 1}
+              disabled={props.value.length <= (props.minimum ?? 1)}
               aria-label="Remove"
               onClick={() => props.onChange(props.value.filter((_, i) => i !== index))}
             >
@@ -193,7 +202,7 @@ export function TextList(props: {
         )}
       </For>
       <button class="btn-quiet w-fit" onClick={() => props.onChange([...props.value, ""])}>
-        Add URL
+        {props.add ?? "Add URL"}
       </button>
       <Show when={props.hint}>
         <span class="text-[12px] muted">{props.hint}</span>

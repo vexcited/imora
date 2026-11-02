@@ -149,6 +149,7 @@ pub async fn delete(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         vec![id.clone()],
     )
     .await?;
+    super::spatial::on_asset_delete(&state, &id, &owner).await?;
 
     if let Some(motion) = asset["livePhotoVideoId"].as_str() {
         let used = db::rows(

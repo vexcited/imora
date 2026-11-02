@@ -72,7 +72,7 @@ async fn eligible(state: &AppState, config: &Value, categories: Vec<Value>, id: 
     recognition::wait_for_completion(state, &["faceDetection", "facialRecognition"], None).await?;
     let summary = db::rows(
         state,
-        r#"select count(*) > 0 as "hasAssignedFace", count(*) filter (where btrim("person"."name") != '') > 0 as "hasNamedPerson", count(*) filter (where btrim("person"."name") != '' and "person"."isHidden" is false) > 0 as "hasNamedVisiblePerson" from "asset_face" inner join "person" on "person"."personGroupId" = "asset_face"."personGroupId" where "asset_face"."assetId" = $1::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."personGroupId" is not null and not exists (select from "person_pet" where "person_pet"."personGroupId" = "person"."personGroupId")"#,
+        r#"select count(*) > 0 as "hasAssignedFace", count(*) filter (where btrim("person"."name") != '') > 0 as "hasNamedPerson", count(*) filter (where btrim("person"."name") != '' and "person"."isHidden" is false) > 0 as "hasNamedVisiblePerson" from "asset_face" inner join "person" on "person"."personGroupId" = "asset_face"."personGroupId" and "person"."ownerId" = "asset_face"."ownerId" where "asset_face"."assetId" = $1::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true and "asset_face"."personGroupId" is not null and not exists (select from "person_pet" where "person_pet"."personGroupId" = "person"."personGroupId")"#,
         vec![id.to_owned()],
     )
     .await?;

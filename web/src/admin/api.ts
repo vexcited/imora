@@ -84,7 +84,9 @@ export type QueueName =
   | "petDetection"
   | "petRecognition"
   | "storageBackendMigration"
-  | "classification";
+  | "classification"
+  | "qualityAnalysis"
+  | "spatialScene";
 
 export type QueueStatistics = {
   active: number;

@@ -19,6 +19,8 @@ import { USER_SETTINGS } from "../components/Sidebar";
 import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
 import Toggle from "../components/Toggle";
+import SharingSettings from "../people/SharingSettings";
+import PasskeysSection from "../settings/Passkeys";
 import { getFeatures, getMe, getPreferences, getSessions } from "../queries";
 import {
   account,
@@ -805,6 +807,25 @@ function PreferencesSection() {
             }}
           />
         </Field>
+        <div class="pt-4">
+          <Field
+            label="Name and birthday changes"
+            hint={
+              preferences().people.updateStrategy === "self"
+                ? "Changing a shared person only changes your own copy."
+                : "Changing a shared person also changes it for owners who let you edit it."
+            }
+          >
+            <select
+              class="field max-w-60"
+              value={preferences().people.updateStrategy ?? "everyone"}
+              onChange={(e) => update({ people: { updateStrategy: e.currentTarget.value as "everyone" | "self" } })}
+            >
+              <option value="everyone">Everyone with shared access</option>
+              <option value="self">Only me</option>
+            </select>
+          </Field>
+        </div>
       </Card>
 
       <Card title="Albums">
@@ -881,6 +902,7 @@ export default function UserSettings() {
               </Show>
               <Show when={section() === "security"}>
                 <SecuritySection />
+                <PasskeysSection />
               </Show>
               <Show when={section() === "devices"}>
                 <DevicesSection />
@@ -893,6 +915,9 @@ export default function UserSettings() {
               </Show>
               <Show when={section() === "preferences"}>
                 <PreferencesSection />
+              </Show>
+              <Show when={section() === "sharing"}>
+                <SharingSettings />
               </Show>
             </Show>
           )}

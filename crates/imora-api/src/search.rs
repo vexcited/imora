@@ -15,10 +15,10 @@ use imora_core::{
 use imora_library::search::{
     self,
     dto::{
-        FilterSuggestions, LargeAssetSearch, MetadataSearch, RandomSearch, SearchPlaces, SearchSuggestions,
-        SmartFacets, SmartSearch, StatisticsSearch, TagSuggestions,
+        FilterSuggestions, LargeAssetSearch, MetadataSearch, RandomSearch, SearchOptions, SearchPlaces,
+        SearchSuggestions, SmartFacets, SmartSearch, StatisticsSearch, TagSuggestions,
     },
-    facets, suggestions,
+    facets, options, suggestions,
 };
 use imora_people::list::{self, SearchPeople};
 
@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/large-assets", post(large_assets))
         .route("/smart", post(smart))
         .route("/smart/facets", post(smart_facets))
+        .route("/options", post(search_options))
         .route("/explore", get(explore))
         .route("/person", get(search_person))
         .route("/places", get(places))
@@ -85,6 +86,14 @@ async fn smart_facets(
     Body(dto): Body<SmartFacets>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(facets::smart_facets(&state, &mut state.db(), &auth, dto.0).await?))
+}
+
+async fn search_options(
+    State(state): State<AppState>,
+    auth: Auth<perm::AssetRead>,
+    Body(dto): Body<SearchOptions>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(options::search_options(&state, &auth, dto).await?))
 }
 
 async fn explore(State(state): State<AppState>, auth: Auth<perm::AssetRead>) -> ApiResult<Json<Value>> {

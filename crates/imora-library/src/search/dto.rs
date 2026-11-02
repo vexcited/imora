@@ -495,3 +495,53 @@ impl Dto for FilterSuggestions {
         Self(s)
     }
 }
+
+/// what one `POST /search/options` request computes.
+pub const DIMENSIONS: [&str; 9] =
+    ["availability", "total", "time", "people", "tags", "places", "cameras", "ratings", "mediaTypes"];
+
+/// `SearchOptionsRequestDto`, its filters read into the search fields.
+pub struct SearchOptions {
+    pub search: Search,
+    pub with_partners: Option<bool>,
+    pub dimensions: Option<Vec<String>>,
+}
+
+impl Dto for SearchOptions {
+    fn validate(v: &mut Validator) -> Self {
+        let mut s = Search {
+            person_ids: v.optional_regex_list("personIds", &PERSON_TOKEN, &PERSON_TOKEN_PATTERN),
+            space_person_ids: v.uuid_list("spacePersonIds", true),
+            tag_ids: v.optional_nullable_uuid_list("tagIds"),
+            country: v.optional_raw_nullable_string("country"),
+            state: v.optional_raw_nullable_string("state"),
+            city: v.optional_raw_nullable_string("city"),
+            make: v.optional_raw_nullable_string("make"),
+            model: v.optional_raw_nullable_string("model"),
+            lens_model: v.optional_raw_nullable_string("lensModel"),
+            rating: v.optional_nullable_int_range("rating", 1, 5),
+            asset_type: v.optional_enum("type", &ASSET_TYPES),
+            is_favorite: v.optional_bool("isFavorite"),
+            is_in_album: v.optional_bool("isInAlbum"),
+            is_not_in_album: v.optional_bool("isNotInAlbum"),
+            visibility: v.optional_enum("visibility", &VISIBILITIES),
+            ocr: v.optional_bounded_text("ocr"),
+            description: v.optional_trimmed_bounded_text("description"),
+            original_file_name: v.optional_trimmed_bounded_text("originalFileName"),
+            taken_after: v.optional_iso_datetime("takenAfter"),
+            taken_before: v.optional_iso_datetime("takenBefore"),
+            owner_id: v.optional_uuid("ownerId"),
+            album_ids: v.uuid_list("albumIds", true),
+            space_id: v.optional_uuid("spaceId"),
+            with_shared_spaces: v.optional_bool("withSharedSpaces"),
+            ..Default::default()
+        };
+        let with_partners = v.optional_bool("withPartners");
+        s.with_stacked = v.optional_bool("withStacked");
+        s.query = v.optional_trimmed_string("query");
+        s.query_asset_id = v.optional_uuid("queryAssetId");
+        s.language = v.optional_string("language");
+        let dimensions = v.enum_list("dimensions", &DIMENSIONS, true);
+        Self { search: s, with_partners, dimensions }
+    }
+}

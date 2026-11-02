@@ -105,25 +105,39 @@ async fn create_pet_with_group(
     Ok(group)
 }
 
-/// a person without a representative face takes this one, and its portrait is rendered.
-async fn representative_if_missing(state: &AppState, group: &str, face: &str) -> anyhow::Result<Option<JobItem>> {
+/// the owner's person in the group takes this face when it has no representative face, and its portrait is
+/// rendered. an owner without a person in the group gets one, as recognition gives it.
+async fn representative_if_missing(
+    state: &AppState,
+    group: &str,
+    owner: &str,
+    face: &str,
+) -> anyhow::Result<Option<JobItem>> {
     let people = db::rows(
         state,
-        r#"select "person".* from "person" where "person"."personGroupId" = $1::uuid"#,
-        vec![group.to_owned()],
+        r#"select "person".* from "person" where "person"."personGroupId" = $1::uuid and "person"."ownerId" = $2::uuid"#,
+        vec![group.to_owned(), owner.to_owned()],
     )
     .await?;
-    let Some(person) = people.first() else { return Ok(None) };
-    if !person["faceAssetId"].is_null() {
-        return Ok(None);
+    match people.first() {
+        None => {
+            db::execute(
+                state,
+                r#"insert into "person" ("ownerId", "faceAssetId", "personGroupId") values ($1::uuid, $2::uuid, $3::uuid)"#,
+                vec![owner.to_owned(), face.to_owned(), group.to_owned()],
+            )
+            .await?;
+        }
+        Some(person) if !person["faceAssetId"].is_null() => return Ok(None),
+        Some(_) => {
+            db::execute(
+                state,
+                r#"update "person" set "ownerId" = $1::uuid, "personGroupId" = $2::uuid, "faceAssetId" = $3::uuid where "person"."ownerId" = $4::uuid and "person"."personGroupId" = $5::uuid"#,
+                vec![owner.to_owned(), group.to_owned(), face.to_owned(), owner.to_owned(), group.to_owned()],
+            )
+            .await?;
+        }
     }
-    let owner = person["ownerId"].as_str().unwrap_or_default().to_string();
-    db::execute(
-        state,
-        r#"update "person" set "ownerId" = $1::uuid, "personGroupId" = $2::uuid, "faceAssetId" = $3::uuid where "person"."ownerId" = $4::uuid and "person"."personGroupId" = $5::uuid"#,
-        vec![owner.clone(), group.to_owned(), face.to_owned(), owner.clone(), group.to_owned()],
-    )
-    .await?;
     Ok(Some(JobItem::new("PersonGenerateThumbnail", json!({ "ownerId": owner, "personGroupId": group }))))
 }
 
@@ -170,7 +184,7 @@ async fn write_buckets(
         )
         .await?;
         let face = face.first().and_then(|f| f["id"].as_str()).unwrap_or_default().to_string();
-        if let Some(job) = representative_if_missing(state, &group, &face).await? {
+        if let Some(job) = representative_if_missing(state, &group, owner, &face).await? {
             thumbnails.push(job);
         }
     }
@@ -528,7 +542,7 @@ pub async fn recognize(state: AppState, data: Value) -> anyhow::Result<JobStatus
     )
     .await?;
     link_identity(&state, &group, id).await?;
-    if let Some(job) = representative_if_missing(&state, &group, id).await? {
+    if let Some(job) = representative_if_missing(&state, &group, &owner, id).await? {
         state.jobs.queue(job).await?;
     }
     queue_space_matches(&state, &asset).await?;

@@ -158,7 +158,7 @@ mod tests {
     fn parses_and_compares() {
         assert_eq!(
             v("v5.7.0").to_json(),
-            serde_json::json!({ "major": 5, "minor": 7, "patch": 0, "prerelease": null, "featureLevel": 1 })
+            serde_json::json!({ "major": 5, "minor": 7, "patch": 0, "prerelease": null, "featureLevel": 2 })
         );
         assert_eq!(v("5.8.0-rc.2").to_json()["prerelease"], 2);
         assert!(Version::parse("5.7").is_none());

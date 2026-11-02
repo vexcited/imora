@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{find_or_fail, map, minimum_faces, own_asset, person_json, uuid_of};
+use super::{
+    find, find_shared, map, minimum_faces, own_asset, person_json, person_json_shared, uuid_of, viewer_face,
+    visible_face,
+};
 use imora_core::{
     access::{self, Permission},
     auth::AuthContext,
@@ -29,6 +32,10 @@ pub struct PersonSearch {
     page: i64,
     size: i64,
     name: Option<String>,
+    shared_by_id: Option<Uuid>,
+    shared_with_id: Option<Uuid>,
+    is_favorite: Option<bool>,
+    is_hidden: Option<bool>,
 }
 
 impl Dto for PersonSearch {
@@ -42,7 +49,43 @@ impl Dto for PersonSearch {
             page: v.optional_coerced_int("page", 1, i64::MAX).unwrap_or(1),
             size: v.optional_coerced_int("size", 1, 1000).unwrap_or(500),
             name: v.optional_string("name"),
+            shared_by_id: v.optional_uuid("sharedById"),
+            shared_with_id: v.optional_uuid("sharedWithId"),
+            is_favorite: v.optional_stringbool("isFavorite"),
+            is_hidden: v.optional_stringbool("isHidden"),
         }
+    }
+}
+
+impl PersonSearch {
+    /// whether a hidden person can be listed: `isHidden` decides when given, else `withHidden`.
+    fn shows_hidden(&self) -> bool {
+        self.is_hidden.is_some() || self.with_hidden
+    }
+
+    /// upstream's filters of `getAllForUser` on the person `table`, as `and ...` conditions.
+    fn filters(&self, sql: &mut Sql, table: &str, owner: &str) -> String {
+        let mut conditions = String::new();
+        if self.shared_by_id.is_some() || self.shared_with_id.is_some() {
+            let mut share = String::new();
+            if let Some(by) = self.shared_by_id {
+                share.push_str(&format!(r#" and "person_user"."sharedById" = {}::uuid"#, sql.param(by)));
+            }
+            if let Some(with) = self.shared_with_id {
+                share.push_str(&format!(r#" and "person_user"."sharedWithId" = {}::uuid"#, sql.param(with)));
+            }
+            conditions.push_str(&format!(
+                r#" and exists (select from "person_user" where "person_user"."personGroupId" = {table}."personGroupId"
+                  and ("person_user"."sharedById" = {owner}::uuid or "person_user"."sharedWithId" = {owner}::uuid){share})"#
+            ));
+        }
+        if let Some(favorite) = self.is_favorite {
+            conditions.push_str(&format!(r#" and {table}."isFavorite" = {}::boolean"#, sql.param(favorite)));
+        }
+        if let Some(hidden) = self.is_hidden {
+            conditions.push_str(&format!(r#" and {table}."isHidden" = {}::boolean"#, sql.param(hidden)));
+        }
+        conditions
     }
 }
 
@@ -103,10 +146,10 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
         closest = Some(face.ok_or_else(|| ApiError::not_found_message("Person not found"))?);
     }
 
-    // `getAllForUser`.
+    // `getAllForUser`, gallery's order on upstream's faces: the viewer's own, their partners' and those of
+    // albums shared with them.
     let mut sql = Sql::default();
     let owner = sql.param(user);
-    let pet = dto.kind.as_deref() == Some("pet");
     let order = match closest {
         Some(face) => {
             let face = sql.param(face);
@@ -116,14 +159,41 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
             )
         }
         None => r#"NULLIF(BTRIM(person.name), '') is null asc, NULLIF(BTRIM(person.name), '') asc nulls last,
-          CASE WHEN NULLIF(BTRIM(person.name), '') IS NULL THEN COUNT("asset_face"."assetId") END desc nulls last,
+          CASE WHEN NULLIF(BTRIM(person.name), '') IS NULL THEN "faces"."faceCount" END desc nulls last,
           "person"."personGroupId""#
             .to_string(),
     };
-    let mut conditions = Vec::new();
-    if !dto.with_hidden {
-        conditions.push(r#""person"."isHidden" = false"#.to_string());
+    let people = people_cte(&mut sql, &owner, &dto);
+    let mut order_name = String::new();
+    if let Some(search) = dto.name.as_deref().filter(|n| !n.is_empty()) {
+        let name = sql.param(search);
+        order_name = format!(r#", f_unaccent("person"."name") <->>> f_unaccent({name}::text)"#);
     }
+    let hidden = if dto.shows_hidden() { "" } else { r#" where "person"."isHidden" = false"# };
+    let (limit, offset) = (sql.param(dto.size + 1), sql.param((dto.page - 1) * dto.size));
+    sql.push(&format!(
+        r#"with {people}
+        select {person} from "people" as "person" inner join "faces" on "faces"."personGroupId" = "person"."personGroupId"{hidden}
+        order by "person"."isHidden" asc, "person"."isFavorite" desc, {order}{order_name}
+        limit {limit}::int offset {offset}::int"#,
+        person = person_json_shared(r#""person""#, &owner),
+    ));
+    let mut items = sql.json_rows(db).await?;
+    let has_next_page = items.len() as i64 > dto.size;
+    items.truncate(dto.size as usize);
+
+    let (total, hidden) = number_of_people(db, user, &dto).await?;
+    Ok(json!({
+        "people": items.iter().map(map).collect::<Vec<_>>(),
+        "hasNextPage": has_next_page,
+        "total": total,
+        "hidden": hidden}))
+}
+
+/// the viewer's people with their face counts, the ctes `faces` and `people` of `getAllForUser`.
+fn people_cte(sql: &mut Sql, owner: &str, dto: &PersonSearch) -> String {
+    let pet = dto.kind.as_deref() == Some("pet");
+    let mut conditions = Vec::new();
     if let Some(kind) = &dto.kind {
         conditions.push(format!("{} = {}", person_sidecar::kind(r#""person""#), sql.param(kind)));
     }
@@ -134,85 +204,41 @@ pub async fn get_all(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Perso
                 .to_string(),
         );
     }
-    let mut order_name = String::new();
     if let Some(search) = &dto.name {
         let name = sql.param(search);
         conditions.push(format!(r#"f_unaccent("person"."name") %> f_unaccent({name}::text)"#));
-        if !search.is_empty() {
-            order_name = format!(r#", f_unaccent("person"."name") <->>> f_unaccent({name}::text)"#);
-        }
     }
     let extra = conditions.iter().map(|c| format!(" and {c}")).collect::<String>();
+    let filters = dto.filters(sql, r#""person""#, owner);
     let pet_having = if pet { format!(" or {}", person_sidecar::is_pet(r#""person""#)) } else { String::new() };
-    let (limit, offset) = (sql.param(dto.size + 1), sql.param((dto.page - 1) * dto.size));
-    sql.push(&format!(
-        r#"with "similarity_threshold" as (select set_config('pg_trgm.word_similarity_threshold', '0.5', true) as "thresh")
-        select {person} from "similarity_threshold", "person"
-        inner join "asset_face" on "asset_face"."personGroupId" = "person"."personGroupId"
-        inner join "asset" on "asset_face"."assetId" = "asset"."id" and "asset"."ownerId" = "person"."ownerId"
-          and "asset"."visibility" = 'timeline' and "asset"."deletedAt" is null
-        where "person"."ownerId" = {owner}::uuid and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true{extra}
-        group by "person"."ownerId", "person"."personGroupId"
-        having ("person"."name" != ''{pet_having} or count("asset_face"."assetId") >= COALESCE(
-          (SELECT value -> 'people' ->> 'minimumFaces' FROM user_metadata WHERE "userId" = {owner}::uuid AND key = 'preferences'),
-          '3')::int)
-        order by "person"."isHidden" asc, "person"."isFavorite" desc, {order}{order_name}
-        limit {limit}::int offset {offset}::int"#,
-        person = person_json(r#""person""#),
-    ));
-    let mut items = sql.json_rows(db).await?;
-    let has_next_page = items.len() as i64 > dto.size;
-    items.truncate(dto.size as usize);
-
-    let (total, hidden) = number_of_people(db, user, dto.kind.as_deref(), dto.name.as_deref()).await?;
-    Ok(json!({
-        "people": items.iter().map(map).collect::<Vec<_>>(),
-        "hasNextPage": has_next_page,
-        "total": total,
-        "hidden": hidden}))
+    format!(
+        r#""similarity_threshold" as (select set_config('pg_trgm.word_similarity_threshold', '0.5', true) as "thresh"),
+        "faces" as (
+          select "asset_face"."personGroupId", count(*) as "faceCount" from "asset_face"
+          where "asset_face"."personGroupId" in (select "person"."personGroupId" from "person" where "person"."ownerId" = {owner}::uuid)
+            and {visible}
+          group by "asset_face"."personGroupId"
+        ),
+        "people" as (
+          select "person".* from "similarity_threshold", "person"
+          inner join "faces" on "faces"."personGroupId" = "person"."personGroupId"
+          where "person"."ownerId" = {owner}::uuid{extra}{filters}
+            and ("person"."name" != ''{pet_having} or "faces"."faceCount" >= {minimum})
+        )"#,
+        visible = visible_face(owner),
+        minimum = minimum_faces(owner),
+    )
 }
 
-/// `getNumberOfPeople`.
-async fn number_of_people(
-    db: &mut imora_core::db::Db,
-    user: Uuid,
-    kind: Option<&str>,
-    name: Option<&str>,
-) -> ApiResult<(i64, i64)> {
+/// `getNumberOfPeople`, the totals of `getAllForUser`.
+async fn number_of_people(db: &mut imora_core::db::Db, user: Uuid, dto: &PersonSearch) -> ApiResult<(i64, i64)> {
     let mut sql = Sql::default();
     let owner = sql.param(user);
-    let kind = sql.param(kind.unwrap_or_default());
-    let minimum = minimum_faces(&owner);
-    let name = match name {
-        Some(name) => format!(r#" AND f_unaccent("person"."name") %> f_unaccent({}::text)"#, sql.param(name)),
-        None => String::new(),
-    };
+    let people = people_cte(&mut sql, &owner, dto);
     sql.push(&format!(
-        r#"WITH "similarity_threshold" AS (SELECT set_config('pg_trgm.word_similarity_threshold', '0.5', true) AS "thresh"),
-        "eligible_people" AS (
-          SELECT "person"."personGroupId", "person"."isHidden"
-          FROM "similarity_threshold", "person"
-          INNER JOIN "asset_face" ON "asset_face"."personGroupId" = "person"."personGroupId"
-          INNER JOIN "asset" ON "asset"."id" = "asset_face"."assetId"
-          WHERE "person"."ownerId" = {owner}::uuid
-            AND "asset"."visibility" = 'timeline'
-            AND "asset"."deletedAt" IS NULL
-            AND "asset_face"."deletedAt" IS NULL
-            AND "asset_face"."isVisible" = true
-            AND ({kind}::text = '' OR {person_kind} = {kind}::text)
-            AND ({kind}::text <> 'pet' OR EXISTS (
-              SELECT 1 FROM "asset_face" "pet_face"
-              INNER JOIN "pet_search" ON "pet_search"."faceId" = "pet_face"."id"
-              WHERE "pet_face"."personGroupId" = "person"."personGroupId")){name}
-          GROUP BY "person"."ownerId", "person"."personGroupId"
-          HAVING NULLIF(BTRIM("person"."name"), '') IS NOT NULL
-            OR ({kind}::text = 'pet' AND {person_is_pet})
-            OR COUNT("asset_face"."assetId") >= {minimum}
-        )
-        SELECT json_build_object('total', COUNT(*)::int, 'hidden', COUNT(*) FILTER (WHERE "isHidden" = true)::int)::text
-        FROM "eligible_people""#,
-        person_kind = person_sidecar::kind(r#""person""#),
-        person_is_pet = person_sidecar::is_pet(r#""person""#),
+        r#"with {people}
+        select json_build_object('total', count(*)::int, 'hidden', count(*) filter (where "isHidden" = true)::int)::text
+        from "people""#
     ));
     let row = sql.json_row(db).await?.unwrap_or_default();
     Ok((row["total"].as_i64().unwrap_or(0), row["hidden"].as_i64().unwrap_or(0)))
@@ -220,7 +246,9 @@ async fn number_of_people(
 
 /// `accessible_faces` and `accessible_profiles` for a viewer without timeline spaces, restricted
 /// to the identities in `identities` when set.
-fn accessible_ctes(user: &str, kind: &str) -> String {
+fn accessible_ctes(user: &str, kind: &str, person_filters: &str) -> String {
+    // a space person has no sharing or favorite of its own, the filters keep it out.
+    let spaces = if person_filters.is_empty() { "" } else { " AND false" };
     format!(
         r#"timeline_spaces AS (
           SELECT "spaceId" FROM shared_space_member WHERE "userId" = {user}::uuid AND "showInTimeline" = true
@@ -235,7 +263,7 @@ fn accessible_ctes(user: &str, kind: &str) -> String {
             AND asset."deletedAt" IS NULL
             AND asset."isOffline" = false
             AND asset.visibility = 'timeline'
-            AND ({own})
+            AND {own}
         ),
         embedded_pet_identities AS (
           SELECT DISTINCT face_identity_face."identityId"
@@ -247,7 +275,7 @@ fn accessible_ctes(user: &str, kind: &str) -> String {
             person."personGroupId" AS "profileId", {person_kind} AS type, 0 AS "profileRank"
           FROM person
           INNER JOIN person_identity ON person_identity."personGroupId" = person."personGroupId"
-          WHERE person."ownerId" = {user}::uuid
+          WHERE person."ownerId" = {user}::uuid{person_filters}
             AND EXISTS (SELECT 1 FROM accessible_faces WHERE accessible_faces."identityId" = person_identity."identityId")
             AND ({kind}::text = '' OR {person_kind} = {kind}::text)
             AND ({kind}::text <> 'pet' OR person_identity."identityId" IN (SELECT "identityId" FROM embedded_pet_identities))
@@ -261,7 +289,7 @@ fn accessible_ctes(user: &str, kind: &str) -> String {
           INNER JOIN timeline_spaces ON timeline_spaces."spaceId" = shared_space_person."spaceId"
           LEFT JOIN shared_space_person_alias ON shared_space_person_alias."personId" = shared_space_person.id
             AND shared_space_person_alias."userId" = {user}::uuid
-          WHERE shared_space_person."identityId" IS NOT NULL
+          WHERE shared_space_person."identityId" IS NOT NULL{spaces}
             AND EXISTS (SELECT 1 FROM shared_space_person_face
               INNER JOIN asset_face AS profile_face ON profile_face.id = shared_space_person_face."assetFaceId"
               WHERE shared_space_person_face."personId" = shared_space_person.id
@@ -270,7 +298,7 @@ fn accessible_ctes(user: &str, kind: &str) -> String {
             AND ({kind}::text = '' OR shared_space_person.type = {kind}::text)
             AND ({kind}::text <> 'pet' OR shared_space_person."identityId" IN (SELECT "identityId" FROM embedded_pet_identities))
         )"#,
-        own = own_asset(user),
+        own = viewer_face(user),
         person_kind = person_sidecar::kind("person"),
     )
 }
@@ -292,9 +320,11 @@ async fn accessible_page(
     minimum: i64,
     search: &str,
     with_totals: bool,
+    filters: Option<&PersonSearch>,
 ) -> ApiResult<(Vec<PageRow>, i64, i64)> {
     let mut sql = Sql::default();
     let owner = sql.param(user);
+    let person_filters = filters.map(|dto| dto.filters(&mut sql, "person", &owner)).unwrap_or_default();
     let kind = sql.param(kind);
     let (hidden, name, pattern) = (sql.param(with_hidden), sql.param(search), sql.param(format!("%{search}%")));
     let (minimum, limit, offset) = (sql.param(minimum), sql.param(limit), sql.param(offset));
@@ -372,7 +402,7 @@ async fn accessible_page(
         SELECT json_build_object('identityId', page_rows."identityId", 'visibleAssetCount', page_rows."visibleAssetCount"{columns})::text
         {from}
         ORDER BY page_rows.ord"#,
-        ctes = accessible_ctes(&owner, &kind),
+        ctes = accessible_ctes(&owner, &kind, &person_filters),
     ));
     let rows = sql.json_rows(db).await?;
     let total = rows.first().and_then(|r| r["total"].as_i64()).unwrap_or(0);
@@ -434,12 +464,12 @@ pub async fn hydrate(
                   INNER JOIN asset_face ON asset_face.id = face_identity_face."assetFaceId"
                   INNER JOIN asset ON asset.id = asset_face."assetId"
                   WHERE asset_face."deletedAt" IS NULL AND asset_face."isVisible" = true AND asset."deletedAt" IS NULL
-                    AND asset."isOffline" = false AND asset.visibility = 'timeline' AND ({own})
+                    AND asset."isOffline" = false AND asset.visibility = 'timeline' AND {own}
                 ),
                 asset_counts AS (
                   SELECT "identityId", COUNT(DISTINCT "assetId") AS "numberOfAssets" FROM accessible_faces GROUP BY "identityId"
                 ),"#,
-                own = own_asset(&owner)
+                own = viewer_face(&owner)
             ),
             r#"WHERE EXISTS (SELECT 1 FROM accessible_faces WHERE accessible_faces."identityId" = profiles."identityId")"#
                 .to_string(),
@@ -455,6 +485,7 @@ pub async fn hydrate(
         {faces_cte}
         profiles AS (
           SELECT 'user-person'::text AS "profileType", person."personGroupId" AS "profileId", NULL::uuid AS "spaceId",
+            person."personGroupId" AS "personGroupId",
             person_identity."identityId", person.name, person."birthDate",
             CASE WHEN person."birthDate" IS NOT NULL THEN 'manual' ELSE 'none' END AS "birthDateSource",
             person."updatedAt" AS "birthDateSourceUpdatedAt", person."thumbnailPath", person."isHidden",
@@ -466,6 +497,7 @@ pub async fn hydrate(
           WHERE person."ownerId" = {owner}::uuid AND ({hidden}::boolean OR person."isHidden" = false)
           UNION ALL
           SELECT 'space-person'::text AS "profileType", shared_space_person.id AS "profileId", shared_space_person."spaceId",
+            NULL::uuid AS "personGroupId",
             shared_space_person."identityId",
             COALESCE(NULLIF(shared_space_person_alias.alias, ''), shared_space_person.name, '') AS name,
             shared_space_person."birthDate", shared_space_person."birthDateSource",
@@ -506,7 +538,7 @@ pub async fn hydrate(
           'thumbnailPath', primary_profiles."thumbnailPath", 'isHidden', primary_profiles."isHidden",
           'isFavorite', primary_profiles."isFavorite", 'color', primary_profiles.color,
           'updatedAt', {updated}, 'type', primary_profiles.type, 'species', primary_profiles.species,
-          'numberOfAssets', {count_column})::text
+          'numberOfAssets', {count_column}, {sharing})::text
         FROM requested_identities
         INNER JOIN ranked_profiles AS primary_profiles ON primary_profiles."identityId" = requested_identities."identityId"
           AND primary_profiles.primary_rn = 1
@@ -519,6 +551,7 @@ pub async fn hydrate(
         updated = iso_sql(r#"primary_profiles."updatedAt""#),
         person_kind = person_sidecar::kind("person"),
         person_species = person_sidecar::species("person"),
+        sharing = super::sharing::sharing_fields("primary_profiles", &owner),
     ));
     Ok(sql.json_rows(db).await?.iter().map(map_accessible).collect())
 }
@@ -555,7 +588,12 @@ fn map_accessible(row: &Value) -> Value {
     out.insert("numberOfAssets".into(), json!(row["numberOfAssets"].as_i64().unwrap_or(0)));
     out.insert("type".into(), if row["type"].is_null() { json!("person") } else { row["type"].clone() });
     out.insert("species".into(), row["species"].clone());
-    Value::Object(out)
+    for key in ["otherPeople", "sharedBy", "sharedWith"] {
+        out.insert(key.into(), if row[key].is_array() { row[key].clone() } else { json!([]) });
+    }
+    let mut out = Value::Object(out);
+    super::sharing::map_sharing(&mut out);
+    out
 }
 
 /// `getAccessiblePeople`.
@@ -565,8 +603,19 @@ async fn accessible_people(db: &mut imora_core::db::Db, user: Uuid, dto: &Person
     let minimum = user_minimum_faces(db, user).await?;
     let kind = dto.kind.clone().unwrap_or_default();
     let search = dto.name.clone().unwrap_or_default();
-    let (mut rows, total, hidden) =
-        accessible_page(db, user, dto.with_hidden, &kind, size + 1, (page - 1) * size, minimum, &search, true).await?;
+    let (mut rows, total, hidden) = accessible_page(
+        db,
+        user,
+        dto.shows_hidden(),
+        &kind,
+        size + 1,
+        (page - 1) * size,
+        minimum,
+        &search,
+        true,
+        Some(dto),
+    )
+    .await?;
     let has_next_page = rows.len() as i64 > size;
     rows.truncate(size as usize);
     let identities: Vec<Uuid> = rows.iter().map(|r| r.identity).collect();
@@ -587,7 +636,8 @@ pub async fn search(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Search
     let user = auth.user.id;
     if dto.with_shared_spaces {
         let minimum = SystemConfig::load(db).await?.machine_learning.facial_recognition.min_faces as i64;
-        let (rows, _, _) = accessible_page(db, user, dto.with_hidden, "", 50, 0, minimum, &dto.name, false).await?;
+        let (rows, _, _) =
+            accessible_page(db, user, dto.with_hidden, "", 50, 0, minimum, &dto.name, false, None).await?;
         if has_timeline_spaces(db, user).await? {
             return Err(ApiError::unsupported("people across shared spaces"));
         }
@@ -622,7 +672,7 @@ pub async fn search(db: &mut imora_core::db::Db, auth: &AuthContext, dto: Search
           and (f_unaccent("person"."name") ILIKE '%' || f_unaccent({name}::text) || '%' OR f_unaccent("person"."name") %> f_unaccent({name}::text))
           {hidden}{locked}
         order by f_unaccent("person"."name") <->>> f_unaccent({name}::text) limit 100"#,
-        person = person_json(r#""person""#),
+        person = person_json_shared(r#""person""#, &owner),
     ));
     Ok(Value::Array(sql.json_rows(db).await?.iter().map(map).collect()))
 }
@@ -862,6 +912,20 @@ async fn space_profile_identity(db: &mut imora_core::db::Db, user: Uuid, profile
     Ok(sql.uuids_column(db).await?.into_iter().next())
 }
 
+/// the person of a group a viewer without their own row reaches through a space: the row of an owner with faces
+/// in the group, the oldest first.
+async fn face_owner_person(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Option<Value>> {
+    let mut sql = Sql::default();
+    let id = sql.param(id);
+    sql.push(&format!(
+        r#"select {} from "person" where "person"."personGroupId" = {id}::uuid
+        order by exists (select from "asset_face" where "asset_face"."personGroupId" = "person"."personGroupId"
+          and "asset_face"."ownerId" = "person"."ownerId") desc, "person"."createdAt", "person"."ownerId" limit 1"#,
+        person_json(r#""person""#)
+    ));
+    sql.json_row(db).await
+}
+
 fn denied() -> ApiError {
     ApiError::bad_request("Not found or no person.read access")
 }
@@ -871,13 +935,15 @@ pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid) -> A
     let user = auth.user.id;
     let granted = access::check(db, auth, Permission::PersonRead, &HashSet::from([id])).await?;
     if granted.contains(&id) {
-        let person = find_or_fail(db, id).await?;
+        let person = match find_shared(db, user, id).await? {
+            Some(person) => person,
+            None => face_owner_person(db, id).await?.ok_or_else(|| ApiError::bad_request("Person not found"))?,
+        };
         let mut response = map(&person);
         if let Some(identity) = uuid_of(&person["identityId"])
             && let Some(resolved) = hydrate(db, user, &[identity], None, false).await?.into_iter().next()
         {
-            response["name"] = resolved["name"].clone();
-            response["birthDate"] = resolved["birthDate"].clone();
+            super::edit::overlay(&mut response, &resolved);
         }
         return Ok(response);
     }
@@ -892,25 +958,26 @@ pub async fn person_statistics(db: &mut imora_core::db::Db, auth: &AuthContext, 
     let user = auth.user.id;
     let granted = access::check(db, auth, Permission::PersonRead, &HashSet::from([id])).await?;
     let identity = if granted.contains(&id) {
-        let person = find_or_fail(db, id).await?;
+        let person = match find(db, user, id).await? {
+            Some(person) => person,
+            None => face_owner_person(db, id).await?.ok_or_else(|| ApiError::bad_request("Person not found"))?,
+        };
         match uuid_of(&person["identityId"]) {
             Some(identity) => identity,
             None if person["ownerId"].as_str() != Some(&user.to_string()) => {
                 return Err(ApiError::unsupported("statistics of people reached through a shared space"));
             }
             None => {
+                // upstream's `getStatistics`: the viewer's faces of the group on their photos, their partners' and
+                // those of albums shared with them.
                 let mut sql = Sql::default();
-                let (owner, viewer, group) = (sql.param(user), sql.param(user), sql.param(id));
+                let (owner, group) = (sql.param(user), sql.param(id));
                 sql.push(&format!(
                     r#"select json_build_object('assets', count(distinct("asset"."id")), 'faces', count(distinct("asset_face"."id")))::text
                     from "asset_face" inner join "asset" on "asset"."id" = "asset_face"."assetId"
                     where "asset"."visibility" = 'timeline' and "asset"."deletedAt" is null and "asset"."isOffline" = false
-                      and ("asset"."ownerId" = {owner}::uuid or exists (select 1 as "exists" from "album_asset"
-                        inner join "album" on "album"."id" = "album_asset"."albumId" and "album"."deletedAt" is null
-                        inner join "album_user" on "album_user"."albumId" = "album"."id" and "album_user"."userId" = {viewer}::uuid
-                        where "album_asset"."assetId" = "asset"."id"))
-                      and "asset_face"."deletedAt" is null and "asset_face"."isVisible" is true
-                      and "asset_face"."personGroupId" = {group}::uuid"#
+                      and {visible} and "asset_face"."personGroupId" = {group}::uuid"#,
+                    visible = visible_face(&owner),
                 ));
                 let row = sql.json_row(db).await?.unwrap_or_default();
                 return Ok(
@@ -934,19 +1001,66 @@ pub async fn person_statistics(db: &mut imora_core::db::Db, auth: &AuthContext, 
           INNER JOIN asset ON asset.id = asset_face."assetId"
           WHERE face_identity_face."identityId" = {identity}::uuid AND asset_face."deletedAt" IS NULL
             AND asset_face."isVisible" = true AND asset."deletedAt" IS NULL AND asset."isOffline" = false
-            AND asset.visibility = 'timeline' AND ({own})
+            AND asset.visibility = 'timeline' AND {own}
         )
         SELECT json_build_object('assets', COUNT(DISTINCT "assetId")::int, 'faces', COUNT(DISTINCT "faceId")::int)::text
         FROM selected_faces"#,
-        own = own_asset(&owner),
+        own = viewer_face(&owner),
     ));
     let row = sql.json_row(db).await?.unwrap_or_default();
     Ok(json!({ "assets": row["assets"].as_i64().unwrap_or(0), "faces": row["faces"].as_i64().unwrap_or(0) }))
 }
 
-/// the faces a person's representative can be picked from, `getRepresentativeFaces`.
-pub fn representative_faces_sql(sql: &mut Sql, person: Uuid, elevated: bool, face: Option<Uuid>) -> String {
-    let person = sql.param(person);
+/// the portrait `GET /people/:id/thumbnail` sends: the viewer's own, else one of an owner who shared the person with
+/// them, upstream's `getForThumbnail`, else for a viewer through a space the face owner's. a portrait cropped from
+/// a locked photo is refused, unless it is the viewer's own and their session is unlocked.
+pub async fn thumbnail_path(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid) -> ApiResult<Option<String>> {
+    let user = auth.user.id;
+    let ids = HashSet::from([id]);
+    let is_owner = !access::person_owner(db, user, &ids).await?.is_empty();
+    if !is_owner && !access::person_space(db, user, &ids, false).await?.contains(&id) {
+        return Err(denied());
+    }
+    let mut sql = Sql::default();
+    let (group, viewer) = (sql.param(id), sql.param(user));
+    sql.push(&format!(
+        r#"select json_build_object('owner', "person"."ownerId", 'path', "person"."thumbnailPath")::text from "person"
+        where "person"."personGroupId" = {group}::uuid and ("person"."ownerId" = {viewer}::uuid
+          or exists (select from "person_user" where "person_user"."personGroupId" = "person"."personGroupId"
+            and "person_user"."sharedById" = "person"."ownerId" and "person_user"."sharedWithId" = {viewer}::uuid)
+          or not exists (select from "person" as "own" where "own"."personGroupId" = {group}::uuid and "own"."ownerId" = {viewer}::uuid))
+        order by "person"."ownerId" = {viewer}::uuid desc, "person"."thumbnailPath" = '' asc,
+          exists (select from "person_user" where "person_user"."personGroupId" = "person"."personGroupId"
+            and "person_user"."sharedById" = "person"."ownerId" and "person_user"."sharedWithId" = {viewer}::uuid) desc,
+          "person"."createdAt", "person"."ownerId""#
+    ));
+    let rows = sql.json_rows(db).await?;
+    let own_path = rows.iter().find(|row| uuid_of(&row["owner"]) == Some(user)).and_then(|row| row["path"].as_str());
+    let chosen = match own_path.filter(|path| !path.is_empty()) {
+        Some(_) => rows.iter().find(|row| uuid_of(&row["owner"]) == Some(user)),
+        None => rows
+            .iter()
+            .find(|row| uuid_of(&row["owner"]) != Some(user) && row["path"].as_str().is_some_and(|p| !p.is_empty())),
+    };
+    let Some(row) = chosen else { return Ok(None) };
+    let owner = uuid_of(&row["owner"]).unwrap_or_default();
+    let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
+    if !(owner == user && elevated) && !access::person_unlocked_thumbnail(db, owner, id).await? {
+        return Err(denied());
+    }
+    Ok(row["path"].as_str().map(str::to_string))
+}
+
+/// the faces a person's representative can be picked from, `getRepresentativeFaces`, of the viewer's person and
+/// on photos the viewer sees.
+pub fn representative_faces_sql(
+    sql: &mut Sql,
+    person: Uuid,
+    viewer: Uuid,
+    elevated: bool,
+    face: Option<Uuid>,
+) -> String {
+    let (person, viewer) = (sql.param(person), sql.param(viewer));
     let face = face.map(|face| format!(r#" and "asset_face"."id" = {}::uuid"#, sql.param(face))).unwrap_or_default();
     let locked = if elevated || !face.is_empty() { "" } else { r#" and "asset"."visibility" != 'locked'"# };
     format!(
@@ -955,26 +1069,26 @@ pub fn representative_faces_sql(sql: &mut Sql, person: Uuid, elevated: bool, fac
           select "face_identity_face"."assetFaceId" from "face_identity_face"
           where "face_identity_face"."assetFaceId" = "asset_face"."id" and "face_identity_face"."identityId" = {identity}))
         inner join "asset" on "asset"."id" = "asset_face"."assetId"
-        where "person"."personGroupId" = {person}::uuid{face} and "asset_face"."deletedAt" is null
+        where "person"."personGroupId" = {person}::uuid and "person"."ownerId" = {viewer}::uuid{face}
+          and "asset_face"."deletedAt" is null and {scope}
           and "asset_face"."isVisible" = true and "asset"."deletedAt" is null and "asset"."isOffline" = false
           and not exists (select "face_identity_face"."assetFaceId" from "face_identity_face"
             where "face_identity_face"."assetFaceId" = "asset_face"."id"
               and face_identity_face."identityId" IS DISTINCT FROM {identity}){locked}"#,
         identity = person_sidecar::identity_id(r#""person""#),
+        scope = viewer_face(&viewer),
     )
 }
 
 /// `getFacesForPicker`.
 pub async fn faces(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, dto: FacePage) -> ApiResult<Value> {
     access::require(db, auth, Permission::PersonRead, &[id]).await?;
-    let person = find_or_fail(db, id).await?;
-    let owner = access::person_owner(db, auth.user.id, &HashSet::from([id])).await?;
-    if !owner.contains(&id) {
+    let Some(person) = find(db, auth.user.id, id).await? else {
         return Err(ApiError::unsupported("faces of people reached through a shared space"));
-    }
+    };
     let elevated = auth.session.as_ref().is_some_and(|s| s.has_elevated_permission);
     let mut sql = Sql::default();
-    let from = representative_faces_sql(&mut sql, id, elevated, None);
+    let from = representative_faces_sql(&mut sql, id, auth.user.id, elevated, None);
     let (limit, offset) = (sql.param(dto.size + 1), sql.param((dto.page - 1) * dto.size));
     sql.push(&format!(
         r#"select json_build_object('id', "asset_face"."id", 'assetId', "asset_face"."assetId",

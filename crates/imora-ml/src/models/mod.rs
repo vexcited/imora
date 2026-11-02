@@ -1,6 +1,7 @@
 // `get_model_class` and the models themselves, each loaded on first use.
 
 pub mod clip;
+pub mod depth;
 pub mod face;
 pub mod ocr;
 pub mod pet;
@@ -56,6 +57,7 @@ pub enum Model {
     TextRecognizer(ocr::Recognizer),
     PetDetector(pet::Detector),
     PetRecognizer(pet::Recognizer),
+    DepthEstimator(depth::Estimator),
 }
 
 /// which python class serves this name, type and task.
@@ -70,6 +72,7 @@ pub enum Class {
     TextRecognizer,
     PetDetector,
     PetRecognizer,
+    DepthEstimator,
 }
 
 impl Class {
@@ -86,6 +89,7 @@ impl Class {
             (Some(Source::Paddle), Kind::Recognition, Task::Ocr) => Class::TextRecognizer,
             (Some(Source::Rfdetr), Kind::Detection, Task::PetDetection) => Class::PetDetector,
             (Some(Source::PetRecognition), Kind::Recognition, Task::PetDetection) => Class::PetRecognizer,
+            (Some(Source::DepthAnything), Kind::Depth, Task::DepthEstimation) => Class::DepthEstimator,
             _ => return Err(anyhow!("Unknown model combination: {source:?}, {}, {}", kind.as_str(), task.as_str())),
         })
     }
@@ -101,11 +105,15 @@ impl Class {
     }
 }
 
-/// `_cache_dir_default`: `<cache folder>/<task>/<clean name>/<revision>`, gallery's pet models without
-/// the revision, as they only have `main`.
+/// `_cache_dir_default`: `<cache folder>/<task>/<clean name>/<revision>`, gallery's pet and depth models
+/// without the revision, as they only have `main`.
 pub fn cache_dir(settings: &Settings, name: &str, task: Task) -> PathBuf {
     let cache_dir = settings.cache_folder.join(task.as_str()).join(clean_name(name));
-    if task == Task::PetDetection { cache_dir } else { cache_dir.join(crate::MODEL_REVISION) }
+    if matches!(task, Task::PetDetection | Task::DepthEstimation) {
+        cache_dir
+    } else {
+        cache_dir.join(crate::MODEL_REVISION)
+    }
 }
 
 /// `InferenceModel.download` then `load`, the files fetched when missing.
@@ -119,7 +127,8 @@ pub async fn load(
     let class = Class::of(name, kind, task)?;
     let cache_dir = cache_dir(settings, name, task);
     let model_dir = cache_dir.join(kind.as_str());
-    let mut model_path = model_dir.join("model.onnx");
+    let int8 = class == Class::DepthEstimator && depth::int8(name, settings)?;
+    let mut model_path = model_dir.join(if int8 { depth::INT8_FILE } else { "model.onnx" });
     // pet detection also accepts `<name>.onnx` at the cache root.
     if class == Class::PetDetector
         && !model_path.is_file()
@@ -137,6 +146,10 @@ pub async fn load(
         match class {
             Class::PetDetector | Class::PetRecognizer => {
                 download::snapshot(&format!("open-noodle/{model}"), "main", &cache_dir).await?
+            }
+            Class::DepthEstimator => {
+                let unused = if int8 { "/model.onnx" } else { "/model_int8.onnx" };
+                download::snapshot_ignoring(&format!("open-noodle/{model}"), "main", &cache_dir, &[unused]).await?
             }
             _ => {
                 let repo = format!("{}/{model}", settings.model_organization);
@@ -166,6 +179,7 @@ pub async fn load(
             }
             Class::PetDetector => Model::PetDetector(pet::Detector::load(&model_path, &settings)?),
             Class::PetRecognizer => Model::PetRecognizer(pet::Recognizer::load(&model_path, &settings)?),
+            Class::DepthEstimator => Model::DepthEstimator(depth::Estimator::load(&model_path, &settings)?),
         })
     })
     .await?
@@ -179,6 +193,7 @@ impl Model {
             Model::FaceRecognizer(model) => model.warm(),
             Model::TextDetector(model) => model.warm(),
             Model::TextRecognizer(model) => model.warm(),
+            Model::DepthEstimator(model) => model.warm(),
             _ => Ok(()),
         }
     }
@@ -208,6 +223,7 @@ impl Model {
                 Some(Produced::Pets(pets)) => model.predict(payload, pets),
                 _ => Err(anyhow!("pet recognition needs detected pets")),
             },
+            Model::DepthEstimator(model) => model.predict(payload),
         }
     }
 }

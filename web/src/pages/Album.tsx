@@ -24,6 +24,7 @@ import Spinner from "../components/Spinner";
 import { toast } from "../components/Toast";
 import { downloadArchive, formatBytes } from "../sharing/api";
 import { getMe } from "../queries";
+import FavoriteButton from "../timeline/FavoriteButton";
 import { createSelection } from "../timeline/selection";
 import Timeline from "../timeline/Timeline";
 import { albumUploaded, pickFiles, uploadFiles } from "../upload/uploads";
@@ -352,6 +353,13 @@ export default function Album() {
                 <IconDownload class="size-4.5" />
                 <span class="hidden sm:inline">Download</span>
               </button>
+              <FavoriteButton
+                selected={picked.assets()}
+                onDone={() => {
+                  picked.clear();
+                  viewer.refresh();
+                }}
+              />
               <Show when={canEdit() && picked.count() === 1}>
                 <button class="btn-quiet" onClick={setCover}>
                   <IconPhoto class="size-4.5" />

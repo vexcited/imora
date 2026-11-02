@@ -1,5 +1,5 @@
 //! gallery's machine learning service (`immich_ml`), run by the `imora-ml` binary: the same
-//! `/predict` api over clip, faces, ocr and pets, on the same onnx runtime and models.
+//! `/predict` api over clip, faces, ocr, pets and depth, on the same onnx runtime and models.
 
 pub mod constants;
 pub mod contours;
@@ -25,6 +25,7 @@ pub enum Task {
     PetDetection,
     Clip,
     Ocr,
+    DepthEstimation,
 }
 
 impl Task {
@@ -34,6 +35,7 @@ impl Task {
             "pet-detection" => Task::PetDetection,
             "clip" => Task::Clip,
             "ocr" => Task::Ocr,
+            "depth-estimation" => Task::DepthEstimation,
             _ => return None,
         })
     }
@@ -44,6 +46,7 @@ impl Task {
             Task::PetDetection => "pet-detection",
             Task::Clip => "clip",
             Task::Ocr => "ocr",
+            Task::DepthEstimation => "depth-estimation",
         }
     }
 }
@@ -55,6 +58,7 @@ pub enum Kind {
     Recognition,
     Textual,
     Visual,
+    Depth,
 }
 
 impl Kind {
@@ -64,6 +68,7 @@ impl Kind {
             "recognition" => Kind::Recognition,
             "textual" => Kind::Textual,
             "visual" => Kind::Visual,
+            "depth" => Kind::Depth,
             _ => return None,
         })
     }
@@ -74,6 +79,7 @@ impl Kind {
             Kind::Recognition => "recognition",
             Kind::Textual => "textual",
             Kind::Visual => "visual",
+            Kind::Depth => "depth",
         }
     }
 }
@@ -88,6 +94,7 @@ pub mod schemas {
         Paddle,
         PetRecognition,
         Rfdetr,
+        DepthAnything,
     }
 }
 

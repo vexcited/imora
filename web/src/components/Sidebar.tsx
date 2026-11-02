@@ -47,6 +47,7 @@ export const USER_SETTINGS: Child[] = [
   { href: "/user-settings/api-keys", label: "API keys" },
   { href: "/user-settings/notifications", label: "Notifications" },
   { href: "/user-settings/preferences", label: "Preferences" },
+  { href: "/user-settings/sharing", label: "Sharing" },
 ];
 
 export const ADMIN_SETTINGS: Child[] = [

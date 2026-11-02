@@ -22,6 +22,9 @@ impl Dto for AdminConfig {
         let input = v.input();
         let mut parser = zod::Parser::default();
         let parsed = parser.parse(schema(), Some(&input), &[]);
+        if parser.thrown() {
+            return Self(Value::Null);
+        }
         v.extend_issues(parser.into_issues());
         Self(parsed.unwrap_or(Value::Null))
     }
@@ -189,6 +192,9 @@ fn number(value: &Value) -> String {
 /// `updateAdminConfig`'s write: validate, store what differs from the defaults, and answer the config
 /// before and after, the latter read back from the row whose jsonb keys come out in postgres' order.
 pub async fn save(db: &mut crate::db::Db, config: AdminConfig) -> ApiResult<(Value, Value)> {
+    if config.0.is_null() {
+        return Err(ApiError::bad_request("Validation failed"));
+    }
     if std::env::var("IMORA_CONFIG_FILE").is_ok_and(|file| !file.is_empty()) {
         return Err(ApiError::bad_request("Cannot update configuration while IMORA_CONFIG_FILE is in use"));
     }

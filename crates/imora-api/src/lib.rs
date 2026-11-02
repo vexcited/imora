@@ -8,6 +8,8 @@ mod api_keys;
 mod asset_files;
 pub(crate) mod assets;
 mod auth;
+mod cleanup;
+mod cluster_groups;
 mod config;
 mod download;
 mod duplicates;
@@ -19,6 +21,7 @@ mod map;
 mod memories;
 mod notifications;
 mod oauth;
+mod passkeys;
 mod people;
 mod queues;
 mod root;
@@ -58,6 +61,7 @@ pub fn api() -> Router<AppState> {
         .nest("/users", users::router())
         .nest("/sessions", sessions::router())
         .nest("/api-keys", api_keys::router())
+        .nest("/passkeys", passkeys::router())
         .nest("/timeline", timeline::router())
         .nest("/assets", assets::router())
         .nest("/admin/face-repair", face_repair::router())
@@ -68,8 +72,10 @@ pub fn api() -> Router<AppState> {
         .nest("/trash", trash::router())
         .nest("/stacks", stacks::router())
         .nest("/duplicates", duplicates::router())
+        .nest("/cleanup", cleanup::router())
         .nest("/asset-files", asset_files::router())
         .nest("/people", people::router())
+        .nest("/cluster-groups", cluster_groups::router())
         .nest("/faces", faces::router())
         .nest("/search", search::router())
         .nest("/memories", memories::router())
@@ -122,6 +128,7 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
     let path = path.strip_prefix("/api").unwrap_or(path).trim_end_matches('/');
     let name = match (method.as_str(), path) {
         ("GET", "/.well-known/imora") => "getImoraWellKnown",
+        ("GET", "/.well-known/webauthn") => "getWebAuthnWellKnown",
         ("GET", "/custom.css") => "getCustomCss",
         ("GET", "/queues") => "getQueues",
         ("GET", p) if p.starts_with("/queues/") && p.ends_with("/jobs") => "getQueueJobs",
@@ -197,6 +204,14 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("PATCH", "/api-keys/{id}") => "updateApiKeyV3",
         ("POST", "/api-keys/{id}/rotate") => "rotateApiKey",
         ("DELETE", "/api-keys/{id}") => "deleteApiKey",
+        ("POST", "/passkeys/registration/start") => "startRegistration",
+        ("POST", "/passkeys/registration/finish") => "finishRegistration",
+        ("POST", "/passkeys/authentication/start") => "startAuthentication",
+        ("POST", "/passkeys/authentication/finish") => "finishAuthentication",
+        ("GET", "/passkeys") => "searchPasskeys",
+        ("GET", "/passkeys/{id}") => "getPasskey",
+        ("PATCH", "/passkeys/{id}") => "updatePasskey",
+        ("DELETE", "/passkeys/{id}") => "deletePasskey",
         ("GET", "/timeline/buckets") => "getTimeBuckets",
         ("GET", "/timeline/bucket") => "getTimeBucket",
         ("GET", "/timeline/bucket-covers") => "getTimeBucketCovers",
@@ -228,6 +243,7 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("PATCH", "/assets") => "updateAssetsV3",
         ("DELETE", "/assets") => "deleteAssets",
         ("GET", "/assets/{id}/ocr") => "getAssetOcr",
+        ("GET", "/assets/{id}/depth") => "viewAssetDepth",
         ("GET", "/assets/{id}/video/playback") => "playAssetVideo",
         ("POST", "/admin/face-repair") => "runFaceRepair",
         ("POST", "/admin/face-repair/scan") => "triggerScan",
@@ -266,6 +282,7 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/assets/{id}/trim") => "getAssetTrim",
         ("PUT", "/assets/{id}/trim") => "updateAssetTrim",
         ("DELETE", "/assets/{id}/trim") => "removeAssetTrim",
+        ("PUT", "/assets/favorites") => "updateAssetFavorites",
         ("PUT", "/assets/copy") => "copyAsset",
         ("PUT", "/assets/metadata") => "updateBulkAssetMetadata",
         ("DELETE", "/assets/metadata") => "deleteBulkAssetMetadata",
@@ -299,6 +316,17 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/people/statistics") => "getPeopleStatistics",
         ("GET", "/people/face-statistics") => "getPeopleFaceStatistics",
         ("POST", "/people/merge") => "mergePeople",
+        ("GET", "/people/users") => "getUsersForPeople",
+        ("PUT", "/people/users") => "upsertPeopleUsers",
+        ("DELETE", "/people/users") => "removeUsersFromPeople",
+        ("GET", "/cluster-groups/requests") => "getClusterGroupRequests",
+        ("POST", "/cluster-groups/requests/{id}/accept") => "acceptClusterGroupRequest",
+        ("DELETE", "/cluster-groups/requests/{id}") => "deleteClusterGroupRequest",
+        ("GET", "/cluster-groups/{id}/requests") => "getClusterGroupRequestsForGroup",
+        ("PUT", "/cluster-groups/{id}/requests") => "createClusterGroupRequest",
+        ("GET", "/cluster-groups/{id}/users") => "getClusterGroupUsers",
+        ("POST", "/cluster-groups/{id}/regenerate-people") => "clusterGroupRegeneratePeople",
+        ("POST", "/cluster-groups/{id}/leave") => "leaveClusterGroup",
         ("GET", "/people/{id}") => "getPerson",
         ("PUT", "/people/{id}") => "updatePerson",
         ("PATCH", "/people/{id}") => "updatePersonV3",
@@ -324,6 +352,7 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("POST", "/search/large-assets") => "searchLargeAssets",
         ("POST", "/search/smart") => "searchSmart",
         ("POST", "/search/smart/facets") => "searchSmartFacets",
+        ("POST", "/search/options") => "getSearchOptions",
         ("GET", "/search/explore") => "getExploreData",
         ("GET", "/search/person") => "searchPerson",
         ("GET", "/search/places") => "searchPlaces",
@@ -371,6 +400,15 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/public/config/defaults") => "getPublicConfigDefaults",
         ("POST", "/admin/auth/unlink-all") => "unlinkAllOAuthAccountsAdmin",
         ("POST", "/classification/scan") => "scanClassification",
+        ("GET", "/cleanup/queues/{queue}/count") => "getCleanupQueueCount",
+        ("GET", "/cleanup/trash") => "getCleanupTrash",
+        ("GET", "/cleanup/calendar") => "getCleanupCalendar",
+        ("GET", "/cleanup/rewind/{monthDay}") => "getCleanupRewindYears",
+        ("GET", "/cleanup/rewind/{monthDay}/{year}") => "getCleanupRewindAssets",
+        ("GET", "/cleanup/queues/{queue}") => "getCleanupQueue",
+        ("POST", "/cleanup/commit") => "commitCleanup",
+        ("DELETE", "/cleanup/decisions") => "deleteCleanupDecisions",
+        ("POST", "/cleanup/in-spaces") => "getCleanupAssetsInSpaces",
         ("POST", "/sync/stream") => "getSyncStream",
         ("GET", "/sync/ack") => "getSyncAck",
         ("POST", "/sync/ack") => "sendSyncAck",

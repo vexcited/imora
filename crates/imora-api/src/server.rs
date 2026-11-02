@@ -46,6 +46,7 @@ pub(super) const FEATURES: &[&str] = &[
     "search",
     "sync",
     "hls",
+    "passkeys",
     // imora's own: `POST /assets/uploads` then `PATCH /assets/uploads/{id}` per chunk.
     "chunkedUploads",
 ];
@@ -137,7 +138,9 @@ async fn features(State(state): State<AppState>) -> ApiResult<Json<Value>> {
       "realtimeTranscoding": config.ffmpeg.realtime.enabled,
       "peopleStatistics": false,
       "syncRequestTypes": imora_sync::REQUEST_TYPES.as_slice(),
-      "localTakenRange": true}))
+      "localTakenRange": true,
+      "searchOptions": true,
+      "spatialScene": ml.spatial_scene()}))
 }
 
 #[derive(Serialize)]

@@ -75,6 +75,9 @@ struct Api {
     unpremultiply: unsafe extern "C" fn(*mut VImage, Out, ...) -> c_int,
     extract_area: unsafe extern "C" fn(*mut VImage, Out, c_int, c_int, c_int, c_int, ...) -> c_int,
     bandjoin_const1: unsafe extern "C" fn(*mut VImage, Out, c_double, ...) -> c_int,
+    flatten: unsafe extern "C" fn(*mut VImage, Out, ...) -> c_int,
+    extract_band: unsafe extern "C" fn(*mut VImage, Out, c_int, ...) -> c_int,
+    foreign_find_load: unsafe extern "C" fn(*const c_char) -> *const c_char,
     jpegsave: unsafe extern "C" fn(*mut VImage, *const c_char, ...) -> c_int,
     webpsave: unsafe extern "C" fn(*mut VImage, *const c_char, ...) -> c_int,
     /// missing before libvips 8.11.
@@ -172,6 +175,9 @@ fn bind(lib: Library) -> Result<Api, libloading::Error> {
         unpremultiply: sym!("vips_unpremultiply"),
         extract_area: sym!("vips_extract_area"),
         bandjoin_const1: sym!("vips_bandjoin_const1"),
+        flatten: sym!("vips_flatten"),
+        extract_band: sym!("vips_extract_band"),
+        foreign_find_load: sym!("vips_foreign_find_load"),
         jpegsave: sym!("vips_jpegsave"),
         webpsave: sym!("vips_webpsave"),
         jxlsave: unsafe { lib.get(b"vips_jxlsave\0") }.ok().map(|symbol| *symbol),
@@ -245,6 +251,39 @@ impl Image {
             (api.new_from_buffer)(buffer.as_ptr().cast(), buffer.len(), c"".as_ptr(), c"fail_on".as_ptr(), fail, END)
         };
         wrap(api, ptr, "open buffer")
+    }
+
+    /// the loader libvips picks for a file, like `VipsForeignLoadJpegFile`.
+    pub fn loader(path: &Path) -> Option<String> {
+        let api = api().ok()?;
+        let name = cstring(&path.to_string_lossy()).ok()?;
+        let loader = unsafe { (api.foreign_find_load)(name.as_ptr()) };
+        if loader.is_null() {
+            unsafe { (api.error_clear)() };
+            return None;
+        }
+        Some(unsafe { CStr::from_ptr(loader) }.to_string_lossy().into_owned())
+    }
+
+    /// `jpegload(path, { shrink })`, sharp's jpeg shrink on load.
+    pub fn open_jpeg_shrink(path: &Path, fail_on_error: bool, shrink: c_int) -> anyhow::Result<Self> {
+        let api = api()?;
+        let name = cstring(&path.to_string_lossy())?;
+        let fail = if fail_on_error { FAIL_ON_ERROR } else { FAIL_ON_NONE };
+        let ptr =
+            unsafe { (api.new_from_file)(name.as_ptr(), c"fail_on".as_ptr(), fail, c"shrink".as_ptr(), shrink, END) };
+        wrap(api, ptr, "open")
+    }
+
+    /// `webpload(path, { scale })`, sharp's webp shrink on load.
+    pub fn open_webp_scale(path: &Path, fail_on_error: bool, scale: f64) -> anyhow::Result<Self> {
+        let api = api()?;
+        let name = cstring(&path.to_string_lossy())?;
+        let fail = if fail_on_error { FAIL_ON_ERROR } else { FAIL_ON_NONE };
+        let ptr = unsafe {
+            (api.new_from_file)(name.as_ptr(), c"fail_on".as_ptr(), fail, c"scale".as_ptr(), scale as c_double, END)
+        };
+        wrap(api, ptr, "open")
     }
 
     /// raw 8-bit pixels, interpreted as sRGB for 3 or more bands like sharp's raw input.
@@ -501,6 +540,23 @@ impl Image {
         let mut out = ptr::null_mut();
         let status = unsafe { (api.extract_area)(self.ptr, &mut out, left, top, width, height, END) };
         output(api, status, out, "extract_area")
+    }
+
+    /// `flatten({ background })`.
+    pub fn flatten(&self, background: &[f64]) -> anyhow::Result<Self> {
+        let api = api()?;
+        let array = unsafe { (api.array_double_new)(background.as_ptr(), background.len() as c_int) };
+        let mut out = ptr::null_mut();
+        let status = unsafe { (api.flatten)(self.ptr, &mut out, c"background".as_ptr(), array, END) };
+        unsafe { (api.area_unref)(array) };
+        output(api, status, out, "flatten")
+    }
+
+    pub fn extract_band(&self, band: c_int) -> anyhow::Result<Self> {
+        let api = api()?;
+        let mut out = ptr::null_mut();
+        let status = unsafe { (api.extract_band)(self.ptr, &mut out, band, END) };
+        output(api, status, out, "extract_band")
     }
 
     pub fn bandjoin_const(&self, value: f64) -> anyhow::Result<Self> {

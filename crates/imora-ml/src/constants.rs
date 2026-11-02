@@ -84,6 +84,8 @@ const RFDETR: &[&str] = &["rfdetr-nano", "rfdetr-small"];
 
 const PET_RECOGNITION: &[&str] = &["pet-recognition-base", "pet-recognition-large", "pet-recognition-small"];
 
+const DEPTH_ANYTHING: &[&str] = &["depth-anything-v2-small", "distill-any-depth-small", "distill-any-depth-large"];
+
 /// `WEBLATE_TO_FLORES200`, the nllb language prefix of a locale.
 pub const WEBLATE_TO_FLORES200: &[(&str, &str)] = &[
     ("af", "afr_Latn"),
@@ -160,6 +162,8 @@ pub fn model_source(name: &str) -> Option<Source> {
         Some(Source::PetRecognition)
     } else if has(RFDETR) {
         Some(Source::Rfdetr)
+    } else if has(DEPTH_ANYTHING) {
+        Some(Source::DepthAnything)
     } else {
         None
     }

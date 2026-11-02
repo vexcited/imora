@@ -21,6 +21,7 @@ const USER_SECTIONS: Record<string, string> = {
   people: "preferences",
   "shared-links": "preferences",
   recentlyAdded: "preferences",
+  sharing: "sharing",
 };
 
 // gallery's system settings accordions that imora has a section for.

@@ -9,6 +9,7 @@ use imora_core::{
     auth::AuthContext,
     db::raw::Sql,
     error::{ApiError, ApiResult},
+    favorites,
     http::{Dto, Validator},
     socket,
     state::AppState,
@@ -60,23 +61,23 @@ impl Dto for StackAssetParams {
     }
 }
 
-/// the `withAssets` subquery, tags only when `with_tags`.
-fn with_assets(with_tags: bool) -> String {
+/// the `withAssets` subquery, tags only when `with_tags`, `favorite` is the asset's [`favorites::column`].
+fn with_assets(with_tags: bool, favorite: &str) -> String {
     let tags = if with_tags {
         r#"(select coalesce(json_agg(agg), '[]') from (select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "tag_asset"."assetId" = "asset"."id") as agg) as "tags", "#
     } else {
         ""
     };
     format!(
-        r#"(select coalesce(json_agg(agg), '[]') from (select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration", {tags}to_json("exifInfo") as "exifInfo" from "asset" inner join lateral (select "asset_exif"."assetId", "asset_exif"."autoStackId", "asset_exif"."bitsPerSample", "asset_exif"."city", "asset_exif"."colorspace", "asset_exif"."country", "asset_exif"."dateTimeOriginal", "asset_exif"."description", "asset_exif"."exifImageHeight", "asset_exif"."exifImageWidth", "asset_exif"."exposureTime", "asset_exif"."fileSizeInByte", "asset_exif"."fNumber", "asset_exif"."focalLength", "asset_exif"."fps", "asset_exif"."iso", "asset_exif"."latitude", "asset_exif"."lensModel", "asset_exif"."livePhotoCID", "asset_exif"."longitude", "asset_exif"."make", "asset_exif"."model", "asset_exif"."modifyDate", "asset_exif"."orientation", "asset_exif"."profileDescription", "asset_exif"."projectionType", "asset_exif"."rating", "asset_exif"."state", "asset_exif"."tags", "asset_exif"."timeZone" from "asset_exif" where "asset_exif"."assetId" = "asset"."id") as "exifInfo" on true where "asset"."deletedAt" is null and "asset"."stackId" = "stack"."id" and "asset"."visibility" in ('archive', 'timeline') order by "asset"."fileCreatedAt" asc) as agg) as "assets""#
+        r#"(select coalesce(json_agg(agg), '[]') from (select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration", {tags}to_json("exifInfo") as "exifInfo", {favorite} from "asset" inner join lateral (select "asset_exif"."assetId", "asset_exif"."autoStackId", "asset_exif"."bitsPerSample", "asset_exif"."city", "asset_exif"."colorspace", "asset_exif"."country", "asset_exif"."dateTimeOriginal", "asset_exif"."description", "asset_exif"."exifImageHeight", "asset_exif"."exifImageWidth", "asset_exif"."exposureTime", "asset_exif"."fileSizeInByte", "asset_exif"."fNumber", "asset_exif"."focalLength", "asset_exif"."fps", "asset_exif"."iso", "asset_exif"."latitude", "asset_exif"."lensModel", "asset_exif"."livePhotoCID", "asset_exif"."longitude", "asset_exif"."make", "asset_exif"."model", "asset_exif"."modifyDate", "asset_exif"."orientation", "asset_exif"."profileDescription", "asset_exif"."projectionType", "asset_exif"."rating", "asset_exif"."state", "asset_exif"."tags", "asset_exif"."timeZone" from "asset_exif" where "asset_exif"."assetId" = "asset"."id") as "exifInfo" on true where "asset"."deletedAt" is null and "asset"."stackId" = "stack"."id" and "asset"."visibility" in ('archive', 'timeline') order by "asset"."fileCreatedAt" asc) as agg) as "assets""#
     )
 }
 
 /// `mapStack`: the primary asset first, then the others.
-fn map_stack(stack: &Value, auth: &AuthContext) -> Value {
+fn map_stack(stack: &Value) -> Value {
     let primary = &stack["primaryAssetId"];
     let assets = stack["assets"].as_array().cloned().unwrap_or_default();
-    let options = MapOptions { viewer: Some(auth.user.id), ..Default::default() };
+    let options = MapOptions::default();
     let ordered: Vec<Value> = assets
         .iter()
         .filter(|a| &a["id"] == primary)
@@ -86,23 +87,30 @@ fn map_stack(stack: &Value, auth: &AuthContext) -> Value {
     json!({ "id": stack["id"], "primaryAssetId": primary, "assets": ordered })
 }
 
-async fn by_id(db: &mut dyn imora_core::db::Executor, id: Uuid, with_tags: bool) -> ApiResult<Option<Value>> {
+async fn by_id(
+    db: &mut dyn imora_core::db::Executor,
+    id: Uuid,
+    with_tags: bool,
+    viewer: Uuid,
+) -> ApiResult<Option<Value>> {
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(viewer));
     let stack = sql.param(id);
     sql.push(&format!(
         r#"select row_to_json(t)::text from (select "stack".*, {} from "stack" where "id" = {stack}::uuid) as t"#,
-        with_assets(with_tags)
+        with_assets(with_tags, &favorite)
     ));
     Ok(sql.text(db).await?.map(|text| serde_json::from_str(&text)).transpose()?)
 }
 
 /// `findOrFail(() => stackRepository.getById(id), 'Asset stack')`.
-async fn find_or_fail(db: &mut imora_core::db::Db, id: Uuid) -> ApiResult<Value> {
-    by_id(db, id, true).await?.ok_or_else(|| ApiError::bad_request("Asset stack not found"))
+async fn find_or_fail(db: &mut imora_core::db::Db, id: Uuid, viewer: Uuid) -> ApiResult<Value> {
+    by_id(db, id, true, viewer).await?.ok_or_else(|| ApiError::bad_request("Asset stack not found"))
 }
 
 pub async fn search(db: &mut imora_core::db::Db, auth: &AuthContext, dto: StackSearch) -> ApiResult<Value> {
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(auth.user.id));
     let owner = sql.param(auth.user.id);
     let primary = match dto.primary_asset_id {
         Some(id) => format!(r#" and "stack"."primaryAssetId" = {}::uuid"#, sql.param(id)),
@@ -110,10 +118,10 @@ pub async fn search(db: &mut imora_core::db::Db, auth: &AuthContext, dto: StackS
     };
     sql.push(&format!(
         r#"select coalesce(json_agg(t), '[]')::text from (select "stack".*, {} from "stack" where "stack"."ownerId" = {owner}::uuid{primary}) as t"#,
-        with_assets(false)
+        with_assets(false, &favorite)
     ));
     let stacks: Vec<Value> = serde_json::from_str(&sql.text(db).await?.unwrap_or_else(|| "[]".into()))?;
-    Ok(stacks.iter().map(|stack| map_stack(stack, auth)).collect::<Vec<_>>().into())
+    Ok(stacks.iter().map(map_stack).collect::<Vec<_>>().into())
 }
 
 pub async fn create(state: &AppState, auth: &AuthContext, dto: StackCreate) -> ApiResult<Value> {
@@ -173,23 +181,23 @@ pub async fn create(state: &AppState, auth: &AuthContext, dto: StackCreate) -> A
     ));
     sql.execute(&mut tx).await?;
 
-    let stack = by_id(&mut tx, id, false).await?.ok_or_else(|| ApiError::internal("stack vanished"))?;
+    let stack = by_id(&mut tx, id, false, owner).await?.ok_or_else(|| ApiError::internal("stack vanished"))?;
     tx.commit().await?;
 
     socket::events::stack_updated(state, owner);
-    Ok(map_stack(&stack, auth))
+    Ok(map_stack(&stack))
 }
 
 pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid) -> ApiResult<Value> {
     access::require(db, auth, Permission::StackRead, &[id]).await?;
-    let stack = find_or_fail(db, id).await?;
-    Ok(map_stack(&stack, auth))
+    let stack = find_or_fail(db, id, auth.user.id).await?;
+    Ok(map_stack(&stack))
 }
 
 pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: StackUpdate) -> ApiResult<Value> {
     let mut db = state.db();
     access::require(&mut db, auth, Permission::StackUpdate, &[id]).await?;
-    let stack = find_or_fail(&mut db, id).await?;
+    let stack = find_or_fail(&mut db, id, auth.user.id).await?;
     if let Some(primary) = dto.primary_asset_id {
         let primary = primary.to_string();
         let assets = stack["assets"].as_array().cloned().unwrap_or_default();
@@ -199,6 +207,7 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: StackUp
     }
 
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(auth.user.id));
     let set_id = sql.param(id);
     let primary = match dto.primary_asset_id {
         Some(primary) => format!(r#", "primaryAssetId" = {}::uuid"#, sql.param(primary)),
@@ -207,13 +216,13 @@ pub async fn update(state: &AppState, auth: &AuthContext, id: Uuid, dto: StackUp
     let target = sql.param(id);
     sql.push(&format!(
         r#"with "updated" as (update "stack" set "id" = {set_id}::uuid{primary} where "id" = {target}::uuid returning "stack".*, {}) select row_to_json("updated")::text from "updated""#,
-        with_assets(true)
+        with_assets(true, &favorite)
     ));
     let updated: Value =
         serde_json::from_str(&sql.text(&mut db).await?.ok_or_else(|| ApiError::internal("no result"))?)?;
 
     socket::events::stack_updated(state, auth.user.id);
-    Ok(map_stack(&updated, auth))
+    Ok(map_stack(&updated))
 }
 
 pub async fn delete(state: &AppState, auth: &AuthContext, id: Uuid) -> ApiResult<()> {

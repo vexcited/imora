@@ -46,8 +46,13 @@ impl Dto for Resolve {
     }
 }
 
-/// the asset of a duplicate group as `duplicateRepository.get` aggregates it.
-const GROUP_ASSETS: &str = r#"json_agg("asset2" order by "asset"."localDateTime" asc) as "assets" from "asset" inner join lateral (select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration", to_json("asset_exif") as "exifInfo", (select coalesce(json_agg(agg), '[]') from (select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "tag_asset"."assetId" = "asset"."id") as agg) as "tags" from "asset_exif" where "asset_exif"."assetId" = "asset"."id") as "asset2" on true where "asset"."visibility" in ('archive', 'timeline')"#;
+/// the asset of a duplicate group as `duplicateRepository.get` aggregates it, `favorite` is the asset's
+/// [`favorites::column`].
+fn group_assets(favorite: &str) -> String {
+    format!(
+        r#"json_agg("asset2" order by "asset"."localDateTime" asc) as "assets" from "asset" inner join lateral (select "asset".*, coalesce((select "asset_video_trim"."duration" from "asset_video_trim" where "asset_video_trim"."assetId" = "asset"."id"), "asset"."duration") as "projectedDuration", {favorite}, to_json("asset_exif") as "exifInfo", (select coalesce(json_agg(agg), '[]') from (select "tag"."id", "tag"."value", "tag"."createdAt", "tag"."updatedAt", "tag"."color", "tag"."parentId" from "tag" inner join "tag_asset" on "tag"."id" = "tag_asset"."tagId" where "tag_asset"."assetId" = "asset"."id") as agg) as "tags" from "asset_exif" where "asset_exif"."assetId" = "asset"."id") as "asset2" on true where "asset"."visibility" in ('archive', 'timeline')"#
+    )
+}
 
 /// javascript truthiness of a json value.
 fn truthy(value: &Value) -> bool {
@@ -85,11 +90,13 @@ pub async fn list(db: &mut imora_core::db::Db, auth: &AuthContext) -> ApiResult<
     sql.execute(db).await?;
 
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(auth.user.id));
     let (user, one) = (sql.param(auth.user.id), sql.param(1));
     sql.push(&format!(
-        r#"select row_to_json(t)::text from (with "duplicates" as (select "asset"."duplicateId", {GROUP_ASSETS} and "asset"."ownerId" = {user}::uuid and "asset"."duplicateId" is not null and "asset"."deletedAt" is null and "asset"."stackId" is null group by "asset"."duplicateId") select * from "duplicates" where json_array_length("assets") > {one}::int4) as t"#
+        r#"select row_to_json(t)::text from (with "duplicates" as (select "asset"."duplicateId", {} and "asset"."ownerId" = {user}::uuid and "asset"."duplicateId" is not null and "asset"."deletedAt" is null and "asset"."stackId" is null group by "asset"."duplicateId") select * from "duplicates" where json_array_length("assets") > {one}::int4) as t"#,
+        group_assets(&favorite)
     ));
-    let options = MapOptions { viewer: Some(auth.user.id), ..Default::default() };
+    let options = MapOptions::default();
     let groups = sql.json_rows(db).await?;
     Ok(groups
         .iter()
@@ -157,9 +164,11 @@ async fn resolve_group(state: &AppState, auth: &AuthContext, group: &ResolveGrou
     let db = &mut state.db();
     let id = group.duplicate_id;
     let mut sql = Sql::default();
+    let favorite = favorites::column(&mut sql, Some(auth.user.id));
     let (owner, duplicate) = (sql.param(auth.user.id), sql.param(id));
     sql.push(&format!(
-        r#"select row_to_json(t)::text from (select "asset"."duplicateId", {GROUP_ASSETS} and "asset"."ownerId" = {owner}::uuid and "asset"."duplicateId" = {duplicate}::uuid and "asset"."deletedAt" is null and "asset"."stackId" is null group by "asset"."duplicateId") as t"#
+        r#"select row_to_json(t)::text from (select "asset"."duplicateId", {} and "asset"."ownerId" = {owner}::uuid and "asset"."duplicateId" = {duplicate}::uuid and "asset"."deletedAt" is null and "asset"."stackId" is null group by "asset"."duplicateId") as t"#,
+        group_assets(&favorite)
     ));
     let Some(found) = sql.json_rows(db).await?.into_iter().next() else {
         return Ok(json!({ "id": id, "success": false, "error": "not_found" }));
