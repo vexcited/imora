@@ -390,8 +390,15 @@ pub async fn probe(input: &Path) -> anyhow::Result<VideoInfo> {
         })
         .collect();
 
-    let mut audios: Vec<_> =
-        parsed.streams.iter().filter(|s| codec_type(s).as_deref() == Some("audio")).cloned().collect();
+    // iphones flag their apac spatial audio as the default stream, ffmpeg can't decode it and the aac one follows.
+    let mut audios: Vec<_> = parsed
+        .streams
+        .iter()
+        .filter(|s| {
+            codec_type(s).as_deref() == Some("audio") && text_of(&s.0, "codec_name").as_deref() != Some("unknown")
+        })
+        .cloned()
+        .collect();
     audios.sort_by(compare);
     let audio_streams = audios
         .iter()
