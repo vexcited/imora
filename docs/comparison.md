@@ -350,6 +350,27 @@ Fixes from Gallery up to v5.10.0-rc.1 that need no schema change:
 
 - [x] `POST /admin/auth/unlink-all` unlinkAllOAuthAccountsAdmin
 
+#### Imora only, app sign in through the web login
+
+A native passkey prompt needs the server's domain built into the app, which a self-hosted server cannot give. So
+Imora's apps open `/auth/app` in a web authentication session such as iOS's `ASWebAuthenticationSession`, where the
+browser sees the server's real domain and the passkeys made on the web work, as do password and OAuth logins. The
+flow is OAuth's authorization code flow with S256 PKCE, and `appLogin` in `/server/version` says the server has it.
+
+- [x] `/auth/app` with `redirect_uri`, `state`, `code_challenge` and `code_challenge_method=S256`. Only a
+  `redirect_uri` on the `app.imora` scheme is accepted, anything else shows an error and never redirects. A visitor
+  who is not signed in goes through the usual login page first, with only the methods the server enables, then
+  confirms the account. Continue redirects to `redirect_uri?code=...&state=...`, Cancel to
+  `redirect_uri?error=access_denied&state=...`.
+- [x] `POST /auth/app/code` createAppLoginCode, `{ codeChallenge, redirectUri }` from a signed in session only,
+  answers `{ code }`. The code is single use, lives 5 minutes in redis under its sha256 so every api process sees it,
+  and is bound to the user, the challenge and the redirect uri.
+- [x] `POST /auth/app/token` exchangeAppLoginCode, public, `{ code, codeVerifier, redirectUri }`. The code is taken
+  out of redis in one step, so a replay or a wrong verifier spends it. Answers 201 with `POST /auth/login`'s body and
+  cookies, the session named after the app's user agent and `imora_auth_type` set to `app`. Failures answer 400,
+  "Invalid or expired code", "Redirect uri does not match" or "Code verifier does not match", and are logged with
+  the client's ip address like failed logins.
+
 #### Classification (1 of 1)
 
 - [x] `POST /classification/scan` scanClassification
@@ -710,6 +731,7 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 - [x] `/admin/face-cleanup`, `/scan`, `/<personId>`, `/people`, `/people/<personId>`, `/resolutions`; `/declined` redirects to /resolutions [fork]. Imora: `/scan` shows the overview, which holds the scan
 
 ### Imora only
+- [x] `/auth/app`, where Imora's apps sign in through the web login, see the server's app sign in section
 - [x] Settings sections are addressable paths (`/user-settings/security`, `/admin/settings/memories` and so on) instead of accordion query params
 
 ## 1. App shell
@@ -963,6 +985,8 @@ Asset routes accept an optional `/photos/<assetId>` suffix that opens the asset 
 
 ### Imora only
 - [x] A failed OAuth callback clears the used code from the address bar and turns auto launch off for the retry
+- [x] `continue` survives the OAuth round trip, kept in the tab's session storage
+- [x] The app sign in page confirms the account with Continue and Cancel, and offers another account through logout
 
 ## 3. User settings
 
