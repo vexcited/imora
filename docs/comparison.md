@@ -161,7 +161,8 @@ Taken from Immich up to v3.4.0-rc.1, where it answers like Immich rather than li
 - [x] Shared links: `GET /albums/:id` answers `albumUsers: []` without `contributorCounts`, every asset mapping leaves
   out `owner` and `people` and strips metadata when the link hides it, `/search/metadata` included, and archive
   downloads always zip the edited files.
-- [x] `GET /shared-links` and `GET /shared-links/:id` show the album owner in `album.albumUsers`, visitors still get `[]`.
+- [x] Every shared link response shows the album owner in `album.albumUsers`, `/shared-links/me` and the link login included.
+- [x] `GET /assets/:id` ends with `canEdit`, whether the caller may update the asset, like Gallery 5.10. Shared link sessions do not get it.
 - [x] Custom email templates escape the values they insert, lodash style, and the preview text has its tags stripped.
   The default templates are unchanged.
 - [x] Resolving a duplicate group only touches the caller's own assets.

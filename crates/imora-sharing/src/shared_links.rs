@@ -156,8 +156,8 @@ fn key_of(link: &Value) -> String {
 }
 
 /// `mapAlbum` on the album a link loaded, with `shared` and `hasSharedLink` forced on.
-/// the album owner is left out for visitors.
-fn map_album(album: &Value, redact_owner: bool) -> Value {
+/// visitors see the owner too, gallery only redacts the owners of the assets.
+fn map_album(album: &Value) -> Value {
     let mut out = Map::new();
     out.insert("albumName".into(), album["albumName"].clone());
     out.insert("description".into(), album["description"].as_str().unwrap_or_default().into());
@@ -165,12 +165,10 @@ fn map_album(album: &Value, redact_owner: bool) -> Value {
     out.insert("createdAt".into(), album["createdAt"].clone());
     out.insert("updatedAt".into(), album["updatedAt"].clone());
     out.insert("id".into(), album["id"].clone());
-    let users = match album["albumUsers"].as_array() {
-        Some(users) if !redact_owner => {
-            users.iter().map(|u| json!({ "user": map_user(&u["user"]), "role": u["role"] })).collect()
-        }
-        _ => Vec::new(),
-    };
+    let users: Vec<Value> = album["albumUsers"]
+        .as_array()
+        .map(|users| users.iter().map(|u| json!({ "user": map_user(&u["user"]), "role": u["role"] })).collect())
+        .unwrap_or_default();
     out.insert("albumUsers".into(), users.into());
     out.insert("shared".into(), true.into());
     out.insert("hasSharedLink".into(), true.into());
@@ -212,7 +210,7 @@ fn map_link(link: &Value, options: &MapOptions) -> Value {
     out.insert("expiresAt".into(), link["expiresAtIso"].clone());
     out.insert("assets".into(), assets.into());
     if link["album"].is_object() {
-        out.insert("album".into(), map_album(&link["album"], options.redact_owner));
+        out.insert("album".into(), map_album(&link["album"]));
     }
     out.insert("allowUpload".into(), link["allowUpload"].clone());
     out.insert("allowDownload".into(), link["allowDownload"].clone());

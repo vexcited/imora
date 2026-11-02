@@ -334,6 +334,8 @@ pub async fn get(db: &mut imora_core::db::Db, auth: &AuthContext, id: Uuid, spac
         people.retain(|person| person["isHidden"] != true);
     }
 
+    let editable = access::check(db, auth, Permission::AssetUpdate, &HashSet::from([id])).await?;
+    data["canEdit"] = editable.contains(&id).into();
     Ok(data)
 }
 
