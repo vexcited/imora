@@ -225,6 +225,18 @@ impl Live {
     }
 }
 
+enum Outcome {
+    Answered(Duration),
+    /// a bad request, not the server's fault.
+    Rejected,
+    Failed,
+}
+
+/// statuses another try or another server can get past.
+fn retryable(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 404 | 408 | 409 | 425 | 429)
+}
+
 /// a server's state for the admin page.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -418,7 +430,7 @@ impl MachineLearning {
         }
     }
 
-    fn release(&self, server: &Server, task: &str, answered: Option<Duration>) {
+    fn release(&self, server: &Server, task: &str, outcome: Outcome) {
         {
             let mut pool = self.pool.lock().unwrap();
             let live = pool.entry(server.url.clone()).or_default();
@@ -426,13 +438,14 @@ impl MachineLearning {
             live.in_flight = live.in_flight.saturating_sub(1);
             let job = live.jobs.entry(task.to_string()).or_default();
             job.in_flight = job.in_flight.saturating_sub(1);
-            if let Some(elapsed) = answered {
-                job.served += 1;
-                job.timing.observe(elapsed.as_secs_f64() * 1000.0);
-            }
-            match answered {
-                Some(elapsed) => live.answered(elapsed, was_full),
-                None => live.failed(),
+            match outcome {
+                Outcome::Answered(elapsed) => {
+                    job.served += 1;
+                    job.timing.observe(elapsed.as_secs_f64() * 1000.0);
+                    live.answered(elapsed, was_full);
+                }
+                Outcome::Rejected => {}
+                Outcome::Failed => live.failed(),
             }
         }
         self.freed.notify_waiters();
@@ -509,6 +522,9 @@ impl MachineLearning {
             }
         }
 
+        if matches!(&payload, Payload::Image(bytes) if bytes.is_empty()) {
+            anyhow::bail!("the image is empty, its preview needs generating again");
+        }
         let urgent = matches!(payload, Payload::Text(_));
         let task = task(entries);
         let mut left: Vec<Server> = servers.to_vec();
@@ -520,7 +536,7 @@ impl MachineLearning {
             let url = &server.url;
             // `new URL('predict', url)`, which replaces the last path segment.
             let Ok(endpoint) = url::Url::parse(url).and_then(|base| base.join("predict")) else {
-                self.release(&server, &task, None);
+                self.release(&server, &task, Outcome::Failed);
                 self.set_healthy(url, false);
                 continue;
             };
@@ -539,7 +555,7 @@ impl MachineLearning {
             let request = self.with_headers(self.http.post(endpoint)).multipart(form).send();
             let outcome = match within(deadline, request).await {
                 Err(()) => {
-                    self.release(&server, &task, None);
+                    self.release(&server, &task, Outcome::Failed);
                     // the budget is spent, the remaining servers cannot be tried.
                     anyhow::bail!("machine learning request timed out");
                 }
@@ -548,10 +564,20 @@ impl MachineLearning {
                         Ok(Ok(body)) => Ok(body),
                         Ok(Err(error)) => Err(error.to_string()),
                         Err(()) => {
-                            self.release(&server, &task, None);
+                            self.release(&server, &task, Outcome::Failed);
                             anyhow::bail!("machine learning request timed out");
                         }
                     }
+                }
+                // the server is fine but refuses this request, which every other server would too.
+                Ok(Ok(response)) if response.status().is_client_error() && !retryable(response.status()) => {
+                    let status = response.status().as_u16();
+                    let detail = within(deadline, response.text()).await.ok().and_then(Result::ok).unwrap_or_default();
+                    self.release(&server, &task, Outcome::Rejected);
+                    self.set_healthy(url, true);
+                    anyhow::bail!(
+                        "Machine learning server \"{url}\" rejected the request with status {status}: {detail}"
+                    );
                 }
                 Ok(Ok(response)) => Err(format!(
                     "failed with status {}: {}",
@@ -562,12 +588,12 @@ impl MachineLearning {
             };
             match outcome {
                 Ok(body) => {
-                    self.release(&server, &task, Some(started.elapsed()));
+                    self.release(&server, &task, Outcome::Answered(started.elapsed()));
                     self.set_healthy(url, true);
                     return Ok(body);
                 }
                 Err(error) => {
-                    self.release(&server, &task, None);
+                    self.release(&server, &task, Outcome::Failed);
                     tracing::warn!("Machine learning request to \"{url}\" {error}");
                     self.set_healthy(url, false);
                 }
@@ -755,6 +781,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn takes_a_rejected_request_as_the_requests_fault() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 65536];
+            let _ = socket.read(&mut buffer).await;
+            let body = r#"{"detail":"bad image"}"#;
+            let reply = format!("HTTP/1.1 400 Bad Request\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let ml = MachineLearning::default();
+        // the second server is never reached, it would refuse the connection.
+        let servers = [server(&first, 0, false), server("http://127.0.0.1:9", 0, false)];
+        healthy(&ml, &[&first, "http://127.0.0.1:9"]);
+        let entries = json!({ "ocr": { "detection": { "modelName": "m" } } });
+
+        let error = ml.predict(&servers, &entries, Payload::Image(vec![1]), None).await.unwrap_err();
+        assert!(error.to_string().contains("bad image"), "{error}");
+        {
+            let pool = ml.pool.lock().unwrap();
+            let live = &pool[&first];
+            assert_eq!((live.failed, live.limit, live.in_flight), (0, START_LIMIT, 0));
+            assert_eq!(pool.get("http://127.0.0.1:9").map_or(0, |live| live.failed), 0);
+        }
+        assert!(ml.is_healthy(&first));
+
+        let error = ml.predict(&servers, &entries, Payload::Image(Vec::new()), None).await.unwrap_err();
+        assert!(error.to_string().contains("empty"), "{error}");
+    }
+
+    #[tokio::test]
     async fn keeps_slow_servers_out_while_a_fast_one_has_room() {
         let ml = MachineLearning::default();
         let servers = [server("http://mac", 1, false), server("http://linux", 1, false)];
@@ -771,7 +830,7 @@ mod tests {
                     job.in_flight += 1;
                     job.last = Some(Instant::now());
                 }
-                ml.release(found, depth, Some(Duration::from_millis(ms)));
+                ml.release(found, depth, Outcome::Answered(Duration::from_millis(ms)));
             }
         };
         time("http://mac", 30_000);
