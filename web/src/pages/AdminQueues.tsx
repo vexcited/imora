@@ -219,6 +219,8 @@ export default function AdminQueues() {
         return !f.facialRecognition;
       case "ocr":
         return !f.ocr;
+      case "spatialScene":
+        return !f.spatialScene;
       default:
         return false;
     }
