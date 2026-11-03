@@ -27,7 +27,6 @@ fn nightly_jobs(config: &Value) -> Vec<JobItem> {
             "AuthChallengeCleanup",
             "HlsSessionCleanup",
             "AuditTableCleanup",
-            "SharedSpaceAlbumGrantReconcileSweep",
         ] {
             jobs.push(JobItem::new(name, Value::Null));
         }
@@ -42,8 +41,8 @@ fn nightly_jobs(config: &Value) -> Vec<JobItem> {
         jobs.push(JobItem::new("AssetGenerateThumbnailsQueueAll", json!({ "force": false })));
     }
     if on("clusterNewFaces") {
+        // gallery also sweeps its shared spaces here, which imora does not have.
         jobs.push(JobItem::new("FacialRecognitionQueueAll", json!({ "force": false, "nightly": true })));
-        jobs.push(JobItem::new("SharedSpaceIdentityReconciliationSweep", Value::Null));
     }
     if on("clusterNewPets") {
         jobs.push(JobItem::new("PetRecognitionQueueAll", json!({ "force": false, "nightly": true })));
@@ -122,8 +121,11 @@ mod tests {
         let config = json!({ "nightlyTasks": { "databaseCleanup": true, "generateMemories": true }});
         let names: Vec<&str> = nightly_jobs(&config).iter().map(|j| j.name).collect();
         assert!(names.contains(&"MemoryCleanup") && names.contains(&"MemoryGenerate"));
-        // both now have a worker to run them.
-        assert!(crate::handlers::HANDLERS.jobs.contains_key("MemoryGenerate"));
-        assert!(crate::handlers::HANDLERS.jobs.contains_key("MemoryCleanup"));
+
+        let everything = json!({ "nightlyTasks": { "databaseCleanup": true, "generateMemories": true,
+            "syncQuotaUsage": true, "missingThumbnails": true, "clusterNewFaces": true, "clusterNewPets": true }});
+        for job in nightly_jobs(&everything) {
+            assert!(crate::handlers::HANDLERS.jobs.contains_key(job.name), "{} has no handler", job.name);
+        }
     }
 }

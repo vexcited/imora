@@ -98,6 +98,35 @@ pub async fn delete(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
 }
 
 /// `AuthChallengeCleanup`: the passkey challenges nobody answered in time.
+/// `SessionCleanup`: sessions unused for 90 days or past their expiry are signed out.
+pub async fn session_cleanup(state: AppState, _data: Value) -> anyhow::Result<JobStatus> {
+    let before = js::iso(days_ago(90)?);
+    let count = db::execute(
+        &state,
+        r#"delete from "session" where "updatedAt" <= $1::timestamptz or ("expiresAt" is not null and "expiresAt" <= now())"#,
+        vec![before],
+    )
+    .await?;
+    tracing::info!("Deleted {count} expired session tokens");
+    Ok(JobStatus::Success)
+}
+
+/// `UserSyncUsage`: every user's quota usage counted again from the size of their originals.
+pub async fn sync_usage(state: AppState, _data: Value) -> anyhow::Result<JobStatus> {
+    let config = db::config(&state).await?;
+    if config["storageUsage"]["includeDerivatives"] == true {
+        tracing::warn!("Skipped syncing quota usage: counting generated files is not supported yet");
+        return Ok(JobStatus::Skipped);
+    }
+    db::execute(
+        &state,
+        r#"update "user" set "quotaUsageInBytes" = (select coalesce(sum("asset_exif"."fileSizeInByte"), 0) from "asset" left join "asset_exif" on "asset_exif"."assetId" = "asset"."id" where "asset"."libraryId" is null and "asset"."ownerId" = "user"."id"), "updatedAt" = now() where "user"."deletedAt" is null"#,
+        vec![],
+    )
+    .await?;
+    Ok(JobStatus::Success)
+}
+
 pub async fn auth_challenge_cleanup(state: AppState, _data: Value) -> anyhow::Result<JobStatus> {
     let count = imora_core::passkeys::delete_expired_challenges(&mut state.db()).await?;
     if count > 0 {

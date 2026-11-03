@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 use super::{
     audit, classification, duplicates, faces, files, identity, memories, metadata, migration, ocr, pets, recognition,
-    sidecar, smart_search, spatial, storage_template, suggestions, thumbnails, transcode, trash, users,
+    sidecar, smart_search, spatial, storage_template, suggestions, tags, thumbnails, transcode, trash, users,
     worker::{Handler, Handlers},
 };
 
@@ -73,6 +73,9 @@ fn jobs() -> HashMap<&'static str, Handler> {
     handlers.insert("FileDelete", |state, data| Box::pin(files::delete(state, data)));
     handlers.insert("FaceRepairScan", |state, data| Box::pin(imora_people::face_repair::scan_job(state, data)));
     handlers.insert("HlsSessionCleanup", |state, data| Box::pin(imora_assets::hls::cleanup_job(state, data)));
+    handlers.insert("SessionCleanup", |state, data| Box::pin(users::session_cleanup(state, data)));
+    handlers.insert("UserSyncUsage", |state, data| Box::pin(users::sync_usage(state, data)));
+    handlers.insert("TagCleanup", |state, data| Box::pin(tags::cleanup(state, data)));
     handlers.insert("AuthChallengeCleanup", |state, data| Box::pin(users::auth_challenge_cleanup(state, data)));
     handlers.insert("AssetEmptyTrash", |state, data| Box::pin(trash::empty(state, data)));
     handlers.insert("IntegrityUntrackedFilesQueueAll", |state, data| {

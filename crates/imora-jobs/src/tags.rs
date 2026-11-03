@@ -2,7 +2,22 @@
 
 use serde_json::Value;
 
+use super::{db, worker::JobStatus};
 use imora_core::{db::raw::Sql, state::AppState};
+
+/// `TagCleanup`: tags with no asset under them, themselves or a child, are deleted.
+pub async fn cleanup(state: AppState, _data: Value) -> anyhow::Result<JobStatus> {
+    let count = db::execute(
+        &state,
+        r#"delete from "tag" where not exists (select from "tag_closure" inner join "tag_asset" on "tag_closure"."id_descendant" = "tag_asset"."tagId" where "tag"."id" = "tag_closure"."id_ancestor")"#,
+        vec![],
+    )
+    .await?;
+    if count > 0 {
+        tracing::info!("Deleted {count} empty tags");
+    }
+    Ok(JobStatus::Success)
+}
 
 /// the leaf tag of each path, created as needed, in the order given and deduplicated.
 pub async fn upsert_tags(state: &AppState, owner: &str, tags: &[String]) -> anyhow::Result<Vec<String>> {
