@@ -570,6 +570,17 @@ mod tests {
         assert_eq!(issues[0]["message"], "Invalid option: expected one of \"a\"|\"b\"");
     }
 
+    #[test]
+    fn keeps_spatial_scene_on_the_cpu() {
+        let mut config = super::super::build(None);
+        assert_eq!(config["machineLearning"]["spatialScene"]["cpu"], json!(false));
+        config["machineLearning"]["spatialScene"]["cpu"] = json!(true);
+        let mut parser = Parser::default();
+        let out = parser.parse(super::super::schema(), Some(&config), &[]).unwrap();
+        assert!(!parser.has_issues());
+        assert_eq!(out["machineLearning"]["spatialScene"]["cpu"], json!(true));
+    }
+
     /// the whole config with `passkey` replaced, its issues as immich 3.4 answers them.
     fn passkey(value: Value) -> (Option<Value>, String, bool) {
         let mut config = super::super::build(None);

@@ -113,9 +113,11 @@ pub async fn process(state: AppState, data: Value) -> anyhow::Result<JobStatus> 
     }
     let Some(preview) = asset["previewPath"].as_str().map(str::to_string) else { return Ok(JobStatus::Failed) };
     let model_name = model(&config).unwrap_or_default().to_string();
+    let cpu = config.pointer("/machineLearning/spatialScene/cpu").and_then(Value::as_bool) == Some(true);
 
     let result: anyhow::Result<JobStatus> = async {
-        let entries = json!({ "depth-estimation": { "depth": { "modelName": model_name } } });
+        let entries =
+            json!({ "depth-estimation": { "depth": { "modelName": model_name, "options": { "cpu": cpu } } } });
         let bytes = tokio::fs::read(Path::new(&preview)).await?;
         let response = state
             .machine_learning

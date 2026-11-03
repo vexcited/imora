@@ -300,6 +300,12 @@ function MachineLearning(props: { c: SystemConfig; set: Set }) {
           options={SPATIAL_SCENE_MODELS}
           onChange={(v) => props.set("machineLearning.spatialScene.modelName", v)}
         />
+        <Toggle
+          label="Run on the CPU"
+          hint="Run the small depth models on the CPU instead of OpenVINO or CoreML. Uses far less memory but is slower, especially on CPUs without int8 instructions. GPUs are not affected."
+          checked={ml().spatialScene.cpu}
+          onChange={(v) => props.set("machineLearning.spatialScene.cpu", v)}
+        />
         <Select
           label="Offer it on"
           value={ml().spatialScene.offer}
