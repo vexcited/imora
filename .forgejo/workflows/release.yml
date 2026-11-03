@@ -6,7 +6,7 @@ on:
       - "*"
 
 jobs:
-  build:
+  build-linux:
     strategy:
       matrix:
         arch: [amd64, arm64]
@@ -48,6 +48,37 @@ jobs:
             cp "target/release/$binary" "dist/$name"
             (cd dist && sha256sum "$name" > "$name.sha256")
           done
+
+      - uses: https://code.vexcited.com/forgejo/upload-release-assets@v1
+        with:
+          files: dist
+
+  build-darwin:
+    runs-on: macos-arm64
+
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - uses: https://github.com/Swatinem/rust-cache@v2
+        with:
+          key: darwin-arm64
+
+      - name: Build ML
+        run: cargo build --color always --release --locked --bin imora-ml
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          name="imora-ml-darwin-arm64"
+          cp target/release/imora-ml "dist/$name"
+          (cd dist && shasum -a 256 "$name" > "$name.sha256")
 
       - uses: https://code.vexcited.com/forgejo/upload-release-assets@v1
         with:

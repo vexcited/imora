@@ -98,6 +98,8 @@ Imora is two programs: `imora`, the server with the web app built in and `imora-
 
 Every release carries both binaries for `amd64` and `arm64`, as `imora-linux-<arch>` and `imora-ml-linux-<arch>`, each with its `.sha256`.
 
+The machine learning service is also built for Apple silicon Macs as `imora-ml-darwin-arm64`, to run on CoreML as one of the machine learning servers set in the admin settings, with the `libonnxruntime.dylib` of onnx runtime 1.24.1 next to it, set in `IMORA_ONNXRUNTIME_PATH`.
+
 To build both from source, the requirements are in [CONTRIBUTING.md](CONTRIBUTING.md):
 
 ```sh
