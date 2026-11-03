@@ -1115,6 +1115,18 @@ fn js_number(value: f64) -> String {
 
 /// `transcode(input, output, command)`: fluent-ffmpeg at niceness 10, overwriting the output.
 pub async fn transcode(input: &Path, output: &Path, command: &Command) -> anyhow::Result<()> {
+    let partial = super::partial(output);
+    let result = match passes(input, &partial, command).await {
+        Ok(()) => tokio::fs::rename(&partial, output).await.map_err(Into::into),
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&partial).await;
+    }
+    result
+}
+
+async fn passes(input: &Path, output: &Path, command: &Command) -> anyhow::Result<()> {
     if !command.two_pass {
         return run(input, output, command, &[]).await;
     }

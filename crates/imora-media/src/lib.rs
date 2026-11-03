@@ -12,6 +12,16 @@ pub mod sharp;
 pub mod thumbhash;
 pub mod vips;
 
+/// where a file is written before it replaces `path`, keeping the extension encoders pick the
+/// format from. a killed encoder then never leaves an empty file at `path`.
+pub fn partial(path: &std::path::Path) -> std::path::PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    match path.extension() {
+        Some(extension) => path.with_file_name(format!("{stem}.partial.{}", extension.to_string_lossy())),
+        None => path.with_file_name(format!("{stem}.partial")),
+    }
+}
+
 const TYPES: &[(&str, &str)] = &[
     (".3fr", "image/3fr"),
     (".ari", "image/ari"),
@@ -206,5 +216,13 @@ mod tests {
         assert_eq!(file_stem("archive.tar.gz"), "archive.tar");
         assert_eq!(lookup("/x/thumb.webp"), "image/webp");
         assert_eq!(lookup("/x/file.unknown"), "application/octet-stream");
+    }
+
+    #[test]
+    fn writes_beside_the_file_with_its_extension() {
+        let partial = |path: &str| super::partial(std::path::Path::new(path)).to_string_lossy().into_owned();
+        assert_eq!(partial("/t/a/id_preview.jpeg"), "/t/a/id_preview.partial.jpeg");
+        assert_eq!(partial("/v/id.mp4"), "/v/id.partial.mp4");
+        assert_eq!(partial("/v/id"), "/v/id.partial");
     }
 }

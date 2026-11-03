@@ -1036,7 +1036,6 @@ async fn video_trim(
 
     let output = nested_path(state, "encoded-video", owner, &format!("{id}_edited.mp4"));
     ensure_folder(&output)?;
-    let temp = PathBuf::from(format!("{}.tmp-{}.mp4", output.display(), uuid::Uuid::new_v4()));
     let command = imora_media::ffmpeg::Command {
         input_options: vec!["-ss".into(), number(start)],
         output_options: vec![
@@ -1049,12 +1048,10 @@ async fn video_trim(
         ],
         two_pass: false,
     };
-    if let Err(error) = imora_media::ffmpeg::transcode(original, &temp, &command).await {
+    if let Err(error) = imora_media::ffmpeg::transcode(original, &output, &command).await {
         tracing::error!("FFmpeg trim failed for asset {id}: {error}");
-        let _ = tokio::fs::remove_file(&temp).await;
         return Ok(JobStatus::Failed);
     }
-    tokio::fs::rename(&temp, &output).await?;
 
     let frame = PathBuf::from(format!("{}.frame-{}.jpg", output.display(), uuid::Uuid::new_v4()));
     let result: anyhow::Result<JobStatus> = async {

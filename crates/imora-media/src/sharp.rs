@@ -348,11 +348,19 @@ pub fn thumbnail(
 ) -> anyhow::Result<()> {
     let transformed = transform(raw, options, Fit::Outside)?;
     let image = tag(transformed.as_ref().unwrap_or(raw), options.colorspace.unwrap_or(Colorspace::P3))?;
-    match format {
+    let partial = super::partial(output);
+    let saved = match format {
         // libvips' default subsampling, but with the threshold at 80.
-        Format::Jpeg => image.jpegsave(output, quality, quality >= 80, progressive),
-        Format::Jxl => image.jxlsave(output, quality, decoding_tier),
-        Format::Webp => image.webpsave(output, quality),
+        Format::Jpeg => image.jpegsave(&partial, quality, quality >= 80, progressive),
+        Format::Jxl => image.jxlsave(&partial, quality, decoding_tier),
+        Format::Webp => image.webpsave(&partial, quality),
+    };
+    match saved.and_then(|()| Ok(std::fs::rename(&partial, output)?)) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(error)
+        }
     }
 }
 
