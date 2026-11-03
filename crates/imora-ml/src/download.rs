@@ -25,6 +25,14 @@ async fn fetch(url: &str, target: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// written once every file of a snapshot is in the cache folder.
+const COMPLETE: &str = ".complete";
+
+/// whether a snapshot into `cache_dir` finished, an interrupted one leaves some files out.
+pub fn is_complete(cache_dir: &Path) -> bool {
+    cache_dir.join(COMPLETE).is_file()
+}
+
 /// `snapshot_download(repo, revision, local_dir=cache_dir, ignore_patterns)`, the onnx files, their
 /// weights and configs.
 pub async fn snapshot(repo: &str, revision: &str, cache_dir: &Path) -> anyhow::Result<()> {
@@ -60,5 +68,7 @@ pub async fn snapshot_ignoring(repo: &str, revision: &str, cache_dir: &Path, ign
         tracing::info!("downloading {repo}/{path}");
         fetch(&format!("https://huggingface.co/{repo}/resolve/{revision}/{path}"), &target).await?;
     }
+    tokio::fs::create_dir_all(cache_dir).await?;
+    tokio::fs::write(cache_dir.join(COMPLETE), b"").await?;
     Ok(())
 }

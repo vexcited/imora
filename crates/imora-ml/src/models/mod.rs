@@ -137,25 +137,36 @@ pub async fn load(
     {
         model_path = cache_dir.join(format!("{}.onnx", clean_name(name)));
     }
-    if !model_path.is_file() {
+    let present = model_path.is_file();
+    if !present || !download::is_complete(&cache_dir) {
         let model = clean_name(name);
-        tracing::info!(
-            "Downloading {} model '{model}' to {}. This may take a while.",
-            kind.as_str(),
-            model_path.display()
-        );
-        match class {
+        if present {
+            tracing::info!("Checking that every file of model '{model}' is in {}", cache_dir.display());
+        } else {
+            tracing::info!(
+                "Downloading {} model '{model}' to {}. This may take a while.",
+                kind.as_str(),
+                model_path.display()
+            );
+        }
+        let downloaded = match class {
             Class::PetDetector | Class::PetRecognizer => {
-                download::snapshot(&format!("open-noodle/{model}"), "main", &cache_dir).await?
+                download::snapshot(&format!("open-noodle/{model}"), "main", &cache_dir).await
             }
             Class::DepthEstimator => {
                 let unused = if int8 { "/model.onnx" } else { "/model_int8.onnx" };
-                download::snapshot_ignoring(&format!("open-noodle/{model}"), "main", &cache_dir, &[unused]).await?
+                download::snapshot_ignoring(&format!("open-noodle/{model}"), "main", &cache_dir, &[unused]).await
             }
             _ => {
                 let repo = format!("{}/{model}", settings.model_organization);
-                download::snapshot(&repo, crate::MODEL_REVISION, &cache_dir).await?
+                download::snapshot(&repo, crate::MODEL_REVISION, &cache_dir).await
             }
+        };
+        match downloaded {
+            Ok(()) => {}
+            // offline, a cache from before the marker existed may still be whole.
+            Err(error) if present => tracing::warn!("Could not check the files of model '{model}': {error:#}"),
+            Err(error) => return Err(error),
         }
     }
     tracing::info!("Loading {} model '{}' to memory", kind.as_str(), clean_name(name));
