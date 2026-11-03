@@ -270,7 +270,7 @@ fn track_session(id: &str, variant: Option<i64>) -> ApiSession {
     if let Some(previous) = previous
         && Some(previous) != variant
     {
-        PENDING_SEGMENTS.reject_prefix(&format!("{id}:{previous}:"), "Variant changed");
+        PENDING_SEGMENTS.reject_prefix(&format!("{id}:{previous}:"), VARIANT_CHANGED);
     }
     copy
 }
@@ -440,9 +440,15 @@ pub async fn segment(
         "HlsSegmentRequest",
         vec![json!({ "sessionId": session, "assetId": id, "variantIndex": variant, "segmentIndex": segment })],
     );
-    result.await.map_err(ApiError::internal)?;
-    Ok(path)
+    match result.await {
+        Ok(_) => Ok(path),
+        // the player moved to another quality and no longer waits for this segment.
+        Err(error) if error == VARIANT_CHANGED => Err(ApiError::new(axum::http::StatusCode::CONFLICT, error)),
+        Err(error) => Err(ApiError::internal(error)),
+    }
 }
+
+const VARIANT_CHANGED: &str = "Variant changed";
 
 fn is_readable(path: &Path) -> bool {
     std::fs::File::open(path).is_ok()
