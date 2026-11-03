@@ -117,6 +117,26 @@ impl Ml {
         }
     }
 
+    /// frees every other model for one that ran out of memory, the preloaded ones staying.
+    fn unload_others(&self, kept: &Key) -> bool {
+        let preloaded = self.preloaded.lock().map(|p| p.clone()).unwrap_or_default();
+        let mut unloaded = false;
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.retain(|key, _| {
+                let keep = key == kept || preloaded.contains(key);
+                if !keep {
+                    tracing::info!("Unloading {} model '{}' to free memory", key.1.as_str(), key.0);
+                    unloaded = true;
+                }
+                keep
+            });
+        }
+        if unloaded {
+            release();
+        }
+        unloaded
+    }
+
     /// `update_state`: counts the request in, and once none are left, releases memory five seconds on.
     fn begin(&self) -> Active {
         self.active.fetch_add(1, Ordering::SeqCst);
@@ -142,6 +162,14 @@ impl Drop for Active {
             }
         });
     }
+}
+
+/// onnx runtime's words for a device or arena allocation that failed.
+fn out_of_memory(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    ["bfc_arena", "Failed to allocate memory", "out of memory", "OUT_OF_MEMORY", "cudaErrorMemoryAllocation"]
+        .iter()
+        .any(|needle| text.contains(needle))
 }
 
 fn detail(status: StatusCode, message: &str) -> Response {
@@ -392,7 +420,20 @@ async fn predict(State(ml): State<Ml>, mut multipart: Multipart) -> Response {
             let dependency = entry.class.depends().and_then(|identity| outputs.get(&identity).cloned());
             let (ml, entry, payload) = (ml.clone(), entry.clone(), payload.clone());
             running.spawn(async move {
-                let model = match ml.model(&entry.key(), &entry.name).await {
+                let key = entry.key();
+                let mut loaded = ml.model(&key, &entry.name).await;
+                if let Err(error) = &loaded
+                    && out_of_memory(error)
+                    && ml.unload_others(&key)
+                {
+                    tracing::warn!(
+                        "Ran out of memory loading {} model '{}', retrying",
+                        entry.kind.as_str(),
+                        entry.name
+                    );
+                    loaded = ml.model(&key, &entry.name).await;
+                }
+                let model = match loaded {
                     Ok(model) => model,
                     Err(error) => {
                         tracing::warn!("Failed to load {} model '{}': {error:#}", entry.kind.as_str(), entry.name);
@@ -405,12 +446,25 @@ async fn predict(State(ml): State<Ml>, mut multipart: Multipart) -> Response {
                         );
                     }
                 };
-                let options = entry.options.clone();
-                let produced = tokio::task::spawn_blocking(move || {
-                    flush_denormals();
-                    model.predict(&payload, dependency.as_ref(), &options)
-                })
-                .await;
+                let run = |model: Arc<Model>| {
+                    let (payload, dependency, options) = (payload.clone(), dependency.clone(), entry.options.clone());
+                    tokio::task::spawn_blocking(move || {
+                        flush_denormals();
+                        model.predict(&payload, dependency.as_ref(), &options)
+                    })
+                };
+                let mut produced = run(model.clone()).await;
+                if let Ok(Err(error)) = &produced
+                    && out_of_memory(error)
+                    && ml.unload_others(&key)
+                {
+                    tracing::warn!(
+                        "Ran out of memory running {} model '{}', retrying",
+                        entry.kind.as_str(),
+                        entry.name
+                    );
+                    produced = run(model).await;
+                }
                 (
                     index,
                     match produced {
@@ -536,7 +590,17 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
-    use super::entries;
+    use super::{entries, out_of_memory};
+
+    #[test]
+    fn tells_running_out_of_memory_from_other_failures() {
+        let cuda = anyhow::anyhow!(
+            "Non-zero status code returned while running Conv node. Name:'node_Conv_0' Status Message: /onnxruntime_src/onnxruntime/core/framework/bfc_arena.cc:358 void* onnxruntime::BFCArena::AllocateRawInternal(size_t, bool, onnxruntime::Stream*) Failed to allocate memory for requested buffer of size 6594560"
+        );
+        assert!(out_of_memory(&cuda));
+        assert!(out_of_memory(&anyhow::anyhow!("loading model.onnx").context("CUDA failure 2: out of memory")));
+        assert!(!out_of_memory(&anyhow::anyhow!("reading preprocess_cfg.json: No such file or directory")));
+    }
 
     #[test]
     fn shares_a_key_across_names_of_the_same_model() {
