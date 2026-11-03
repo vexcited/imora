@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "imora"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "imora-admin"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "const-hex",
@@ -1626,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "imora-api"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "axum",
  "axum-extra",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "imora-assets"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "imora-bullmq"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -1688,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "imora-core"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "imora-emails"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "imora-html-to-text",
@@ -1742,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "imora-html-to-text"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "imora-js",
  "serde_json",
@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "imora-jobs"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1777,7 +1777,7 @@ dependencies = [
 
 [[package]]
 name = "imora-js"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "flate2",
  "itoa",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "imora-library"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "futures-util",
  "icu_collator",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "imora-media"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "imora-ml"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -1857,7 +1857,7 @@ dependencies = [
 
 [[package]]
 name = "imora-onnx"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "const-hex",
@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "imora-people"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "imora-sharing"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "imora-sync"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "axum",
  "futures-util",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "imora-upload"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "imora-user-agent"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "flate2",
  "http",
@@ -1954,7 +1954,7 @@ dependencies = [
 
 [[package]]
 name = "imora-webauthn"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "base64 0.23.1",
  "ciborium",
