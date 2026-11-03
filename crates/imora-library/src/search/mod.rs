@@ -529,7 +529,10 @@ pub async fn resolve_smart(
         return Err(ApiError::bad_request("Smart search is not enabled"));
     }
     let embedding = if let Some(query) = s.query.as_deref().filter(|q| !q.is_empty()) {
-        state.machine_learning.encode_text(&config.urls, &config.clip.model_name, query, s.language.as_deref()).await?
+        state
+            .machine_learning
+            .encode_text(&config.pool(), &config.clip.model_name, query, s.language.as_deref())
+            .await?
     } else if let Some(asset) = s.query_asset_id {
         access::require(db, auth, Permission::AssetRead, &[asset]).await?;
         let mut sql = Sql::default();

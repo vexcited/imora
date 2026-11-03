@@ -217,7 +217,7 @@ pub async fn detect(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
     let bytes = tokio::fs::read(Path::new(preview)).await?;
     let response = state
         .machine_learning
-        .predict(&smart_search::urls(&config), &entries, imora_core::ml::Payload::Image(bytes), None)
+        .predict(&smart_search::servers(&config), &entries, imora_core::ml::Payload::Image(bytes), None)
         .await?;
     let (image_height, image_width) = (number(&response["imageHeight"]), number(&response["imageWidth"]));
     let detected = response["facial-recognition"].as_array().cloned().unwrap_or_default();

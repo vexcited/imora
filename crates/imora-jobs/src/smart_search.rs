@@ -80,12 +80,8 @@ pub(crate) fn clip_dimension(model: &str) -> anyhow::Result<i64> {
         .ok_or_else(|| anyhow::anyhow!("Unknown CLIP model: {model}"))
 }
 
-pub fn urls(config: &Value) -> Vec<String> {
-    config
-        .pointer("/machineLearning/urls")
-        .and_then(Value::as_array)
-        .map(|urls| urls.iter().filter_map(|u| u.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+pub fn servers(config: &Value) -> Vec<imora_core::ml::Server> {
+    imora_core::ml::servers(config)
 }
 
 fn flag(config: &Value, pointer: &str) -> bool {
@@ -233,7 +229,7 @@ pub async fn encode(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         }
     } else {
         let preview = preview_file["path"].as_str().unwrap_or_default();
-        state.machine_learning.encode_image(&urls(&config), &model_name, Path::new(preview)).await?
+        state.machine_learning.encode_image(&servers(&config), &model_name, Path::new(preview)).await?
     };
     // the model may have changed while the embedding was computed.
     if model(&db::config(&state).await?) != model_name {
@@ -295,7 +291,7 @@ async fn encode_video(state: &AppState, config: &Value, original: &str) -> Optio
         let model_name = model(config);
         let mut embeddings: Vec<Vec<f64>> = Vec::new();
         for frame in &frames {
-            match state.machine_learning.encode_image(&urls(config), &model_name, frame).await {
+            match state.machine_learning.encode_image(&servers(config), &model_name, frame).await {
                 Ok(raw) => match serde_json::from_str::<Vec<f64>>(&raw) {
                     Ok(vector) => embeddings.push(vector),
                     Err(error) => {

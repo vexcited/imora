@@ -34,10 +34,9 @@ async fn resolve_embedding(context: &Context<'_>, key: &str, query: &str) -> Opt
     if ml["enabled"] != true || ml["clip"]["enabled"] != true {
         return None;
     }
-    let urls: Vec<String> =
-        ml["urls"].as_array().into_iter().flatten().filter_map(|url| url.as_str().map(str::to_owned)).collect();
+    let servers = imora_core::ml::servers(context.config);
     let model = ml["clip"]["modelName"].as_str().unwrap_or_default();
-    match context.state.machine_learning.encode_text(&urls, model, query, None).await {
+    match context.state.machine_learning.encode_text(&servers, model, query, None).await {
         Ok(embedding) => Some(embedding),
         Err(error) => {
             tracing::warn!("Failed to resolve theme embedding for \"{key}\": {}", error.message);

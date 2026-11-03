@@ -145,6 +145,11 @@ pub fn is_concurrent(queue: &str) -> bool {
     )
 }
 
+/// the queues whose jobs call the machine learning servers, sized by their capacity.
+pub fn uses_machine_learning(queue: &str) -> bool {
+    matches!(queue, "smartSearch" | "faceDetection" | "ocr" | "petDetection" | "classification" | "spatialScene")
+}
+
 /// a job to queue, `JobItem`.
 #[derive(Debug, Clone)]
 pub struct JobItem {

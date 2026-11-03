@@ -336,6 +336,8 @@ pub struct FfmpegConfig {
 pub struct MachineLearningConfig {
     pub enabled: bool,
     pub urls: Vec<String>,
+    #[serde(default)]
+    pub servers: Vec<crate::ml::Server>,
     pub availability_checks: AvailabilityChecks,
     pub clip: ClipConfig,
     pub duplicate_detection: Toggle,
@@ -409,6 +411,15 @@ impl MachineLearningConfig {
 
     pub fn ocr(&self) -> bool {
         self.enabled && self.ocr.enabled
+    }
+
+    /// `servers` when there are any, else one plain server per `urls` entry.
+    pub fn pool(&self) -> Vec<crate::ml::Server> {
+        if self.servers.is_empty() {
+            self.urls.iter().map(|url| crate::ml::Server::from_url(url)).collect()
+        } else {
+            self.servers.clone()
+        }
     }
 
     /// `isSpatialSceneEnabled`.

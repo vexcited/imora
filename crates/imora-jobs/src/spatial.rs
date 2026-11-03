@@ -122,7 +122,7 @@ pub async fn process(state: AppState, data: Value) -> anyhow::Result<JobStatus> 
         let bytes = tokio::fs::read(Path::new(&preview)).await?;
         let response = state
             .machine_learning
-            .predict(&smart_search::urls(&config), &entries, imora_core::ml::Payload::Image(bytes), None)
+            .predict(&smart_search::servers(&config), &entries, imora_core::ml::Payload::Image(bytes), None)
             .await?;
         let depth = &response["depth-estimation"];
         if !depth.is_object() {

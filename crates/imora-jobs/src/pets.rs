@@ -289,7 +289,7 @@ pub async fn detect(state: AppState, data: Value) -> anyhow::Result<JobStatus> {
         let bytes = tokio::fs::read(Path::new(&preview)).await?;
         let response = state
             .machine_learning
-            .predict(&smart_search::urls(&config), &entries, imora_core::ml::Payload::Image(bytes), None)
+            .predict(&smart_search::servers(&config), &entries, imora_core::ml::Payload::Image(bytes), None)
             .await?;
         let height = response["imageHeight"].as_f64().unwrap_or(f64::NAN);
         let width = response["imageWidth"].as_f64().unwrap_or(f64::NAN);

@@ -215,10 +215,10 @@ const BUILD_METADATA: [(&str, &str); 13] = [
     ("thirdPartySupportUrl", "IMORA_THIRD_PARTY_SUPPORT_URL"),
 ];
 
-/// `getMlHealth`: whether the first machine learning server answers its ping.
+/// `getMlHealth`: whether a machine learning server answers its ping.
 async fn ml_health(State(state): State<AppState>, _: Auth<perm::ServerAbout>) -> ApiResult<Json<Value>> {
-    let urls = imora_core::system_config::SystemConfig::load(&mut state.db()).await?.machine_learning.urls;
-    let healthy = state.machine_learning.health(&urls).await;
+    let servers = imora_core::system_config::SystemConfig::load(&mut state.db()).await?.machine_learning.pool();
+    let healthy = state.machine_learning.health(&servers).await;
     Ok(Json(serde_json::json!({ "smartSearchHealthy": healthy })))
 }
 

@@ -584,6 +584,25 @@ mod tests {
         assert_eq!(out["machineLearning"]["spatialScene"]["canvases"], json!("compact"));
     }
 
+    #[test]
+    fn fills_in_machine_learning_servers() {
+        let mut config = super::super::build(None);
+        assert_eq!(config["machineLearning"]["servers"], json!([]));
+        config["machineLearning"]["servers"] = json!([{ "url": "http://mac:3003" }, { "url": "http://local:3003", "fallback": true, "spatialScene": { "cpu": true } }]);
+        let mut parser = Parser::default();
+        let out = parser.parse(super::super::schema(), Some(&config), &[]).unwrap();
+        assert!(!parser.has_issues(), "{:?}", parser.into_issues());
+        assert_eq!(
+            out["machineLearning"]["servers"],
+            json!([
+                { "name": "", "url": "http://mac:3003", "enabled": true, "fallback": false, "concurrency": 0,
+                  "spatialScene": { "cpu": null, "canvases": null } },
+                { "name": "", "url": "http://local:3003", "enabled": true, "fallback": true, "concurrency": 0,
+                  "spatialScene": { "cpu": true, "canvases": null } }
+            ])
+        );
+    }
+
     /// the whole config with `passkey` replaced, its issues as immich 3.4 answers them.
     fn passkey(value: Value) -> (Option<Value>, String, bool) {
         let mut config = super::super::build(None);

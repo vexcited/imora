@@ -119,17 +119,25 @@ async fn concurrency(state: &AppState, queue: &str) -> usize {
     concurrency_or(state, queue, 1).await
 }
 
-/// `config.job[queue].concurrency` for concurrent queues, one for the rest.
+/// `config.job[queue].concurrency` for concurrent queues, one for the rest. a machine learning queue
+/// runs at least as many jobs as the servers in use take at once, the extra ones waiting for a slot.
 async fn concurrency_or(state: &AppState, queue: &str, fallback: usize) -> usize {
     if !super::is_concurrent(queue) {
         return 1;
     }
     let mut db = state.db();
     match crate::system_config::load_value(&mut db).await {
-        Ok(config) => config
-            .pointer(&format!("/job/{queue}/concurrency"))
-            .and_then(Value::as_u64)
-            .map_or(fallback, |n| n.max(1) as usize),
+        Ok(config) => {
+            let configured = config
+                .pointer(&format!("/job/{queue}/concurrency"))
+                .and_then(Value::as_u64)
+                .map_or(fallback, |n| n.max(1) as usize);
+            if super::uses_machine_learning(queue) {
+                state.machine_learning.capacity(&crate::ml::servers(&config)).map_or(configured, |c| configured.max(c))
+            } else {
+                configured
+            }
+        }
         Err(_) => fallback,
     }
 }

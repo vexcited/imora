@@ -422,6 +422,7 @@ pub fn handler_name(method: &Method, path: &str) -> Option<&'static str> {
         ("GET", "/system-metadata/reverse-geocoding-state") => "getReverseGeocodingState",
         ("GET", "/system-metadata/version-check-state") => "getVersionCheckState",
         ("GET", "/system-config/storage-template-options") => "getStorageTemplateOptions",
+        ("GET", "/system-config/machine-learning-servers") => "getMachineLearningServers",
         ("GET", "/users/me/onboarding") => "getUserOnboarding",
         ("PUT", "/users/me/onboarding") => "setUserOnboarding",
         ("DELETE", "/users/me/onboarding") => "deleteUserOnboarding",

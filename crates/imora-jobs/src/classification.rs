@@ -126,7 +126,7 @@ pub async fn classify(state: AppState, data: Value) -> anyhow::Result<JobStatus>
     let asset_embedding = parse_embedding(&embedding);
     let model =
         config.pointer("/machineLearning/clip/modelName").and_then(Value::as_str).unwrap_or_default().to_string();
-    let urls = smart_search::urls(&config);
+    let servers = smart_search::servers(&config);
     let owner = asset["ownerId"].as_str().unwrap_or_default().to_string();
     let mut archive = false;
     for category in &categories {
@@ -135,7 +135,7 @@ pub async fn classify(state: AppState, data: Value) -> anyhow::Result<JobStatus>
             let prompt = prompt.as_str().unwrap_or_default();
             let raw = state
                 .machine_learning
-                .encode_text(&urls, &model, prompt, None)
+                .encode_text(&servers, &model, prompt, None)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:?}"))?;
             let similarity = cosine(&asset_embedding, &parse_embedding(&raw));
