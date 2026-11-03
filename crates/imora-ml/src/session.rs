@@ -586,9 +586,11 @@ impl Session {
         Self::build(path, policy, 2, settings, true, providers(settings))
     }
 
-    /// `open_as_is` on the cpu alone, whatever accelerators there are.
+    /// `open_as_is` on the cpu alone, whatever accelerators there are, over every core: the two
+    /// threads of the other models would leave the rest idle.
     pub fn open_as_is_on_cpu(path: &Path, policy: Policy, settings: &Settings) -> anyhow::Result<Self> {
-        Self::build(path, policy, 2, settings, true, vec!["CPUExecutionProvider"])
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+        Self::build(path, policy, threads, settings, true, vec!["CPUExecutionProvider"])
     }
 
     fn build(

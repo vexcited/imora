@@ -30,16 +30,19 @@ pub const INT8_FILE: &str = "model_int8.onnx";
 /// the models whose int8 copy runs on the cpu. the large one keeps fp32 everywhere.
 const INT8_MODELS: [&str; 2] = ["depth-anything-v2-small", "distill-any-depth-small"];
 
-/// the providers a small model leaves for the cpu: openvino builds a graph per canvas, each one taking
-/// gigabytes while it compiles, where the int8 copy runs every canvas on the cpu in a few hundred.
-const CPU_OVER: [&str; 3] = ["CPUExecutionProvider", "OpenVINOExecutionProvider", "CoreMLExecutionProvider"];
+/// the graph a request's `cpu` option keys the depth estimator by, beside the one on its providers.
+pub const ON_CPU: u32 = 1;
+
+/// the accelerators `cpu` may leave: openvino builds a graph per canvas, each one taking gigabytes
+/// while it compiles, where the int8 copy needs a few hundred. a gpu keeps its own.
+const CPU_OVER: [&str; 2] = ["OpenVINOExecutionProvider", "CoreMLExecutionProvider"];
 
 /// whether the int8 copy is the one loaded and downloaded, always on the cpu: a small model, as named
-/// in the request, without a gpu to run it.
-pub fn int8(name: &str, settings: &Settings) -> anyhow::Result<bool> {
+/// in the request, with the cpu as the first provider or asked for over an accelerator.
+pub fn int8(name: &str, cpu: bool, settings: &Settings) -> anyhow::Result<bool> {
     session::init(settings)?;
     let first = session::providers(settings).first().copied().unwrap_or("CPUExecutionProvider");
-    Ok(INT8_MODELS.contains(&name) && CPU_OVER.contains(&first))
+    Ok(INT8_MODELS.contains(&name) && (first == "CPUExecutionProvider" || (cpu && CPU_OVER.contains(&first))))
 }
 
 pub struct Estimator {

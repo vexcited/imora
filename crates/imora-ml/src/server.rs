@@ -27,7 +27,7 @@ use super::{
 };
 
 /// a model by its clean name, so an `immich-app/` prefix is the same model, and what of its options its
-/// graphs are built for: the text detector's canvas size.
+/// graphs are built for: the text detector's canvas size, or the depth estimator on the cpu.
 type Key = (String, Kind, Task, Option<u32>);
 
 struct Cached {
@@ -178,9 +178,15 @@ struct Entry {
 impl Entry {
     fn key(&self) -> Key {
         // `TextDetector.graph`: one detector per canvas size.
-        let graph = (self.class == Class::TextDetector).then(|| {
-            models::ocr::canvas_size(self.options.get("maxResolution").and_then(Value::as_u64).unwrap_or(736) as u32)
-        });
+        let graph = match self.class {
+            Class::TextDetector => Some(models::ocr::canvas_size(
+                self.options.get("maxResolution").and_then(Value::as_u64).unwrap_or(736) as u32,
+            )),
+            Class::DepthEstimator if self.options.get("cpu").and_then(Value::as_bool) == Some(true) => {
+                Some(models::depth::ON_CPU)
+            }
+            _ => None,
+        };
         (super::clean_name(&self.name), self.kind, self.task, graph)
     }
 }
@@ -206,6 +212,7 @@ fn valid_options(class: Class, options: &Map<String, Value>) -> bool {
         }
         Class::FaceDetector | Class::TextRecognizer => float("minScore"),
         Class::TextDetector => float("minScore") && int("maxResolution"),
+        Class::DepthEstimator => options.get("cpu").is_none_or(Value::is_boolean),
         _ => true,
     }
 }
@@ -544,5 +551,18 @@ mod tests {
         };
         assert_eq!(key(1080), key(1088));
         assert_ne!(key(1088), key(1089));
+    }
+
+    #[test]
+    fn separate_keys_for_depth_on_the_cpu() {
+        let key = |options: &str| {
+            let text =
+                format!(r#"{{"depth-estimation":{{"depth":{{"modelName":"depth-anything-v2-small"{options}}}}}}}"#);
+            entries(&text).map(|found| found[0].key().3)
+        };
+        assert_eq!(key(""), Ok(None));
+        assert_eq!(key(r#","options":{"cpu":false}"#), Ok(None));
+        assert_eq!(key(r#","options":{"cpu":true}"#), Ok(Some(crate::models::depth::ON_CPU)));
+        assert!(key(r#","options":{"cpu":"yes"}"#).is_err());
     }
 }
