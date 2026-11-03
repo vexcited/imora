@@ -1,5 +1,5 @@
 //! bullmq's `Worker` loop for the queues imora has handlers for: fetch with `moveToActive`, run,
-//! complete (gallery's processor never fails a job), renew the lock, and recover stalled jobs.
+//! complete or fail, renew the lock, and recover stalled jobs.
 
 use std::{
     collections::HashMap,
@@ -220,9 +220,12 @@ impl Slot {
             })
         };
 
-        run_job(&self.state, self.handlers, &job.name, job.data.clone()).await;
+        let failed = run_job(&self.state, self.handlers, &job.name, job.data.clone()).await;
         renew.abort();
-        let result = self.queue.complete(&job, token, lock, fetch_next).await;
+        let result = match failed {
+            Some(reason) => self.queue.fail(&job, token, lock, fetch_next, &reason).await,
+            None => self.queue.complete(&job, token, lock, fetch_next).await,
+        };
         self.wake.notify_waiters();
         result
     }
@@ -270,11 +273,12 @@ impl Slot {
     }
 }
 
-/// `onJobRun`: runs the handler, logs failures, and queues the follow ups of a finished job.
-async fn run_job(state: &AppState, handlers: &Handlers, name: &str, data: Value) {
+/// `onJobRun`: runs the handler, logs failures, and queues the follow ups of a finished job. a job
+/// that failed or errored hands back why, so it lands in `failed` and the queue counts it.
+async fn run_job(state: &AppState, handlers: &Handlers, name: &str, data: Value) -> Option<String> {
     let Some(handler) = handlers.jobs.get(name) else {
         tracing::warn!("Skipping unknown job: \"{name}\"");
-        return;
+        return None;
     };
     // a panicking handler fails its job instead of taking the worker down.
     let outcome = std::panic::AssertUnwindSafe(handler(state.clone(), data.clone())).catch_unwind().await;
@@ -291,8 +295,13 @@ async fn run_job(state: &AppState, handlers: &Handlers, name: &str, data: Value)
             if let Err(error) = (handlers.on_done)(state, name, &data).await {
                 tracing::error!("queueing the follow ups of {name}: {error}");
             }
+            None
         }
-        Ok(JobStatus::Failed | JobStatus::None) => {}
-        Err(error) => tracing::error!("Unable to run job handler ({name}): {error:#} {data}"),
+        Ok(JobStatus::None) => None,
+        Ok(JobStatus::Failed) => Some(format!("{name} failed")),
+        Err(error) => {
+            tracing::error!("Unable to run job handler ({name}): {error:#} {data}");
+            Some(format!("{error:#}"))
+        }
     }
 }

@@ -304,8 +304,7 @@ impl Queue {
         Ok(next_job(raw))
     }
 
-    /// `moveToFinished` for a completed job, as gallery's processor always completes: its
-    /// `JobRun` event catches every handler error. `fetch_next` returns the following job.
+    /// `moveToFinished` for a completed job. `fetch_next` returns the following job.
     pub async fn complete(
         &self,
         job: &Job,
@@ -313,18 +312,48 @@ impl Queue {
         lock_duration: i64,
         fetch_next: bool,
     ) -> redis::RedisResult<Next> {
+        self.finish(job, token, lock_duration, fetch_next, None).await
+    }
+
+    /// `moveToFailed` without retries, as gallery runs every job once.
+    pub async fn fail(
+        &self,
+        job: &Job,
+        token: &str,
+        lock_duration: i64,
+        fetch_next: bool,
+        reason: &str,
+    ) -> redis::RedisResult<Next> {
+        self.finish(job, token, lock_duration, fetch_next, Some(reason)).await
+    }
+
+    /// `moveToFinished`, to `failed` with a reason, else to `completed`.
+    async fn finish(
+        &self,
+        job: &Job,
+        token: &str,
+        lock_duration: i64,
+        fetch_next: bool,
+        failed: Option<&str>,
+    ) -> redis::RedisResult<Next> {
+        let target = if failed.is_some() { "failed" } else { "completed" };
         let mut invocation = MOVE_TO_FINISHED.prepare_invoke();
         for key in ["wait", "active", "prioritized", "events", "stalled", "limiter", "delayed", "paused", "meta", "pc"]
         {
             invocation.key(self.key(key));
         }
         invocation
-            .key(self.key("completed"))
+            .key(self.key(target))
             .key(self.key(&job.id))
-            .key(self.key("metrics:completed"))
+            .key(self.key(&format!("metrics:{target}")))
             .key(self.key("marker"));
 
-        let keep = keep_jobs(job.opts.get("removeOnComplete"));
+        // a kept failure under a fixed id would swallow every later add of that id.
+        let keep = match failed {
+            Some(_) if job.opts.contains_key("jobId") => keep_jobs(Some(&Value::Bool(true))),
+            Some(_) => keep_jobs(job.opts.get("removeOnFail")),
+            None => keep_jobs(job.opts.get("removeOnComplete")),
+        };
         let attempts = job.opts.get("attempts").and_then(Value::as_i64).unwrap_or(0);
         let opts = Pack::Map(vec![
             (Pack::from("token"), Pack::from(token)),
@@ -342,9 +371,9 @@ impl Queue {
         invocation
             .arg(&job.id)
             .arg(jiff::Timestamp::now().as_millisecond())
-            .arg("returnvalue")
-            .arg("null")
-            .arg("completed")
+            .arg(if failed.is_some() { "failedReason" } else { "returnvalue" })
+            .arg(failed.unwrap_or("null"))
+            .arg(target)
             .arg(if fetch_next { 1 } else { 0 })
             .arg(self.key(""))
             .arg(pack(&opts));
@@ -485,5 +514,32 @@ mod tests {
         assert_eq!(keep_jobs(Some(&Value::Bool(true))), Pack::Map(vec![(Pack::from("count"), Pack::from(0))]));
         assert_eq!(keep_jobs(Some(&Value::Bool(false))), Pack::Map(vec![(Pack::from("count"), Pack::from(-1))]));
         assert_eq!(keep_jobs(None), Pack::Map(vec![(Pack::from("count"), Pack::from(-1))]));
+    }
+
+    /// a failure lands in `failed` with its reason, unless a fixed id would then swallow later adds.
+    #[tokio::test]
+    #[ignore = "needs a redis in IMORA_TEST_REDIS_URL"]
+    async fn fails_a_job_into_failed() {
+        let url = std::env::var("IMORA_TEST_REDIS_URL").expect("IMORA_TEST_REDIS_URL");
+        let conn = redis::Client::open(url).unwrap().get_multiplexed_async_connection().await.unwrap();
+        let queue = Queue::new("imora-test", &format!("fail-{}", jiff::Timestamp::now().as_millisecond()), conn);
+
+        let id = queue.add("Plain", &Value::Null, Map::new()).await.unwrap();
+        let job = queue.move_to_active("token", 30_000).await.unwrap().job.unwrap();
+        queue.fail(&job, "token", 30_000, false, "boom").await.unwrap();
+        assert_eq!(queue.state(&id).await.unwrap(), "failed");
+        assert_eq!(queue.counts(&["failed"]).await.unwrap(), [("failed".to_string(), 1)]);
+
+        let mut fixed = Map::new();
+        fixed.insert("jobId".into(), Value::from("fixed"));
+        queue.add("Fixed", &Value::Null, fixed.clone()).await.unwrap();
+        let job = queue.move_to_active("token", 30_000).await.unwrap().job.unwrap();
+        queue.fail(&job, "token", 30_000, false, "boom").await.unwrap();
+        assert!(queue.job("fixed").await.unwrap().is_none());
+        queue.add("Fixed", &Value::Null, fixed).await.unwrap();
+        assert_eq!(queue.state("fixed").await.unwrap(), "waiting");
+
+        queue.drain(true).await.unwrap();
+        queue.clean("failed", 1000).await.unwrap();
     }
 }
