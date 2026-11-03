@@ -508,6 +508,43 @@ impl Model {
     /// writes the graph. with `sidecar`, every external or sizeable weight goes into that file beside
     /// it, aligned, otherwise external weights keep pointing where they did, which must then be the
     /// same folder.
+    /// the whole graph in one file, every external weight read in and narrowed where it was marked so.
+    /// false, and nothing written, when it would outgrow the 2 GiB a protobuf can hold.
+    pub fn save_inline(&mut self, path: &Path) -> anyhow::Result<bool> {
+        const LIMIT: u64 = 1 << 30 | 1 << 29;
+        let narrowed = &self.narrowed;
+        let size: u64 = self
+            .graph()
+            .initializer
+            .iter()
+            .map(|t| match tensor::external(t) {
+                Some(found) => {
+                    let length = found.length.unwrap_or(0);
+                    if narrowed.contains(t.name()) { length / 2 } else { length }
+                }
+                None => t.raw_data.as_ref().map_or(0, |r| r.len() as u64),
+            })
+            .sum();
+        if size > LIMIT {
+            return Ok(false);
+        }
+        let source = self.dir.clone();
+        let narrowed = std::mem::take(&mut self.narrowed);
+        for t in &mut self.proto.graph.mut_or_insert_default().initializer {
+            if tensor::external(t).is_none() {
+                continue;
+            }
+            let mut raw = tensor::bytes(t, &source)?;
+            if narrowed.contains(t.name()) {
+                raw = tensor::narrow_bytes(&raw);
+            }
+            let dtype = t.data_type();
+            tensor::set_raw(t, dtype, raw);
+        }
+        self.save(path, None)?;
+        Ok(true)
+    }
+
     pub fn save(&mut self, path: &Path, sidecar: Option<&str>) -> anyhow::Result<()> {
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let source = self.dir.clone();

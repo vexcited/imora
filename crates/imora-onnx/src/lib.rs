@@ -52,6 +52,8 @@ pub struct Plan {
     pub target: String,
     pub rewrites: Vec<&'static str>,
     pub digest: String,
+    /// a narrowed graph keeps its weights inside: onnx runtime 1.24's coreml cannot read a sidecar.
+    pub inline: bool,
 }
 
 /// `plan_rewrites` for a provider, `nv_tensorrt_rtx` planned as tensorrt rtx.
@@ -59,9 +61,13 @@ pub fn plan(provider: &str) -> Plan {
     let target = if provider == "nv_tensorrt_rtx" { TENSORRT_RTX } else { provider };
     let rewrites: Vec<&'static str> =
         REGISTRY.iter().filter(|(_, targets)| targets.contains(&target)).map(|(name, _)| *name).collect();
-    let facts = format!("imora-onnx\x1f{REWRITE_SET_VERSION}\x1f{target}\x1f{rewrites:?}");
+    let inline = target == COREML;
+    let mut facts = format!("imora-onnx\x1f{REWRITE_SET_VERSION}\x1f{target}\x1f{rewrites:?}");
+    if inline {
+        facts.push_str("\x1finline");
+    }
     let digest = const_hex::encode(Sha256::digest(facts.as_bytes()))[..12].to_string();
-    Plan { target: target.to_string(), rewrites, digest }
+    Plan { target: target.to_string(), rewrites, digest, inline }
 }
 
 fn apply(model: &mut Model, name: &str) -> anyhow::Result<bool> {
@@ -113,7 +119,9 @@ pub fn prepare(source: &Path, directory: &Path, half: bool, plan: &Plan) -> anyh
     if half {
         std::fs::create_dir_all(directory)?;
         let graph = directory.join("model.onnx");
-        model.save(&graph, Some("model.data"))?;
+        if !(plan.inline && model.save_inline(&graph)?) {
+            model.save(&graph, Some("model.data"))?;
+        }
         return Ok(graph);
     }
     if !rewritten {

@@ -341,6 +341,21 @@ impl Graph {
                     }
                     dispatch.push(openvino.build());
                 }
+                // mlprogram covers the transformer ops neuralnetwork leaves to the cpu. each shape has its own
+                // folder, so its compiled model is kept there without sharing a cache key. onnx runtime
+                // 1.24's coreml reads external weights from `<model.onnx>/model.data`, so a graph with a
+                // sidecar stays on the cpu.
+                "CoreMLExecutionProvider" if !path.with_file_name("model.data").exists() => {
+                    let cache = spec.directory.join("coreml");
+                    std::fs::create_dir_all(&cache)?;
+                    dispatch.push(
+                        ep::CoreML::default()
+                            .with_model_format(ep::coreml::ModelFormat::MLProgram)
+                            .with_compute_units(ep::coreml::ComputeUnits::All)
+                            .with_model_cache_dir(cache.to_string_lossy())
+                            .build(),
+                    )
+                }
                 "CPUExecutionProvider" => {
                     dispatch.push(ep::CPU::default().with_arena_allocator(settings.model_arena).build())
                 }
