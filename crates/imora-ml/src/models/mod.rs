@@ -127,7 +127,8 @@ pub async fn load(
     let class = Class::of(name, kind, task)?;
     let cache_dir = cache_dir(settings, name, task);
     let model_dir = cache_dir.join(kind.as_str());
-    let int8 = class == Class::DepthEstimator && depth::int8(name, graph == Some(depth::ON_CPU), settings)?;
+    let depth = if class == Class::DepthEstimator { graph.unwrap_or(0) } else { 0 };
+    let int8 = class == Class::DepthEstimator && depth::int8(name, depth & depth::ON_CPU != 0, settings)?;
     let mut model_path = model_dir.join(if int8 { depth::INT8_FILE } else { "model.onnx" });
     // pet detection also accepts `<name>.onnx` at the cache root.
     if class == Class::PetDetector
@@ -179,7 +180,12 @@ pub async fn load(
             }
             Class::PetDetector => Model::PetDetector(pet::Detector::load(&model_path, &settings)?),
             Class::PetRecognizer => Model::PetRecognizer(pet::Recognizer::load(&model_path, &settings)?),
-            Class::DepthEstimator => Model::DepthEstimator(depth::Estimator::load(&model_path, int8, &settings)?),
+            Class::DepthEstimator => Model::DepthEstimator(depth::Estimator::load(
+                &model_path,
+                int8,
+                depth & depth::COMPACT_CANVASES != 0,
+                &settings,
+            )?),
         })
     })
     .await?

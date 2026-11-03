@@ -23,6 +23,10 @@ const STD: [f32; 3] = [0.229, 0.224, 0.225];
 const CANVASES: [(usize, usize); 7] =
     [(518, 518), (686, 518), (518, 686), (770, 518), (518, 770), (518, 924), (924, 518)];
 
+/// the canvases `compact` keeps, square and 4:3 both ways as most photos come: each one an
+/// accelerator compiles holds its own memory, over a gigabyte on an integrated gpu.
+const COMPACT: [(usize, usize); 3] = [(518, 518), (686, 518), (518, 686)];
+
 /// a disparity step per pixel, on the normalised map, that counts as an occlusion edge.
 const EDGE_STEP: f32 = 0.04;
 
@@ -30,8 +34,9 @@ pub const INT8_FILE: &str = "model_int8.onnx";
 /// the models whose int8 copy runs on the cpu. the large one keeps fp32 everywhere.
 const INT8_MODELS: [&str; 2] = ["depth-anything-v2-small", "distill-any-depth-small"];
 
-/// the graph a request's `cpu` option keys the depth estimator by, beside the one on its providers.
+/// the bits of a request's options the depth estimator is keyed by: `cpu`, then `canvases` compact.
 pub const ON_CPU: u32 = 1;
+pub const COMPACT_CANVASES: u32 = 2;
 
 /// the accelerators `cpu` may leave: openvino builds a graph per canvas, each one taking gigabytes
 /// while it compiles, where the int8 copy needs a few hundred. a gpu keeps its own.
@@ -50,8 +55,9 @@ pub struct Estimator {
 }
 
 impl Estimator {
-    pub fn load(path: &std::path::Path, int8: bool, settings: &Settings) -> anyhow::Result<Self> {
-        let dims = CANVASES.iter().map(|&(h, w)| Shape { batch: 1, height: Some(h), width: Some(w) }).collect();
+    pub fn load(path: &std::path::Path, int8: bool, compact: bool, settings: &Settings) -> anyhow::Result<Self> {
+        let canvases: &[(usize, usize)] = if compact { &COMPACT } else { &CANVASES };
+        let dims = canvases.iter().map(|&(h, w)| Shape { batch: 1, height: Some(h), width: Some(w) }).collect();
         let policy = Policy { dims };
         let session = if int8 {
             Session::open_as_is_on_cpu(path, policy, settings)?

@@ -27,7 +27,7 @@ use super::{
 };
 
 /// a model by its clean name, so an `immich-app/` prefix is the same model, and what of its options its
-/// graphs are built for: the text detector's canvas size, or the depth estimator on the cpu.
+/// graphs are built for: the text detector's canvas size, or the depth estimator's cpu and canvases.
 type Key = (String, Kind, Task, Option<u32>);
 
 struct Cached {
@@ -182,8 +182,12 @@ impl Entry {
             Class::TextDetector => Some(models::ocr::canvas_size(
                 self.options.get("maxResolution").and_then(Value::as_u64).unwrap_or(736) as u32,
             )),
-            Class::DepthEstimator if self.options.get("cpu").and_then(Value::as_bool) == Some(true) => {
-                Some(models::depth::ON_CPU)
+            Class::DepthEstimator => {
+                let cpu = self.options.get("cpu").and_then(Value::as_bool) == Some(true);
+                let compact = self.options.get("canvases").and_then(Value::as_str) == Some("compact");
+                let bits = if cpu { models::depth::ON_CPU } else { 0 }
+                    | if compact { models::depth::COMPACT_CANVASES } else { 0 };
+                (bits != 0).then_some(bits)
             }
             _ => None,
         };
@@ -212,7 +216,10 @@ fn valid_options(class: Class, options: &Map<String, Value>) -> bool {
         }
         Class::FaceDetector | Class::TextRecognizer => float("minScore"),
         Class::TextDetector => float("minScore") && int("maxResolution"),
-        Class::DepthEstimator => options.get("cpu").is_none_or(Value::is_boolean),
+        Class::DepthEstimator => {
+            options.get("cpu").is_none_or(Value::is_boolean)
+                && options.get("canvases").is_none_or(|v| v == "all" || v == "compact")
+        }
         _ => true,
     }
 }
@@ -554,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn separate_keys_for_depth_on_the_cpu() {
+    fn separate_keys_per_depth_option() {
         let key = |options: &str| {
             let text =
                 format!(r#"{{"depth-estimation":{{"depth":{{"modelName":"depth-anything-v2-small"{options}}}}}}}"#);
@@ -564,5 +571,9 @@ mod tests {
         assert_eq!(key(r#","options":{"cpu":false}"#), Ok(None));
         assert_eq!(key(r#","options":{"cpu":true}"#), Ok(Some(crate::models::depth::ON_CPU)));
         assert!(key(r#","options":{"cpu":"yes"}"#).is_err());
+        assert_eq!(key(r#","options":{"canvases":"all"}"#), Ok(None));
+        assert_eq!(key(r#","options":{"canvases":"compact"}"#), Ok(Some(crate::models::depth::COMPACT_CANVASES)));
+        assert_eq!(key(r#","options":{"cpu":true,"canvases":"compact"}"#), Ok(Some(3)));
+        assert!(key(r#","options":{"canvases":"tiny"}"#).is_err());
     }
 }
