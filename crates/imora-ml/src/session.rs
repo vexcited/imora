@@ -577,18 +577,29 @@ pub struct Session {
 impl Session {
     /// `OrtSession(model_path, policy, threads=threads)` with immich's default providers and options.
     pub fn open(path: &Path, policy: Policy, threads: usize, settings: &Settings) -> anyhow::Result<Self> {
-        Self::build(path, policy, threads, settings, false)
+        Self::build(path, policy, threads, settings, false, providers(settings))
     }
 
     /// a model of gallery's own with the shapes it feeds, run as it is: gallery prepares only immich's
     /// exports for a provider, so these stay fp32 and unrewritten, pinned to each shape where that applies.
     pub fn open_as_is(path: &Path, policy: Policy, settings: &Settings) -> anyhow::Result<Self> {
-        Self::build(path, policy, 2, settings, true)
+        Self::build(path, policy, 2, settings, true, providers(settings))
     }
 
-    fn build(path: &Path, policy: Policy, threads: usize, settings: &Settings, as_is: bool) -> anyhow::Result<Self> {
+    /// `open_as_is` on the cpu alone, whatever accelerators there are.
+    pub fn open_as_is_on_cpu(path: &Path, policy: Policy, settings: &Settings) -> anyhow::Result<Self> {
+        Self::build(path, policy, 2, settings, true, vec!["CPUExecutionProvider"])
+    }
+
+    fn build(
+        path: &Path,
+        policy: Policy,
+        threads: usize,
+        settings: &Settings,
+        as_is: bool,
+        providers: Vec<&'static str>,
+    ) -> anyhow::Result<Self> {
         init(settings)?;
-        let providers = providers(settings);
         // no shapes at all is the fork's pet models, one graph that takes any shape on every provider.
         let free = policy.dims.is_empty();
         let as_is = as_is || free;

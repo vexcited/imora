@@ -30,11 +30,16 @@ pub const INT8_FILE: &str = "model_int8.onnx";
 /// the models whose int8 copy runs on the cpu. the large one keeps fp32 everywhere.
 const INT8_MODELS: [&str; 2] = ["depth-anything-v2-small", "distill-any-depth-small"];
 
-/// whether the int8 copy is the one loaded and downloaded: a small model, as named in the request,
-/// with the cpu as the first provider.
+/// the providers a small model leaves for the cpu: openvino builds a graph per canvas, each one taking
+/// gigabytes while it compiles, where the int8 copy runs every canvas on the cpu in a few hundred.
+const CPU_OVER: [&str; 3] = ["CPUExecutionProvider", "OpenVINOExecutionProvider", "CoreMLExecutionProvider"];
+
+/// whether the int8 copy is the one loaded and downloaded, always on the cpu: a small model, as named
+/// in the request, without a gpu to run it.
 pub fn int8(name: &str, settings: &Settings) -> anyhow::Result<bool> {
     session::init(settings)?;
-    Ok(INT8_MODELS.contains(&name) && session::providers(settings).first() == Some(&"CPUExecutionProvider"))
+    let first = session::providers(settings).first().copied().unwrap_or("CPUExecutionProvider");
+    Ok(INT8_MODELS.contains(&name) && CPU_OVER.contains(&first))
 }
 
 pub struct Estimator {
@@ -42,9 +47,15 @@ pub struct Estimator {
 }
 
 impl Estimator {
-    pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
+    pub fn load(path: &std::path::Path, int8: bool, settings: &Settings) -> anyhow::Result<Self> {
         let dims = CANVASES.iter().map(|&(h, w)| Shape { batch: 1, height: Some(h), width: Some(w) }).collect();
-        Ok(Self { session: Session::open_as_is(path, Policy { dims }, settings)? })
+        let policy = Policy { dims };
+        let session = if int8 {
+            Session::open_as_is_on_cpu(path, policy, settings)?
+        } else {
+            Session::open_as_is(path, policy, settings)?
+        };
+        Ok(Self { session })
     }
 
     pub fn warm(&self) -> anyhow::Result<()> {

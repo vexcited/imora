@@ -179,7 +179,7 @@ pub async fn load(
             }
             Class::PetDetector => Model::PetDetector(pet::Detector::load(&model_path, &settings)?),
             Class::PetRecognizer => Model::PetRecognizer(pet::Recognizer::load(&model_path, &settings)?),
-            Class::DepthEstimator => Model::DepthEstimator(depth::Estimator::load(&model_path, &settings)?),
+            Class::DepthEstimator => Model::DepthEstimator(depth::Estimator::load(&model_path, int8, &settings)?),
         })
     })
     .await?
