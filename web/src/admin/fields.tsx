@@ -75,6 +75,7 @@ export function NumberField(props: {
 
 export function Select(props: {
   label: string;
+  hint?: string;
   value: string;
   options: [string, string][];
   onChange: (value: string) => void;
@@ -85,6 +86,9 @@ export function Select(props: {
       <select class="field max-w-72" value={props.value} onChange={(e) => props.onChange(e.currentTarget.value)}>
         <For each={props.options}>{([value, label]) => <option value={value}>{label}</option>}</For>
       </select>
+      <Show when={props.hint}>
+        <span class="text-[12px] muted">{props.hint}</span>
+      </Show>
     </label>
   );
 }
