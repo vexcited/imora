@@ -121,21 +121,75 @@ pub fn servers(config: &Value) -> Vec<Server> {
         .unwrap_or_default()
 }
 
+/// a server whose answers for a job take longer than this many times the fastest one's only gets
+/// that job while no fast server has room, so a slow link does not hold photos a fast one would
+/// finish first.
+const SLOW_FACTOR: f64 = 3.0;
+/// how long a server left out as slow waits before one request measures it again.
+const PROBE_AFTER: Duration = Duration::from_secs(120);
+
+/// the job a request does, `depth-estimation` or `clip-visual`, what servers are timed and shown by.
+pub fn task(entries: &Value) -> String {
+    let Some(tasks) = entries.as_object() else { return String::new() };
+    tasks
+        .iter()
+        .map(|(task, kinds)| match kinds.as_object().and_then(|k| k.keys().next()) {
+            Some(kind) if task == "clip" => format!("clip-{kind}"),
+            _ => task.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// the fastest recent answer and a moving average, in milliseconds.
+#[derive(Default)]
+struct Timing {
+    base: f64,
+    average: f64,
+}
+
+impl Timing {
+    /// a server warming up, compiling or loading a model, answers its first requests many times
+    /// slower: once it is that much faster, what came before is forgotten, and an answer that slow
+    /// later on says nothing about its speed. false when the answer was left out.
+    fn observe(&mut self, ms: f64) -> bool {
+        if self.base == 0.0 || ms * 4.0 < self.base {
+            self.base = ms;
+            self.average = ms;
+            return false;
+        }
+        if ms > self.base * 10.0 {
+            return false;
+        }
+        self.base = ms.min(self.base * 1.01);
+        self.average = self.average * 0.8 + ms * 0.2;
+        true
+    }
+}
+
+/// what a server does for one job.
+#[derive(Default)]
+struct Job {
+    in_flight: usize,
+    served: u64,
+    timing: Timing,
+    last: Option<Instant>,
+}
+
 /// what the pool knows of a server while it runs.
 struct Live {
     in_flight: usize,
     /// the automatic limit, fractional so it grows by one per round trip.
     limit: f64,
-    /// the fastest recent answer and a moving average, in milliseconds.
-    base: f64,
-    average: f64,
+    timing: Timing,
     served: u64,
     failed: u64,
+    jobs: HashMap<String, Job>,
 }
 
 impl Default for Live {
     fn default() -> Self {
-        Self { in_flight: 0, limit: START_LIMIT, base: 0.0, average: 0.0, served: 0, failed: 0 }
+        Self { in_flight: 0, limit: START_LIMIT, timing: Timing::default(), served: 0, failed: 0, jobs: HashMap::new() }
     }
 }
 
@@ -154,13 +208,13 @@ impl Live {
     /// queue up somewhere, at the server or on a slow link. the fastest seen creeps up so a server
     /// that moved to a slower network is learnt again.
     fn answered(&mut self, elapsed: Duration, was_full: bool) {
-        let ms = elapsed.as_secs_f64() * 1000.0;
         self.served += 1;
-        self.base = if self.base == 0.0 { ms } else { ms.min(self.base * 1.01) };
-        self.average = if self.average == 0.0 { ms } else { self.average * 0.8 + ms * 0.2 };
-        if self.average > self.base * 2.5 {
+        if !self.timing.observe(elapsed.as_secs_f64() * 1000.0) {
+            return;
+        }
+        if self.timing.average > self.timing.base * 2.5 {
             self.limit = (self.limit * 0.9).max(1.0);
-        } else if self.average <= self.base * 1.5 && was_full {
+        } else if self.timing.average <= self.timing.base * 1.5 && was_full {
             self.limit = (self.limit + 1.0 / self.limit).min(MAX_LIMIT);
         }
     }
@@ -175,6 +229,7 @@ impl Live {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerStatus {
+    pub name: String,
     pub url: String,
     pub healthy: bool,
     pub in_flight: usize,
@@ -183,6 +238,17 @@ pub struct ServerStatus {
     pub average_ms: u64,
     pub served: u64,
     pub failed: u64,
+    /// the jobs it ran since the service started, busiest first.
+    pub jobs: Vec<JobStatus>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobStatus {
+    pub task: String,
+    pub in_flight: usize,
+    pub served: u64,
+    pub average_ms: u64,
 }
 
 pub struct MachineLearning {
@@ -306,9 +372,24 @@ impl MachineLearning {
         Some(tier.iter().map(|s| pool.get(&s.url).unwrap_or(&fresh).cap(s)).sum::<usize>().max(1))
     }
 
-    /// the first server of the tier with a free slot, in priority order, waiting for one when all
-    /// are busy. a text query skips the limits, someone is waiting on it.
-    async fn acquire(&self, servers: &[Server], urgent: bool) -> Option<Server> {
+    /// whether a server may take a job: the fastest at it, close enough to the fastest, not measured
+    /// yet, or not measured for a while. plain `urls` keep their order.
+    fn fast_enough(pool: &HashMap<String, Live>, tier: &[&Server], server: &Server, task: &str) -> bool {
+        if server.unlimited {
+            return true;
+        }
+        let average =
+            |s: &Server| pool.get(&s.url).and_then(|live| live.jobs.get(task)).map_or(0.0, |job| job.timing.average);
+        let fastest = tier.iter().map(|s| average(s)).filter(|a| *a > 0.0).fold(f64::INFINITY, f64::min);
+        let Some(job) = pool.get(&server.url).and_then(|live| live.jobs.get(task)) else { return true };
+        job.timing.average == 0.0
+            || job.timing.average <= fastest * SLOW_FACTOR
+            || (job.in_flight == 0 && job.last.is_none_or(|last| last.elapsed() > PROBE_AFTER))
+    }
+
+    /// the first server of the tier with a free slot that is fast enough at the job, in priority
+    /// order, waiting for one when all are busy. a text query skips the limits, someone is waiting.
+    async fn acquire(&self, servers: &[Server], task: &str, urgent: bool) -> Option<Server> {
         loop {
             let freed = self.freed.notified();
             tokio::pin!(freed);
@@ -319,11 +400,16 @@ impl MachineLearning {
                     return None;
                 }
                 let mut pool = self.pool.lock().unwrap();
-                for server in &tier {
+                let eligible: Vec<&Server> =
+                    tier.iter().copied().filter(|s| Self::fast_enough(&pool, &tier, s, task)).collect();
+                for server in eligible {
                     let live = pool.entry(server.url.clone()).or_default();
                     if urgent || live.in_flight < live.cap(server) {
                         live.in_flight += 1;
-                        return Some((*server).clone());
+                        let job = live.jobs.entry(task.to_string()).or_default();
+                        job.in_flight += 1;
+                        job.last = Some(Instant::now());
+                        return Some(server.clone());
                     }
                 }
             }
@@ -332,12 +418,18 @@ impl MachineLearning {
         }
     }
 
-    fn release(&self, server: &Server, answered: Option<Duration>) {
+    fn release(&self, server: &Server, task: &str, answered: Option<Duration>) {
         {
             let mut pool = self.pool.lock().unwrap();
             let live = pool.entry(server.url.clone()).or_default();
             let was_full = live.in_flight >= live.cap(server);
             live.in_flight = live.in_flight.saturating_sub(1);
+            let job = live.jobs.entry(task.to_string()).or_default();
+            job.in_flight = job.in_flight.saturating_sub(1);
+            if let Some(elapsed) = answered {
+                job.served += 1;
+                job.timing.observe(elapsed.as_secs_f64() * 1000.0);
+            }
             match answered {
                 Some(elapsed) => live.answered(elapsed, was_full),
                 None => live.failed(),
@@ -354,14 +446,27 @@ impl MachineLearning {
             .map(|server| {
                 let fresh = Live::default();
                 let live = pool.get(&server.url).unwrap_or(&fresh);
+                let mut jobs: Vec<JobStatus> = live
+                    .jobs
+                    .iter()
+                    .map(|(task, job)| JobStatus {
+                        task: task.clone(),
+                        in_flight: job.in_flight,
+                        served: job.served,
+                        average_ms: job.timing.average.round() as u64,
+                    })
+                    .collect();
+                jobs.sort_by(|a, b| b.in_flight.cmp(&a.in_flight).then(b.served.cmp(&a.served)));
                 ServerStatus {
+                    name: server.name.clone(),
                     url: server.url.clone(),
                     healthy: server.enabled && self.is_healthy(&server.url),
                     in_flight: live.in_flight,
                     limit: if server.unlimited { 0 } else { live.cap(server) },
-                    average_ms: live.average.round() as u64,
+                    average_ms: live.timing.average.round() as u64,
                     served: live.served,
                     failed: live.failed,
+                    jobs,
                 }
             })
             .collect()
@@ -405,16 +510,17 @@ impl MachineLearning {
         }
 
         let urgent = matches!(payload, Payload::Text(_));
+        let task = task(entries);
         let mut left: Vec<Server> = servers.to_vec();
         loop {
-            let Ok(Some(server)) = within(deadline, self.acquire(&left, urgent)).await else {
+            let Ok(Some(server)) = within(deadline, self.acquire(&left, &task, urgent)).await else {
                 break;
             };
             left.retain(|s| s.url != server.url);
             let url = &server.url;
             // `new URL('predict', url)`, which replaces the last path segment.
             let Ok(endpoint) = url::Url::parse(url).and_then(|base| base.join("predict")) else {
-                self.release(&server, None);
+                self.release(&server, &task, None);
                 self.set_healthy(url, false);
                 continue;
             };
@@ -433,7 +539,7 @@ impl MachineLearning {
             let request = self.with_headers(self.http.post(endpoint)).multipart(form).send();
             let outcome = match within(deadline, request).await {
                 Err(()) => {
-                    self.release(&server, None);
+                    self.release(&server, &task, None);
                     // the budget is spent, the remaining servers cannot be tried.
                     anyhow::bail!("machine learning request timed out");
                 }
@@ -442,7 +548,7 @@ impl MachineLearning {
                         Ok(Ok(body)) => Ok(body),
                         Ok(Err(error)) => Err(error.to_string()),
                         Err(()) => {
-                            self.release(&server, None);
+                            self.release(&server, &task, None);
                             anyhow::bail!("machine learning request timed out");
                         }
                     }
@@ -456,12 +562,12 @@ impl MachineLearning {
             };
             match outcome {
                 Ok(body) => {
-                    self.release(&server, Some(started.elapsed()));
+                    self.release(&server, &task, Some(started.elapsed()));
                     self.set_healthy(url, true);
                     return Ok(body);
                 }
                 Err(error) => {
-                    self.release(&server, None);
+                    self.release(&server, &task, None);
                     tracing::warn!("Machine learning request to \"{url}\" {error}");
                     self.set_healthy(url, false);
                 }
@@ -561,13 +667,18 @@ mod tests {
         healthy(&ml, &["http://mac", "http://linux"]);
         let mut picked = Vec::new();
         for _ in 0..3 {
-            picked.push(ml.acquire(&servers, false).await.unwrap().url);
+            picked.push(ml.acquire(&servers, "depth-estimation", false).await.unwrap().url);
         }
         assert_eq!(picked, ["http://mac", "http://mac", "http://linux"]);
         assert_eq!(ml.capacity(&servers), Some(3));
-        let waiting = tokio::time::timeout(Duration::from_millis(50), ml.acquire(&servers, false)).await;
+        let waiting =
+            tokio::time::timeout(Duration::from_millis(50), ml.acquire(&servers, "depth-estimation", false)).await;
         assert!(waiting.is_err(), "every slot is taken");
-        assert_eq!(ml.acquire(&servers, true).await.unwrap().url, "http://mac", "a text query skips the limits");
+        assert_eq!(
+            ml.acquire(&servers, "depth-estimation", true).await.unwrap().url,
+            "http://mac",
+            "a text query skips the limits"
+        );
     }
 
     #[tokio::test]
@@ -575,11 +686,12 @@ mod tests {
         let ml = MachineLearning::default();
         let servers = [server("http://linux", 1, false), server("http://local", 1, true)];
         healthy(&ml, &["http://linux", "http://local"]);
-        assert_eq!(ml.acquire(&servers, false).await.unwrap().url, "http://linux");
-        let busy = tokio::time::timeout(Duration::from_millis(50), ml.acquire(&servers, false)).await;
+        assert_eq!(ml.acquire(&servers, "depth-estimation", false).await.unwrap().url, "http://linux");
+        let busy =
+            tokio::time::timeout(Duration::from_millis(50), ml.acquire(&servers, "depth-estimation", false)).await;
         assert!(busy.is_err(), "a fallback takes no overflow");
         ml.set_healthy("http://linux", false);
-        assert_eq!(ml.acquire(&servers, false).await.unwrap().url, "http://local");
+        assert_eq!(ml.acquire(&servers, "depth-estimation", false).await.unwrap().url, "http://local");
         assert_eq!(ml.capacity(&servers), Some(1));
     }
 
@@ -596,6 +708,15 @@ mod tests {
             live.answered(Duration::from_millis(1000), true);
         }
         assert!(live.limit < grown, "answers queueing up shrink it");
+
+        let mut warming = Live::default();
+        warming.answered(Duration::from_secs(30), true);
+        for _ in 0..20 {
+            warming.answered(Duration::from_millis(200), true);
+        }
+        assert!(warming.limit > START_LIMIT, "a slow first answer does not hold the limit down");
+        warming.answered(Duration::from_secs(30), true);
+        assert_eq!(warming.timing.average.round(), 200.0, "a later outlier is left out");
         live.failed();
         assert!(live.limit >= 1.0);
         assert_eq!(server("http://fixed", 3, false).concurrency, 3);
@@ -631,5 +752,52 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].concurrency, found[0].spatial_scene.canvases.as_deref()), (4, Some("compact")));
         assert!(found[1].fallback && found[1].enabled && !found[1].unlimited);
+    }
+
+    #[tokio::test]
+    async fn keeps_slow_servers_out_while_a_fast_one_has_room() {
+        let ml = MachineLearning::default();
+        let servers = [server("http://mac", 1, false), server("http://linux", 1, false)];
+        healthy(&ml, &["http://mac", "http://linux"]);
+        let depth = "depth-estimation";
+        let time = |url: &str, ms: u64| {
+            for _ in 0..3 {
+                let found = servers.iter().find(|s| s.url == url).unwrap();
+                {
+                    let mut pool = ml.pool.lock().unwrap();
+                    let live = pool.entry(url.into()).or_default();
+                    live.in_flight += 1;
+                    let job = live.jobs.entry(depth.into()).or_default();
+                    job.in_flight += 1;
+                    job.last = Some(Instant::now());
+                }
+                ml.release(found, depth, Some(Duration::from_millis(ms)));
+            }
+        };
+        time("http://mac", 30_000);
+        time("http://linux", 400);
+
+        assert_eq!(ml.acquire(&servers, depth, false).await.unwrap().url, "http://linux");
+        let waiting = tokio::time::timeout(Duration::from_millis(50), ml.acquire(&servers, depth, false)).await;
+        assert!(waiting.is_err(), "the slow mac waits for the fast linux instead of taking the photo");
+        assert_eq!(
+            ml.acquire(&servers, "clip-visual", false).await.unwrap().url,
+            "http://mac",
+            "other jobs are judged on their own"
+        );
+
+        let status = ml.status(&servers);
+        assert_eq!(status[1].jobs[0].task, depth);
+        assert_eq!((status[1].jobs[0].in_flight, status[1].jobs[0].served), (1, 3));
+    }
+
+    #[test]
+    fn names_the_job_of_a_request() {
+        assert_eq!(task(&json!({ "clip": { "visual": { "modelName": "m" } } })), "clip-visual");
+        assert_eq!(
+            task(&json!({ "facial-recognition": { "detection": {}, "recognition": {} } })),
+            "facial-recognition"
+        );
+        assert_eq!(task(&json!({ "depth-estimation": { "depth": {} } })), "depth-estimation");
     }
 }
