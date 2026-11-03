@@ -182,7 +182,10 @@ export const systemConfig = {
 };
 
 /** what a machine learning server is doing right now, `limit` 0 for a plain url without one. */
+export type MlJobStatus = { task: string; inFlight: number; served: number; averageMs: number };
+
 export type MlServerStatus = {
+  name: string;
   url: string;
   healthy: boolean;
   inFlight: number;
@@ -190,6 +193,7 @@ export type MlServerStatus = {
   averageMs: number;
   served: number;
   failed: number;
+  jobs: MlJobStatus[];
 };
 
 export const machineLearningServers = () => api<MlServerStatus[]>("GET", "/system-config/machine-learning-servers");

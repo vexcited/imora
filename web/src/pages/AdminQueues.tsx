@@ -12,12 +12,20 @@ import IconScan from "~icons/tabler/scan";
 import IconSettings from "~icons/tabler/settings";
 import IconX from "~icons/tabler/x";
 
-import { type Queue, type QueueCommand, type QueueName, queues as api } from "../admin/api";
+import {
+  machineLearningServers,
+  type MlServerStatus,
+  type Queue,
+  type QueueCommand,
+  type QueueName,
+  queues as api,
+} from "../admin/api";
 import {
   jobTypeLabel,
   latestQueues,
   listenQueues,
   MANUAL_JOBS,
+  ML_TASKS,
   QUEUE_INFO,
   type QueueButtons,
   queueTitle,
@@ -34,9 +42,13 @@ import { getFeatures } from "../queries";
 const count = (n: number) => n.toLocaleString();
 const sampled = (n: number) => (n > 1000 ? `${count(1000)}+` : count(n));
 
+/** a machine working on a queue right now, and how many of its jobs it holds. */
+type Machine = { name: string; inFlight: number; averageMs: number };
+
 function QueueCard(props: {
   queue: Queue;
   buttons: QueueButtons;
+  machines: Machine[];
   disabled: boolean;
   onCommand: (command: QueueCommand, force?: boolean) => void;
 }) {
@@ -107,6 +119,19 @@ function QueueCard(props: {
         </div>
         <Show when={info()?.description}>
           <p class="text-[14px] muted">{info()?.description}</p>
+        </Show>
+
+        <Show when={props.machines.length}>
+          <div class="flex flex-wrap items-center gap-1.5 text-[13px]">
+            <span class="muted">Working on it:</span>
+            <For each={props.machines}>
+              {(machine) => (
+                <span class="chip tabular-nums bg-grape/12 text-grape dark:(bg-wisteria/15 text-wisteria)">
+                  {machine.name} · {machine.inFlight} · {machine.averageMs} ms
+                </span>
+              )}
+            </For>
+          </div>
         </Show>
 
         <div class="mt-1 flex max-w-md overflow-hidden rounded-xl text-[14px]">
@@ -203,6 +228,28 @@ export default function AdminQueues() {
   const [confirm, setConfirm] = createSignal<{ prompt: string; run: () => void }>();
 
   onSettled(() => listenQueues());
+
+  const [servers, setServers] = createSignal<MlServerStatus[]>([]);
+  const refreshServers = async () => setServers(await machineLearningServers().catch(() => []));
+  onSettled(() => {
+    void refreshServers();
+    const timer = setInterval(() => void refreshServers(), 3000);
+    return () => clearInterval(timer);
+  });
+
+  /** the machines holding a queue's machine learning jobs, busiest first. */
+  const machines = (name: QueueName): Machine[] =>
+    servers()
+      .flatMap((server) =>
+        server.jobs
+          .filter((job) => job.inFlight > 0 && ML_TASKS[job.task]?.queue === name)
+          .map((job) => ({
+            name: server.name || server.url.replace(/^https?:\/\//, ""),
+            inFlight: job.inFlight,
+            averageMs: job.averageMs,
+          })),
+      )
+      .sort((a, b) => b.inFlight - a.inFlight);
 
   const disabled = (name: QueueName) => {
     const f = features();
@@ -315,6 +362,7 @@ export default function AdminQueues() {
                       <QueueCard
                         queue={queue()}
                         buttons={buttons}
+                        machines={machines(name)}
                         disabled={disabled(name)}
                         onCommand={onCommand(name, buttons)}
                       />

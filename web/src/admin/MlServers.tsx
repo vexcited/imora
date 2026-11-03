@@ -5,6 +5,7 @@ import IconArrowUp from "~icons/tabler/arrow-up";
 import Toggle from "../components/Toggle";
 import { machineLearningServers, type MlServerStatus, type SystemConfig } from "./api";
 import { NumberField, Select, Text } from "./fields";
+import { mlTaskLabel } from "./queues";
 
 type Server = {
   name: string;
@@ -108,6 +109,21 @@ export default function MlServers(props: { c: SystemConfig; set: (path: string, 
                 </button>
               </div>
             </div>
+            <Show when={live(server.url)?.jobs.length}>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                <For each={live(server.url)?.jobs}>
+                  {(job) => (
+                    <span
+                      class={`chip tabular-nums ${job.inFlight ? "bg-grape/12 text-grape dark:(bg-wisteria/15 text-wisteria)" : ""}`}
+                      title={`${job.served} served, ${job.averageMs} ms on average`}
+                    >
+                      {mlTaskLabel(job.task)}
+                      <Show when={job.inFlight}> · {job.inFlight} running</Show> · {job.averageMs} ms
+                    </span>
+                  )}
+                </For>
+              </div>
+            </Show>
             <Text label="Name" value={server.name} onChange={(v) => change(index(), { name: v })} />
             <Text
               label="URL"

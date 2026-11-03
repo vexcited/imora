@@ -64,6 +64,18 @@ export const QUEUE_INFO: Partial<Record<QueueName, QueueInfo>> = {
 
 export const queueTitle = (name: QueueName) => QUEUE_INFO[name]?.title ?? name;
 
+/** the machine learning jobs, as the servers report them, and the queue each one works for. */
+export const ML_TASKS: Record<string, { label: string; queue?: QueueName }> = {
+  "clip-visual": { label: "Smart search", queue: "smartSearch" },
+  "clip-textual": { label: "Search queries" },
+  "facial-recognition": { label: "Faces", queue: "faceDetection" },
+  ocr: { label: "OCR", queue: "ocr" },
+  "pet-detection": { label: "Pets", queue: "petDetection" },
+  "depth-estimation": { label: "Spatial Scene", queue: "spatialScene" },
+};
+
+export const mlTaskLabel = (task: string) => ML_TASKS[task]?.label ?? task;
+
 /** gallery's queue pages, `/admin/queues/thumbnail-generation` for `thumbnailGeneration`. */
 export const queueHref = (name: QueueName) =>
   `/admin/queues/${name.replaceAll(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
