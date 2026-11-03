@@ -571,14 +571,17 @@ mod tests {
     }
 
     #[test]
-    fn keeps_spatial_scene_on_the_cpu() {
+    fn keeps_spatial_scene_depth_options() {
         let mut config = super::super::build(None);
         assert_eq!(config["machineLearning"]["spatialScene"]["cpu"], json!(false));
+        assert_eq!(config["machineLearning"]["spatialScene"]["canvases"], json!("all"));
         config["machineLearning"]["spatialScene"]["cpu"] = json!(true);
+        config["machineLearning"]["spatialScene"]["canvases"] = json!("compact");
         let mut parser = Parser::default();
         let out = parser.parse(super::super::schema(), Some(&config), &[]).unwrap();
         assert!(!parser.has_issues());
         assert_eq!(out["machineLearning"]["spatialScene"]["cpu"], json!(true));
+        assert_eq!(out["machineLearning"]["spatialScene"]["canvases"], json!("compact"));
     }
 
     /// the whole config with `passkey` replaced, its issues as immich 3.4 answers them.

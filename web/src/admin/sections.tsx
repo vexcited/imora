@@ -49,6 +49,11 @@ const SPATIAL_SCENE_OFFERS: [string, string][] = [
   ["all", "All photos"],
 ];
 
+const SPATIAL_SCENE_CANVASES: [string, string][] = [
+  ["all", "All 7 shapes"],
+  ["compact", "3 shapes, less memory"],
+];
+
 function MachineLearning(props: { c: SystemConfig; set: Set }) {
   const ml = () => props.c.machineLearning;
   const off = () => !ml().enabled;
@@ -305,6 +310,13 @@ function MachineLearning(props: { c: SystemConfig; set: Set }) {
           hint="Run the small depth models on the CPU instead of OpenVINO or CoreML. Uses far less memory but is slower, especially on CPUs without int8 instructions. GPUs are not affected."
           checked={ml().spatialScene.cpu}
           onChange={(v) => props.set("machineLearning.spatialScene.cpu", v)}
+        />
+        <Select
+          label="Canvas shapes"
+          hint="The image shapes OpenVINO and CoreML compile the depth model for, each one taking its own memory, over a gigabyte on an integrated GPU. With 3 shapes, photos that are not square or 4:3 are resized a little more. Has no effect on the CPU."
+          value={ml().spatialScene.canvases}
+          options={SPATIAL_SCENE_CANVASES}
+          onChange={(v) => props.set("machineLearning.spatialScene.canvases", v)}
         />
         <Select
           label="Offer it on"
