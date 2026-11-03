@@ -181,6 +181,19 @@ export const systemConfig = {
   unlinkAllOAuth: () => api<void>("POST", "/admin/auth/unlink-all"),
 };
 
+/** what a machine learning server is doing right now, `limit` 0 for a plain url without one. */
+export type MlServerStatus = {
+  url: string;
+  healthy: boolean;
+  inFlight: number;
+  limit: number;
+  averageMs: number;
+  served: number;
+  failed: number;
+};
+
+export const machineLearningServers = () => api<MlServerStatus[]>("GET", "/system-config/machine-learning-servers");
+
 export const classification = {
   /** gallery's "scan all libraries": classifies every photo again. */
   scan: () => api<void>("POST", "/classification/scan"),

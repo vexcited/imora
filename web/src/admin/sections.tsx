@@ -10,6 +10,7 @@ import Toggle from "../components/Toggle";
 import { toast } from "../components/Toast";
 import { type SystemConfig, classification } from "./api";
 import { Checks, Group, NumberField, type Section, Select, Text, TextArea, TextList } from "./fields";
+import MlServers from "./MlServers";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Set = (path: string, value: any) => void;
@@ -69,9 +70,16 @@ function MachineLearning(props: { c: SystemConfig; set: Set }) {
           checked={ml().enabled}
           onChange={(v) => props.set("machineLearning.enabled", v)}
         />
+      </Group>
+
+      <Group
+        title="Machine learning servers"
+        description="In priority order: each request goes to the first server that answers and has room, the next one takes what it cannot. Servers can run on other machines and come and go."
+      >
+        <MlServers c={props.c} set={props.set} />
         <TextList
           label="URLs"
-          hint="Tried in order until one answers. `imora machine-learning` serves the same api."
+          hint="Used when no server is listed above, tried in order until one answers. `imora machine-learning` serves the same api."
           value={ml().urls}
           onChange={(v) => props.set("machineLearning.urls", v)}
         />
