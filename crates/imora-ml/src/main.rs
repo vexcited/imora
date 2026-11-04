@@ -21,6 +21,11 @@ fn main() -> anyhow::Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     i915_submission();
+    // onnx runtime's linux builds send telemetry to microsoft since 1.29, `0` opts back in.
+    if std::env::var_os("ORT_DISABLE_TELEMETRY").is_none() {
+        // before any other thread runs.
+        unsafe { std::env::set_var("ORT_DISABLE_TELEMETRY", "1") };
+    }
     for (key, _) in std::env::vars() {
         // the host and port were immich's, the others are the server's.
         let renamed = match key.as_str() {
