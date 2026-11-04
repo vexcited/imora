@@ -222,11 +222,14 @@ impl Shape {
 #[derive(Clone, Debug)]
 pub struct Policy {
     pub dims: Vec<Shape>,
+    /// coreml on the neural engine and the cpu, without the gpu: depth on all three holds over
+    /// 4 GB per canvas, on the neural engine 2.7 GB at the same speed and output.
+    pub neural_engine: bool,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { dims: vec![Shape::batch(1)] }
+        Self { dims: vec![Shape::batch(1)], neural_engine: false }
     }
 }
 
@@ -351,7 +354,11 @@ impl Graph {
                     dispatch.push(
                         ep::CoreML::default()
                             .with_model_format(ep::coreml::ModelFormat::MLProgram)
-                            .with_compute_units(ep::coreml::ComputeUnits::All)
+                            .with_compute_units(if spec.neural_engine {
+                                ep::coreml::ComputeUnits::CPUAndNeuralEngine
+                            } else {
+                                ep::coreml::ComputeUnits::All
+                            })
                             .with_model_cache_dir(cache.to_string_lossy())
                             .build(),
                     )
@@ -547,6 +554,7 @@ struct Spec {
     directory: PathBuf,
     /// whether the graph was narrowed to fp16, which openvino then runs at its own precision.
     half: bool,
+    neural_engine: bool,
 }
 
 /// `_disabled_optimizers_default`.
@@ -682,6 +690,7 @@ impl Session {
             threads: self.threads,
             directory: self.path.parent().unwrap_or(Path::new(".")).join(shape.label()),
             half: self.half,
+            neural_engine: self.policy.neural_engine,
         };
         let path = self.prepared(&spec, &shape);
         let graph = Arc::new(Graph::open(&path, &spec, &self.settings, None)?);
@@ -736,7 +745,7 @@ impl Session {
 
     /// a model without shapes, `OrtSession(model_path)` as gallery's pet models open it.
     pub fn open_free(path: &Path, settings: &Settings) -> anyhow::Result<Self> {
-        Self::open(path, Policy { dims: Vec::new() }, 2, settings)
+        Self::open(path, Policy { dims: Vec::new(), neural_engine: false }, 2, settings)
     }
 
     pub fn has_openvino(&self) -> bool {
@@ -793,6 +802,7 @@ pub fn prepare_child(spec: &str) -> anyhow::Result<()> {
         threads: spec["threads"].as_u64().unwrap_or(2) as usize,
         directory: directory.clone(),
         half: spec["half"].as_bool().unwrap_or(false),
+        neural_engine: false,
     };
     crate::prepare::prepare(&directory, &spec["facts"], prepack, |save| {
         Graph::open(&model, &graph_spec, &settings, save).map(drop)

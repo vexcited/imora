@@ -78,7 +78,7 @@ impl Detector {
     /// one detector per resolution, every canvas it may be handed pinned on the providers that pin.
     pub fn load(path: &std::path::Path, max_resolution: u32, settings: &Settings) -> anyhow::Result<Self> {
         let dims = canvases(canvas_size(max_resolution) as usize);
-        Ok(Self { session: Session::open(path, Policy { dims }, 2, settings)? })
+        Ok(Self { session: Session::open(path, Policy { dims, neural_engine: false }, 2, settings)? })
     }
 
     pub fn warm(&self) -> anyhow::Result<()> {
@@ -326,7 +326,7 @@ impl Recognizer {
             .iter()
             .flat_map(|width| sizes.iter().map(|batch| Shape { batch: *batch, height: None, width: Some(*width) }))
             .collect();
-        let session = Session::open(path, Policy { dims }, 2, settings)?;
+        let session = Session::open(path, Policy { dims, neural_engine: false }, 2, settings)?;
         let lines = match session.first()?.metadata("character") {
             Some(character) => np::splitlines(&character),
             None => {

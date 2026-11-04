@@ -58,7 +58,7 @@ impl Estimator {
     pub fn load(path: &std::path::Path, int8: bool, compact: bool, settings: &Settings) -> anyhow::Result<Self> {
         let canvases: &[(usize, usize)] = if compact { &COMPACT } else { &CANVASES };
         let dims = canvases.iter().map(|&(h, w)| Shape { batch: 1, height: Some(h), width: Some(w) }).collect();
-        let policy = Policy { dims };
+        let policy = Policy { dims, neural_engine: true };
         let session = if int8 {
             Session::open_as_is_on_cpu(path, policy, settings)?
         } else {

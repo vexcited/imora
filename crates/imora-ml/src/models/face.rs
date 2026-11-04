@@ -50,7 +50,7 @@ const DET_SHAPE: Shape = Shape { batch: 1, height: Some(DET_SIZE), width: Some(D
 
 impl Detector {
     pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
-        Ok(Self { session: Session::open(path, Policy { dims: vec![DET_SHAPE] }, 2, settings)? })
+        Ok(Self { session: Session::open(path, Policy { dims: vec![DET_SHAPE], neural_engine: false }, 2, settings)? })
     }
 
     pub fn warm(&self) -> anyhow::Result<()> {
@@ -243,7 +243,7 @@ pub struct Recognizer {
 impl Recognizer {
     pub fn load(path: &std::path::Path, settings: &Settings) -> anyhow::Result<Self> {
         let dims = session::batches(settings.max_batch_facial_recognition).into_iter().map(Shape::batch).collect();
-        Ok(Self { session: Session::open(path, Policy { dims }, 2, settings)? })
+        Ok(Self { session: Session::open(path, Policy { dims, neural_engine: false }, 2, settings)? })
     }
 
     pub fn warm(&self) -> anyhow::Result<()> {
