@@ -79,7 +79,7 @@ function MachineLearning(props: { c: SystemConfig; set: Set }) {
         <MlServers c={props.c} set={props.set} />
         <TextList
           label="URLs"
-          hint="Used when no server is listed above, tried in order until one answers. `imora machine-learning` serves the same api."
+          hint="Used when no server is listed above, tried in order until one answers. `imora-ml` serves it."
           value={ml().urls}
           onChange={(v) => props.set("machineLearning.urls", v)}
         />
