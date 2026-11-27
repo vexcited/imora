@@ -56,6 +56,9 @@ pub struct Server {
     /// only used while no other server answers, like a slow one on the same machine.
     #[serde(default)]
     pub fallback: bool,
+    /// whether it encodes the text of a search, off for a server kept for the heavy jobs.
+    #[serde(default = "enabled")]
+    pub text_queries: bool,
     /// requests in flight at once, 0 for a limit learnt from its latency.
     #[serde(default)]
     pub concurrency: usize,
@@ -87,6 +90,7 @@ impl Server {
             url: url.to_string(),
             enabled: true,
             fallback: false,
+            text_queries: true,
             concurrency: 0,
             spatial_scene: SpatialSceneOverrides::default(),
             unlimited: true,
@@ -124,6 +128,13 @@ pub fn servers(config: &Value) -> Vec<Server> {
         .and_then(Value::as_array)
         .map(|urls| urls.iter().filter_map(Value::as_str).map(Server::from_url).collect())
         .unwrap_or_default()
+}
+
+/// the servers a text query may go to. the setting is left aside when it would leave none, so
+/// searches keep working.
+fn text_servers(servers: &[Server]) -> Vec<Server> {
+    let chosen: Vec<Server> = servers.iter().filter(|s| s.enabled && s.text_queries).cloned().collect();
+    if chosen.is_empty() { servers.to_vec() } else { chosen }
 }
 
 /// a server whose answers for a job take longer than this many times the fastest one's only gets
@@ -567,7 +578,7 @@ impl MachineLearning {
         }
         let urgent = matches!(payload, Payload::Text(_));
         let task = task(entries);
-        let mut left: Vec<Server> = servers.to_vec();
+        let mut left = if urgent { text_servers(servers) } else { servers.to_vec() };
         let mut running = FuturesUnordered::new();
         let mut exhausted = false;
         while !(exhausted && running.is_empty()) {
@@ -906,6 +917,34 @@ mod tests {
         assert_eq!((pool[&first].in_flight, pool[&first].failed, pool[&first].served), (0, 0, 0));
         assert_eq!((pool[&second].in_flight, pool[&second].served), (0, 1));
         assert!(ml.is_healthy(&first));
+    }
+
+    #[tokio::test]
+    async fn keeps_text_queries_off_a_server_that_does_not_take_them() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 65536];
+            let _ = socket.read(&mut buffer).await;
+            let body = r#"{"clip":"[1,2]"}"#;
+            let reply = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let ml = MachineLearning::default();
+        // the first server would refuse the connection.
+        let heavy = Server { text_queries: false, ..server("http://127.0.0.1:9", 0, false) };
+        let servers = [heavy.clone(), server(&local, 1, true)];
+        healthy(&ml, &["http://127.0.0.1:9", &local]);
+
+        assert_eq!(ml.encode_text(&servers, "m", "a cat", None).await.unwrap(), "[1,2]");
+        assert!(!ml.pool.lock().unwrap().contains_key("http://127.0.0.1:9"));
+        assert!(ml.is_healthy("http://127.0.0.1:9"));
+
+        // with no server left for them, the setting is left aside.
+        assert_eq!(text_servers(std::slice::from_ref(&heavy)), [heavy]);
     }
 
     #[tokio::test]

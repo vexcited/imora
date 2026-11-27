@@ -595,9 +595,9 @@ mod tests {
         assert_eq!(
             out["machineLearning"]["servers"],
             json!([
-                { "name": "", "url": "http://mac:3003", "enabled": true, "fallback": false, "concurrency": 0,
+                { "name": "", "url": "http://mac:3003", "enabled": true, "fallback": false, "textQueries": true, "concurrency": 0,
                   "spatialScene": { "cpu": null, "canvases": null } },
-                { "name": "", "url": "http://local:3003", "enabled": true, "fallback": true, "concurrency": 0,
+                { "name": "", "url": "http://local:3003", "enabled": true, "fallback": true, "textQueries": true, "concurrency": 0,
                   "spatialScene": { "cpu": true, "canvases": null } }
             ])
         );

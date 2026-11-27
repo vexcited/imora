@@ -12,6 +12,7 @@ type Server = {
   url: string;
   enabled: boolean;
   fallback: boolean;
+  textQueries: boolean;
   concurrency: number;
   spatialScene: { cpu: boolean | null; canvases: "all" | "compact" | null };
 };
@@ -33,6 +34,7 @@ const blank = (): Server => ({
   url: "",
   enabled: true,
   fallback: false,
+  textQueries: true,
   concurrency: 0,
   spatialScene: { cpu: null, canvases: null },
 });
@@ -143,6 +145,12 @@ export default function MlServers(props: { c: SystemConfig; set: (path: string, 
               hint="Only used while no other server answers, like the one on this machine."
               checked={server.fallback}
               onChange={(v) => change(index(), { fallback: v })}
+            />
+            <Toggle
+              label="Search queries"
+              hint="Encodes the text of a search. Turn it off on a server kept for the heavy jobs, the others then answer every search."
+              checked={server.textQueries ?? true}
+              onChange={(v) => change(index(), { textQueries: v })}
             />
             <Select
               label="Spatial Scene depth"
