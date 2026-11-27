@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -34,6 +35,10 @@ const HEALTH_TTL: Duration = Duration::from_secs(30);
 /// enough for a first request that downloads its model.
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// a text query without an answer after this long is sent to the next server too, the first answer
+/// wins: a server loading its model would spend the whole budget otherwise.
+const HEDGE_AFTER: Duration = Duration::from_secs(2);
 
 /// where an automatic limit starts and how far it may grow.
 const START_LIMIT: f64 = 2.0;
@@ -227,9 +232,44 @@ impl Live {
 
 enum Outcome {
     Answered(Duration),
-    /// a bad request, not the server's fault.
+    /// a bad request or one given up on, not the server's fault.
     Rejected,
     Failed,
+}
+
+/// how a request to one server ended.
+enum Attempt {
+    Answered(Value),
+    Rejected(anyhow::Error),
+    Failed,
+}
+
+enum Event {
+    Done(Attempt),
+    Next(Option<Server>),
+}
+
+/// a server's slot for one request, given back when the request is dropped before its answer.
+struct Slot<'a> {
+    ml: &'a MachineLearning,
+    server: Server,
+    task: &'a str,
+    held: bool,
+}
+
+impl Slot<'_> {
+    fn settle(mut self, outcome: Outcome) {
+        self.held = false;
+        self.ml.release(&self.server, self.task, outcome);
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            self.ml.release(&self.server, self.task, Outcome::Rejected);
+        }
+    }
 }
 
 /// statuses another try or another server can get past.
@@ -528,78 +568,99 @@ impl MachineLearning {
         let urgent = matches!(payload, Payload::Text(_));
         let task = task(entries);
         let mut left: Vec<Server> = servers.to_vec();
-        loop {
-            let Ok(Some(server)) = within(deadline, self.acquire(&left, &task, urgent)).await else {
-                break;
-            };
-            left.retain(|s| s.url != server.url);
-            let url = &server.url;
-            // `new URL('predict', url)`, which replaces the last path segment.
-            let Ok(endpoint) = url::Url::parse(url).and_then(|base| base.join("predict")) else {
-                self.release(&server, &task, Outcome::Failed);
-                self.set_healthy(url, false);
-                continue;
-            };
-            let sent = server.entries(entries);
-            let form = reqwest::multipart::Form::new().text("entries", sent.to_string());
-            let form = match &payload {
-                Payload::Text(text) => form.text("text", text.clone()),
-                Payload::Image(bytes) => form.part(
-                    "image",
-                    reqwest::multipart::Part::bytes(bytes.clone())
-                        .file_name("blob")
-                        .mime_str("application/octet-stream")?,
-                ),
-            };
-            let started = Instant::now();
-            let request = self.with_headers(self.http.post(endpoint)).multipart(form).send();
-            let outcome = match within(deadline, request).await {
-                Err(()) => {
-                    self.release(&server, &task, Outcome::Failed);
-                    // the budget is spent, the remaining servers cannot be tried.
-                    anyhow::bail!("machine learning request timed out");
-                }
-                Ok(Ok(response)) if response.status().is_success() => {
-                    match within(deadline, response.json::<Value>()).await {
-                        Ok(Ok(body)) => Ok(body),
-                        Ok(Err(error)) => Err(error.to_string()),
-                        Err(()) => {
-                            self.release(&server, &task, Outcome::Failed);
-                            anyhow::bail!("machine learning request timed out");
-                        }
+        let mut running = FuturesUnordered::new();
+        let mut exhausted = false;
+        while !(exhausted && running.is_empty()) {
+            let idle = running.is_empty();
+            let next = async {
+                if !idle {
+                    if !urgent || exhausted {
+                        return std::future::pending().await;
                     }
+                    tokio::time::sleep(HEDGE_AFTER).await;
                 }
-                // the server is fine but refuses this request, which every other server would too.
-                Ok(Ok(response)) if response.status().is_client_error() && !retryable(response.status()) => {
-                    let status = response.status().as_u16();
-                    let detail = within(deadline, response.text()).await.ok().and_then(Result::ok).unwrap_or_default();
-                    self.release(&server, &task, Outcome::Rejected);
-                    self.set_healthy(url, true);
-                    anyhow::bail!(
-                        "Machine learning server \"{url}\" rejected the request with status {status}: {detail}"
-                    );
-                }
-                Ok(Ok(response)) => Err(format!(
-                    "failed with status {}: {}",
-                    response.status().as_u16(),
-                    response.status().canonical_reason().unwrap_or_default()
-                )),
-                Ok(Err(error)) => Err(format!("failed {error}")),
+                self.acquire(&left, &task, urgent).await
             };
-            match outcome {
-                Ok(body) => {
-                    self.release(&server, &task, Outcome::Answered(started.elapsed()));
-                    self.set_healthy(url, true);
-                    return Ok(body);
+            let event = within(deadline, async {
+                tokio::select! {
+                    biased;
+                    Some(attempt) = running.next() => Event::Done(attempt),
+                    server = next => Event::Next(server),
                 }
-                Err(error) => {
-                    self.release(&server, &task, Outcome::Failed);
-                    tracing::warn!("Machine learning request to \"{url}\" {error}");
-                    self.set_healthy(url, false);
+            })
+            .await;
+            match event {
+                // the budget is spent, the remaining servers cannot be tried.
+                Err(()) => anyhow::bail!("machine learning request timed out"),
+                Ok(Event::Done(Attempt::Answered(body))) => return Ok(body),
+                Ok(Event::Done(Attempt::Rejected(error))) => return Err(error),
+                Ok(Event::Done(Attempt::Failed)) => {}
+                Ok(Event::Next(Some(server))) => {
+                    left.retain(|s| s.url != server.url);
+                    running.push(self.attempt(server, entries, &payload, &task));
                 }
+                Ok(Event::Next(None)) => exhausted = true,
             }
         }
         anyhow::bail!("Machine learning request '{entries}' failed for all URLs")
+    }
+
+    /// one request to one server, which keeps its slot until the answer or until it is given up on.
+    async fn attempt(&self, server: Server, entries: &Value, payload: &Payload, task: &str) -> Attempt {
+        let url = server.url.clone();
+        let slot = Slot { ml: self, server, task, held: true };
+        // `new URL('predict', url)`, which replaces the last path segment.
+        let Ok(endpoint) = url::Url::parse(&url).and_then(|base| base.join("predict")) else {
+            slot.settle(Outcome::Failed);
+            self.set_healthy(&url, false);
+            return Attempt::Failed;
+        };
+        let form = reqwest::multipart::Form::new().text("entries", slot.server.entries(entries).to_string());
+        let form = match payload {
+            Payload::Text(text) => form.text("text", text.clone()),
+            Payload::Image(bytes) => {
+                let part = reqwest::multipart::Part::bytes(bytes.clone()).file_name("blob");
+                match part.mime_str("application/octet-stream") {
+                    Ok(part) => form.part("image", part),
+                    Err(error) => return Attempt::Rejected(error.into()),
+                }
+            }
+        };
+        let started = Instant::now();
+        let outcome = match self.with_headers(self.http.post(endpoint)).multipart(form).send().await {
+            Ok(response) if response.status().is_success() => {
+                response.json::<Value>().await.map_err(|error| error.to_string())
+            }
+            // the server is fine but refuses this request, which every other server would too.
+            Ok(response) if response.status().is_client_error() && !retryable(response.status()) => {
+                let status = response.status().as_u16();
+                let detail = response.text().await.unwrap_or_default();
+                slot.settle(Outcome::Rejected);
+                self.set_healthy(&url, true);
+                return Attempt::Rejected(anyhow::anyhow!(
+                    "Machine learning server \"{url}\" rejected the request with status {status}: {detail}"
+                ));
+            }
+            Ok(response) => Err(format!(
+                "failed with status {}: {}",
+                response.status().as_u16(),
+                response.status().canonical_reason().unwrap_or_default()
+            )),
+            Err(error) => Err(format!("failed {error}")),
+        };
+        match outcome {
+            Ok(body) => {
+                slot.settle(Outcome::Answered(started.elapsed()));
+                self.set_healthy(&url, true);
+                Attempt::Answered(body)
+            }
+            Err(error) => {
+                slot.settle(Outcome::Failed);
+                tracing::warn!("Machine learning request to \"{url}\" {error}");
+                self.set_healthy(&url, false);
+                Attempt::Failed
+            }
+        }
     }
 
     /// `encodeImage`: the clip embedding of a picture, as the server's json text.
@@ -811,6 +872,40 @@ mod tests {
 
         let error = ml.predict(&servers, &entries, Payload::Image(Vec::new()), None).await.unwrap_err();
         assert!(error.to_string().contains("empty"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn sends_a_text_query_to_the_next_server_while_the_first_loads() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let loading = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ready = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first = format!("http://{}", loading.local_addr().unwrap());
+        let second = format!("http://{}", ready.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = loading.accept().await.unwrap();
+            // never answers, and sees the client leave once the other server has.
+            let mut buffer = vec![0; 65536];
+            while socket.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+        });
+        tokio::spawn(async move {
+            let (mut socket, _) = ready.accept().await.unwrap();
+            let mut buffer = vec![0; 65536];
+            let _ = socket.read(&mut buffer).await;
+            let body = r#"{"clip":"[1,2]"}"#;
+            let reply = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let ml = MachineLearning::default();
+        let servers = [server(&first, 0, false), server(&second, 1, true)];
+        healthy(&ml, &[&first, &second]);
+
+        let embedding = ml.encode_text(&servers, "m", "a cat", None).await.unwrap();
+        assert_eq!(embedding, "[1,2]");
+        let pool = ml.pool.lock().unwrap();
+        assert_eq!((pool[&first].in_flight, pool[&first].failed, pool[&first].served), (0, 0, 0));
+        assert_eq!((pool[&second].in_flight, pool[&second].served), (0, 1));
+        assert!(ml.is_healthy(&first));
     }
 
     #[tokio::test]
