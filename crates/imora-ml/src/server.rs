@@ -66,23 +66,33 @@ fn release() {
 }
 
 impl Ml {
-    /// the model loads under the name the first request for it gave.
+    /// the model loads under the name the first request for it gave. the load runs on its own task,
+    /// so it ends and is kept when the request that asked for it gives up waiting.
     async fn model(&self, key: &Key, name: &str) -> anyhow::Result<Arc<Model>> {
         if let Some(found) = self.lookup(key) {
             return Ok(found);
         }
-        let lock =
-            self.loading.lock().map_err(|_| anyhow::anyhow!("lock poisoned"))?.entry(key.clone()).or_default().clone();
-        let _guard = lock.lock().await;
-        if let Some(found) = self.lookup(key) {
-            return Ok(found);
-        }
-        let (_, kind, task, graph) = key;
-        let model = Arc::new(models::load(name, *kind, *task, *graph, &self.settings).await?);
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(key.clone(), Cached { model: model.clone(), last_used: Instant::now() });
-        }
-        Ok(model)
+        let (ml, key, name) = (self.clone(), key.clone(), name.to_string());
+        tokio::spawn(async move {
+            let lock = ml
+                .loading
+                .lock()
+                .map_err(|_| anyhow::anyhow!("lock poisoned"))?
+                .entry(key.clone())
+                .or_default()
+                .clone();
+            let _guard = lock.lock().await;
+            if let Some(found) = ml.lookup(&key) {
+                return Ok(found);
+            }
+            let (_, kind, task, graph) = &key;
+            let model = Arc::new(models::load(&name, *kind, *task, *graph, &ml.settings).await?);
+            if let Ok(mut cache) = ml.cache.lock() {
+                cache.insert(key.clone(), Cached { model: model.clone(), last_used: Instant::now() });
+            }
+            Ok(model)
+        })
+        .await?
     }
 
     fn lookup(&self, key: &Key) -> Option<Arc<Model>> {
